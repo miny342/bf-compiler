@@ -182,7 +182,7 @@ cell[255][256] arena_cells_14;
 cell[255][256] arena_cells_15;
 NodeId arena_next;
 cell arena_exhausted;
-// Interning uses spelling-length buckets; only this table owns name next links.
+// Parsing owns name next links for interning; semantics later reuses them.
 // MAX_NAME is 64. Separate byte arrays keep dynamic accesses at stride one.
 cell[32] name_bucket_bank;
 cell[32] name_bucket_page;
@@ -343,6 +343,7 @@ void arena_cell_write(NodeId position, cell value) {
 }
 
 void reset_ast_arena() {
+    semantic_names_indexed = 0;
     arena_next.bank = 0;
     arena_next.page = 0;
     arena_next.slot = 1;

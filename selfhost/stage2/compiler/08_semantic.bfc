@@ -12,6 +12,46 @@ cell[16] semantic_scope_slot_base;
 NodeId semantic_current_function;
 NodeId main_function;
 WideValue stage7_static_cells;
+cell semantic_names_indexed;
+
+// After parsing/expansion, NAME_RECORD's intern-chain link can point to a
+// file declaration. Its unused tag records the declaration kind. Preserve
+// the first same-kind declaration; cross-kind conflicts use the old scans
+// so invalid programs keep their original diagnostic order.
+const cell NAME_DECLARATION_CONFLICT = 0xff;
+
+void index_file_declaration_names(NodeId declaration, cell kind) {
+    while (!node_is_null(declaration)) {
+        NodeId name = node_name(declaration);
+        cell previous = node_tag(name);
+        if (previous == 0) {
+            node_set_tag(name, kind);
+            node_set_next(name, declaration);
+        } else if (previous != kind) {
+            node_set_tag(name, NAME_DECLARATION_CONFLICT);
+        }
+        declaration = node_next(declaration);
+    }
+}
+
+void prepare_semantic_name_index() {
+    // No more identifier interning is allowed until reset_ast_arena().
+    NodeId ty = first_type;
+    while (!node_is_null(ty)) {
+        if (node_tag(ty) != TYPE_ARRAY) {
+            NodeId name = node_name(ty);
+            if (!node_is_null(name)) {
+                node_set_tag(name, NODE_TYPE);
+                node_set_next(name, ty);
+            }
+        }
+        ty = node_next(ty);
+    }
+    index_file_declaration_names(first_constant, NODE_CONSTANT);
+    index_file_declaration_names(first_global, NODE_GLOBAL);
+    index_file_declaration_names(first_function, NODE_FUNCTION);
+    semantic_names_indexed = 1;
+}
 
 const cell RESOLVED_LOCAL = 0;
 const cell RESOLVED_GLOBAL = 1;
@@ -250,6 +290,15 @@ cell types_equal(NodeId left, NodeId right) {
 }
 
 NodeId find_function_by_name(NodeId name) {
+    if (semantic_names_indexed) {
+        cell kind = node_tag(name);
+        if (kind == NODE_FUNCTION) {
+            return node_next(name);
+        }
+        if (kind != NAME_DECLARATION_CONFLICT) {
+            fail('E', 'H');
+        }
+    }
     NodeId function = first_function;
     while (!node_is_null(function)) {
         if (node_equals(node_name(function), name)) {
@@ -273,6 +322,15 @@ cell find_local_binding_or_zero(NodeId name) {
 }
 
 NodeId find_global_by_name_or_null(NodeId name) {
+    if (semantic_names_indexed) {
+        cell kind = node_tag(name);
+        if (kind == NODE_GLOBAL) {
+            return node_next(name);
+        }
+        if (kind != NAME_DECLARATION_CONFLICT) {
+            return null_node();
+        }
+    }
     NodeId global = first_global;
     while (!node_is_null(global)) {
         if (node_equals(node_name(global), name)) {
@@ -284,6 +342,15 @@ NodeId find_global_by_name_or_null(NodeId name) {
 }
 
 NodeId find_constant_by_name_or_null(NodeId name) {
+    if (semantic_names_indexed) {
+        cell kind = node_tag(name);
+        if (kind == NODE_CONSTANT) {
+            return node_next(name);
+        }
+        if (kind != NAME_DECLARATION_CONFLICT) {
+            return null_node();
+        }
+    }
     NodeId constant = first_constant;
     while (!node_is_null(constant)) {
         if (node_equals(node_name(constant), name)) {
@@ -968,6 +1035,7 @@ cell analyze_ast_statement(NodeId statement) {
 }
 
 void collect_file_declarations() {
+    prepare_semantic_name_index();
     NodeId global = first_global;
     while (!node_is_null(global)) {
         if (node_equals(node_b(global), inferred_type)) {
@@ -982,35 +1050,42 @@ void collect_file_declarations() {
 
     NodeId constant = first_constant;
     while (!node_is_null(constant)) {
-        NodeId earlier_constant = first_constant;
-        while (!node_equals(earlier_constant, constant)) {
-            if (node_equals(node_name(earlier_constant), node_name(constant))) {
+        NodeId declaration_name = node_name(constant);
+        if (node_tag(declaration_name) == NODE_CONSTANT) {
+            if (!node_equals(node_next(declaration_name), constant)) {
                 fail('G', 'O');
             }
-            earlier_constant = node_next(earlier_constant);
-        }
-        NodeId conflict_type = first_type;
-        while (!node_is_null(conflict_type)) {
-            if (node_tag(conflict_type) != TYPE_ARRAY
-                && !node_is_null(node_name(conflict_type))
-                && node_equals(node_name(conflict_type), node_name(constant))) {
-                fail('G', 'P');
+        } else {
+            NodeId earlier_constant = first_constant;
+            while (!node_equals(earlier_constant, constant)) {
+                if (node_equals(node_name(earlier_constant), node_name(constant))) {
+                    fail('G', 'O');
+                }
+                earlier_constant = node_next(earlier_constant);
             }
-            conflict_type = node_next(conflict_type);
-        }
-        global = first_global;
-        while (!node_is_null(global)) {
-            if (node_equals(node_name(global), node_name(constant))) {
-                fail('G', 'Q');
+            NodeId conflict_type = first_type;
+            while (!node_is_null(conflict_type)) {
+                if (node_tag(conflict_type) != TYPE_ARRAY
+                    && !node_is_null(node_name(conflict_type))
+                    && node_equals(node_name(conflict_type), node_name(constant))) {
+                    fail('G', 'P');
+                }
+                conflict_type = node_next(conflict_type);
             }
-            global = node_next(global);
-        }
-        NodeId conflict_function = first_function;
-        while (!node_is_null(conflict_function)) {
-            if (node_equals(node_name(conflict_function), node_name(constant))) {
-                fail('G', 'R');
+            global = first_global;
+            while (!node_is_null(global)) {
+                if (node_equals(node_name(global), node_name(constant))) {
+                    fail('G', 'Q');
+                }
+                global = node_next(global);
             }
-            conflict_function = node_next(conflict_function);
+            NodeId conflict_function = first_function;
+            while (!node_is_null(conflict_function)) {
+                if (node_equals(node_name(conflict_function), node_name(constant))) {
+                    fail('G', 'R');
+                }
+                conflict_function = node_next(conflict_function);
+            }
         }
         cell constant_value = resolve_constant(constant);
         constant = node_next(constant);
@@ -1025,23 +1100,30 @@ void collect_file_declarations() {
     stage7_static_cells = wide_from_cell(0);
     global = first_global;
     while (!node_is_null(global)) {
-        NodeId earlier_global = first_global;
-        while (!node_equals(earlier_global, global)) {
-            if (node_equals(node_name(earlier_global), node_name(global))) {
+        NodeId declaration_name = node_name(global);
+        if (node_tag(declaration_name) == NODE_GLOBAL) {
+            if (!node_equals(node_next(declaration_name), global)) {
                 fail('G', 'S');
             }
-            earlier_global = node_next(earlier_global);
+        } else {
+            NodeId earlier_global = first_global;
+            while (!node_equals(earlier_global, global)) {
+                if (node_equals(node_name(earlier_global), node_name(global))) {
+                    fail('G', 'S');
+                }
+                earlier_global = node_next(earlier_global);
+            }
+            NodeId named_type = first_type;
+            while (!node_is_null(named_type)) {
+                if (node_tag(named_type) != TYPE_ARRAY
+                    && !node_is_null(node_name(named_type))
+                    && node_equals(node_name(named_type), node_name(global))) {
+                    fail('G', 'T');
+                }
+                named_type = node_next(named_type);
+            }
         }
         ty = node_b(global);
-        NodeId named_type = first_type;
-        while (!node_is_null(named_type)) {
-            if (node_tag(named_type) != TYPE_ARRAY
-                && !node_is_null(node_name(named_type))
-                && node_equals(node_name(named_type), node_name(global))) {
-                fail('G', 'T');
-            }
-            named_type = node_next(named_type);
-        }
         WideValue cells = type_cells(ty);
         node_set_tag(global, type_is_aggregate(ty));
         set_global_cells(global, cells);
@@ -1057,27 +1139,34 @@ void collect_file_declarations() {
     main_function = null_node();
     NodeId function = first_function;
     while (!node_is_null(function)) {
-        global = first_global;
-        while (!node_is_null(global)) {
-            if (node_equals(node_name(global), node_name(function))) {
-                fail('G', 'U');
-            }
-            global = node_next(global);
-        }
-        NodeId earlier = first_function;
-        while (!node_equals(earlier, function)) {
-            if (node_equals(node_name(earlier), node_name(function))) {
+        NodeId declaration_name = node_name(function);
+        if (node_tag(declaration_name) == NODE_FUNCTION) {
+            if (!node_equals(node_next(declaration_name), function)) {
                 fail('G', 'V');
             }
-            earlier = node_next(earlier);
-        }
-        ty = first_type;
-        while (!node_is_null(ty)) {
-            if (node_tag(ty) != TYPE_ARRAY && !node_is_null(node_name(ty))
-                && node_equals(node_name(ty), node_name(function))) {
-                fail('G', 'W');
+        } else {
+            global = first_global;
+            while (!node_is_null(global)) {
+                if (node_equals(node_name(global), node_name(function))) {
+                    fail('G', 'U');
+                }
+                global = node_next(global);
             }
-            ty = node_next(ty);
+            NodeId earlier = first_function;
+            while (!node_equals(earlier, function)) {
+                if (node_equals(node_name(earlier), node_name(function))) {
+                    fail('G', 'V');
+                }
+                earlier = node_next(earlier);
+            }
+            ty = first_type;
+            while (!node_is_null(ty)) {
+                if (node_tag(ty) != TYPE_ARRAY && !node_is_null(node_name(ty))
+                    && node_equals(node_name(ty), node_name(function))) {
+                    fail('G', 'W');
+                }
+                ty = node_next(ty);
+            }
         }
         NodeId return_type = node_c(function);
         // Return values must fit the flat frame/outbox before storing a byte size.

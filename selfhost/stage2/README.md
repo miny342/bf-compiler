@@ -388,6 +388,21 @@ globalと元localの保存を検証する。
 BF／公開CIR／RLE-only端点を照合し、`--enable-nibble-transfer`と
 `--selfhost-compiler PATH`にも対応する。
 
+file-scopeの名前解決は、parseとmacro展開後にNAME_RECORDのNEXT/TAGを宣言索引へ
+切り替える。名前recordは9セルのまま、同種宣言の最初のpointerを保持し、異種の衝突は
+従来の検査へ戻して診断順を維持する。reset_ast_arenaでparse用の状態へ戻すため、
+索引を作った後は次のresetまでidentifierをinternしない。local scopeの逆順探索は維持する。
+生成済みstage2 BFを使う名前解決の回帰検証は次で実行できる。
+
+```console
+python3 scripts/verify-selfhost-name-index.py --compiler target/release/bfc \
+  --interpreter target/release/bf-interpreter --selfhost-compiler PATH
+```
+
+25通りの宣言名衝突、複合エラーの診断順、前方参照、shadowing、scope rollback、
+macro hygieneとdefinition-siteの名前、BF／公開CIRを確認する。
+`--reference-compiler PATH`で旧stage2 BFの全出力とも照合できる。
+
 診断だけの短い回帰検証は次で実行する。全call siteのID重複・引数漏れと、lexer・semantic・
 内部算術helperのエラー表示および停止を確認する。compiler自身を入力する実験は行わない。
 

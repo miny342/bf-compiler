@@ -3,6 +3,7 @@ cell[] stage10_compile_time_test_source = "const cell N=M+1;const cell M=2;cell[
 void test_stage10_compile_time() {
     reset_test_input(11);
     parse_ast_program();
+    expect_test(!semantic_names_indexed, 'f');
 
     expect_test(node_kind(first_constant) == NODE_CONSTANT
         && node_kind(node_next(first_constant)) == NODE_CONSTANT, '9');
@@ -11,6 +12,14 @@ void test_stage10_compile_time() {
         && arena_cell_read(node_a(node_a(text))) == 'A', 'a');
 
     analyze_ast_program();
+    expect_test(semantic_names_indexed
+        && node_equals(find_constant_by_name_or_null(node_name(first_constant)), first_constant)
+        && node_equals(find_global_by_name_or_null(node_name(text)), text)
+        && node_equals(find_function_by_name(node_name(first_function)), first_function), 'g');
+    expect_test(node_tag(node_name(first_constant)) == NODE_CONSTANT
+        && node_equals(node_next(node_name(first_constant)), first_constant)
+        && node_tag(node_name(text)) == NODE_GLOBAL
+        && node_equals(node_next(node_name(text)), text), 'h');
     expect_test(node_value(first_constant) == 3
         && node_value(node_next(first_constant)) == 2, 'b');
     expect_test(node_value(node_b(text)) == 3, 'c');
