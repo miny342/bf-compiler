@@ -140,6 +140,36 @@ void test_name_interning() {
         && node_equals(arena_next, arena_advance(
             reset, node_cell_count(NODE_NAME_RECORD) + MAX_NAME
         )), 'u');
+
+    // Upper/lowercase endpoint bytes differ by 32 and deliberately collide.
+    // Check every length, including MAX_NAME's last index.
+    reset_ast_arena();
+    token_length = 1;
+    while (token_length <= MAX_NAME) {
+        token_text[0] = 'A';
+        token_text[token_length - 1] = 'A';
+        NodeId upper = intern_token_name();
+        token_text[token_length - 1] = 'a';
+        NodeId mixed = intern_token_name();
+        expect_test(!node_equals(upper, mixed)
+            && node_equals(mixed, intern_token_name()), 'v');
+        token_text[token_length - 1] = 'A';
+        expect_test(node_equals(upper, intern_token_name()), 'w');
+        token_text[0] = 'a';
+        NodeId lower = intern_token_name();
+        expect_test(!node_equals(upper, lower)
+            && node_equals(lower, intern_token_name()), 'x');
+        token_length += 1;
+    }
+    token_length = MAX_NAME;
+    token_text[MAX_NAME - 1] = 255;
+    NodeId wrapped = intern_token_name();
+    token_text[MAX_NAME - 1] = 223;
+    NodeId wrapped_collision = intern_token_name();
+    expect_test(!node_equals(wrapped, wrapped_collision)
+        && node_equals(wrapped_collision, intern_token_name()), 'y');
+    token_text[MAX_NAME - 1] = 255;
+    expect_test(node_equals(wrapped, intern_token_name()), 'z');
 }
 
 void test_continuation_dispatch_ids() {

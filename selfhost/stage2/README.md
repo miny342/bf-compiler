@@ -388,6 +388,11 @@ globalと元localの保存を検証する。
 BF／公開CIR／RLE-only端点を照合し、`--enable-nibble-transfer`と
 `--selfhost-compiler PATH`にも対応する。
 
+identifierのinternは、`(length + 最後の文字) modulo 32`でbucketを選び、
+lengthと全文字の照合で同じspellingかを判定する。連番の名前も分散させ、
+bank/page/slotの3個のcell[32]と9セルのNAME_RECORDを使う。
+内部testで長さ1〜64、大小文字のbucket衝突、byte wrap、resetとhygieneを検証する。
+
 file-scopeの名前解決は、parseとmacro展開後にNAME_RECORDのNEXT/TAGを宣言索引へ
 切り替える。名前recordは9セルのまま、同種宣言の最初のpointerを保持し、異種の衝突は
 従来の検査へ戻して診断順を維持する。reset_ast_arenaでparse用の状態へ戻すため、

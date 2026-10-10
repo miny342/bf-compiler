@@ -183,6 +183,7 @@ cell[255][256] arena_cells_15;
 NodeId arena_next;
 cell arena_exhausted;
 // Parsing owns name next links for interning; semantics later reuses them.
+// Mix length with the last spelling byte so numbered names do not share a chain.
 // MAX_NAME is 64. Separate byte arrays keep dynamic accesses at stride one.
 cell[32] name_bucket_bank;
 cell[32] name_bucket_page;
@@ -589,7 +590,8 @@ cell token_matches_name(NodeId name) {
 }
 
 NodeId intern_token_name() {
-    cell bucket = token_length;
+    // Names are nonempty. Byte wrapping preserves modulo 32 bucket identity.
+    cell bucket = token_length + token_text[token_length - 1];
     while (bucket >= 32) {
         bucket -= 32;
     }
