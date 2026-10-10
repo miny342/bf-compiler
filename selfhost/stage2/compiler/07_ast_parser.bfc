@@ -38,13 +38,12 @@ void append_ast_type(NodeId ty) {
 }
 
 NodeId find_named_type_or_null(NodeId name) {
-    NodeId ty = first_type;
+    NodeId ty = first_named_type;
     while (!node_is_null(ty)) {
-        if (node_tag(ty) != TYPE_ARRAY && !node_is_null(node_name(ty))
-            && node_equals(node_name(ty), name)) {
+        if (node_equals(node_name(ty), name)) {
             return ty;
         }
-        ty = node_next(ty);
+        ty = node_c(ty);
     }
     return null_node();
 }
@@ -57,17 +56,22 @@ NodeId get_or_create_named_type(NodeId name) {
     ty = allocate_node(NODE_TYPE);
     node_set_name(ty, name);
     append_ast_type(ty);
+    if (node_is_null(first_named_type)) {
+        first_named_type = ty;
+    } else {
+        node_set_c(last_named_type, ty);
+    }
+    last_named_type = ty;
     return ty;
 }
 
 cell token_is_known_type() {
-    NodeId ty = first_type;
+    NodeId ty = first_named_type;
     while (!node_is_null(ty)) {
-        if (node_tag(ty) != TYPE_ARRAY && !node_is_null(node_name(ty))
-            && token_matches_name(node_name(ty))) {
+        if (token_matches_name(node_name(ty))) {
             return 1;
         }
-        ty = node_next(ty);
+        ty = node_c(ty);
     }
     return 0;
 }

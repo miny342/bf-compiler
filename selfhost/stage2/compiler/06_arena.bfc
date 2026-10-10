@@ -185,15 +185,19 @@ cell arena_exhausted;
 // Parsing owns name next links for interning; semantics later reuses them.
 // Mix length with the last spelling byte so numbered names do not share a chain.
 // MAX_NAME is 64. Separate byte arrays keep dynamic accesses at stride one.
-cell[32] name_bucket_bank;
-cell[32] name_bucket_page;
-cell[32] name_bucket_slot;
+cell[128] name_bucket_bank;
+cell[128] name_bucket_page;
+cell[128] name_bucket_slot;
 NodeId first_function;
 NodeId last_function;
 NodeId first_global;
 NodeId last_global;
 NodeId first_type;
 NodeId last_type;
+// Named TYPE nodes use C as a second link; array TYPE nodes use C for length.
+// Keep NEXT and the complete type list for layout and validation order.
+NodeId first_named_type;
+NodeId last_named_type;
 NodeId cell_type;
 NodeId void_type;
 NodeId inferred_type;
@@ -350,7 +354,7 @@ void reset_ast_arena() {
     arena_next.slot = 1;
     arena_exhausted = 0;
     cell bucket;
-    while (bucket < 32) {
+    while (bucket < 128) {
         name_bucket_bank[bucket] = 0;
         name_bucket_page[bucket] = 0;
         name_bucket_slot[bucket] = 0;
@@ -362,6 +366,8 @@ void reset_ast_arena() {
     last_global = null_node();
     first_type = null_node();
     last_type = null_node();
+    first_named_type = null_node();
+    last_named_type = null_node();
 
     cell_type = allocate_node(NODE_TYPE);
     node_set_tag(cell_type, TYPE_CELL);
@@ -398,7 +404,7 @@ NodeId allocate_cells(cell count) {
                 fail('B', 'T');
             }
         } else {
-            position = arena_advance(position, 1);
+            arena_advance_in_place!(position, 1);
             count -= 1;
         }
     }
@@ -579,21 +585,25 @@ cell token_matches_name(NodeId name) {
     }
     NodeId byte = node_a(name);
     cell index;
-    while (index < token_length) {
+    cell remaining = token_length;
+    while (remaining) {
         if (arena_cell_read(byte) != token_text[index]) {
             return 0;
         }
-        byte = arena_advance(byte, 1);
+        remaining -= 1;
+        if (remaining) {
+            arena_advance_in_place!(byte, 1);
+        }
         index += 1;
     }
     return 1;
 }
 
 NodeId intern_token_name() {
-    // Names are nonempty. Byte wrapping preserves modulo 32 bucket identity.
+    // Names are nonempty. Byte wrapping preserves modulo 128 bucket identity.
     cell bucket = token_length + token_text[token_length - 1];
-    while (bucket >= 32) {
-        bucket -= 32;
+    while (bucket >= 128) {
+        bucket -= 128;
     }
     NodeId probe;
     probe.bank = name_bucket_bank[bucket];
@@ -613,10 +623,12 @@ NodeId intern_token_name() {
     node_set_a(name, start);
     NodeId byte = start;
     cell index;
-    while (index < token_length) {
+    cell remaining = token_length;
+    while (remaining) {
         arena_cell_write(byte, token_text[index]);
-        if (index + 1 < token_length) {
-            byte = arena_advance(byte, 1);
+        remaining -= 1;
+        if (remaining) {
+            arena_advance_in_place!(byte, 1);
         }
         index += 1;
     }

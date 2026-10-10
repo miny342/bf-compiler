@@ -388,10 +388,15 @@ globalと元localの保存を検証する。
 BF／公開CIR／RLE-only端点を照合し、`--enable-nibble-transfer`と
 `--selfhost-compiler PATH`にも対応する。
 
-identifierのinternは、`(length + 最後の文字) modulo 32`でbucketを選び、
+identifierのinternは、`(length + 最後の文字) modulo 128`でbucketを選び、
 lengthと全文字の照合で同じspellingかを判定する。連番の名前も分散させ、
-bank/page/slotの3個のcell[32]と9セルのNAME_RECORDを使う。
-内部testで長さ1〜64、大小文字のbucket衝突、byte wrap、resetとhygieneを検証する。
+bank/page/slotの3個のcell[128]と9セルのNAME_RECORDを使う。
+文字列の走査は残り文字数を減算し、arenaカーソルをその場で更新する。
+内部testで長さ1〜64、suffixの衝突、byte wrap、arena末端、resetとhygieneを検証する。
+
+parserの型名探索は名前付き型だけのリストを辿る。named TYPEの未使用C fieldを
+リンクに使い、NEXTによる全型リストとarray TYPEのC fieldのlengthは維持する。
+未解決の前方参照も登録し、reset_ast_arenaで両リストを初期化する。
 
 file-scopeの名前解決は、parseとmacro展開後にNAME_RECORDのNEXT/TAGを宣言索引へ
 切り替える。名前recordは9セルのまま、同種宣言の最初のpointerを保持し、異種の衝突は

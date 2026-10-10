@@ -114,7 +114,7 @@ void test_name_interning() {
     token_text[MAX_NAME - 1] = 'a';
     expect_test(node_equals(long_a, intern_token_name()), 'q');
 
-    // Distinct lengths 32/64 and 1/33 collide in the same table bucket.
+    // Different lengths must keep distinct canonical identities.
     token_length = 32;
     NodeId medium = intern_token_name();
     expect_test(!node_equals(medium, long_a)
@@ -141,8 +141,8 @@ void test_name_interning() {
             reset, node_cell_count(NODE_NAME_RECORD) + MAX_NAME
         )), 'u');
 
-    // Upper/lowercase endpoint bytes differ by 32 and deliberately collide.
-    // Check every length, including MAX_NAME's last index.
+    // Check every length, including MAX_NAME's last index, endpoint buckets,
+    // and different spellings sharing a suffix (mixed/lower for length > 1).
     reset_ast_arena();
     token_length = 1;
     while (token_length <= MAX_NAME) {
@@ -164,12 +164,56 @@ void test_name_interning() {
     token_length = MAX_NAME;
     token_text[MAX_NAME - 1] = 255;
     NodeId wrapped = intern_token_name();
-    token_text[MAX_NAME - 1] = 223;
+    token_text[MAX_NAME - 1] = 127;
     NodeId wrapped_collision = intern_token_name();
     expect_test(!node_equals(wrapped, wrapped_collision)
         && node_equals(wrapped_collision, intern_token_name()), 'y');
     token_text[MAX_NAME - 1] = 255;
     expect_test(node_equals(wrapped, intern_token_name()), 'z');
+
+    // Matching the final spelling byte must not advance past the arena end.
+    reset_ast_arena();
+    arena_next.bank = ARENA_LAST_BANK;
+    arena_next.page = ARENA_LAST_PAGE;
+    arena_next.slot = 246;
+    token_length = 1;
+    token_text[0] = 'z';
+    NodeId final_name = intern_token_name();
+    NodeId final_byte = node_a(final_name);
+    expect_test(final_byte.bank == ARENA_LAST_BANK
+        && final_byte.page == ARENA_LAST_PAGE && final_byte.slot == 255
+        && arena_exhausted && node_equals(final_name, intern_token_name()), 'z');
+}
+
+void test_named_type_index() {
+    reset_ast_arena();
+    expect_test(node_is_null(first_named_type)
+        && node_is_null(last_named_type), 'z');
+    token_length = 1;
+    token_text[0] = 'A';
+    NodeId name_a = intern_token_name();
+    NodeId named_a = get_or_create_named_type(name_a);
+    NodeId array = make_array_type(cell_type, 3, ARRAY_LENGTH_LITERAL, null_node());
+    token_text[0] = 'B';
+    NodeId name_b = intern_token_name();
+    NodeId named_b = get_or_create_named_type(name_b);
+    expect_test(node_equals(first_named_type, named_a)
+        && node_equals(last_named_type, named_b)
+        && node_equals(node_c(named_a), named_b)
+        && node_is_null(node_c(named_b)), 'z');
+    expect_test(node_equals(node_next(named_a), array)
+        && node_equals(node_next(array), named_b)
+        && arena_read(array, FIELD_C_PAGE) == 3, 'z');
+    expect_test(token_is_known_type()
+        && node_equals(find_named_type_or_null(name_b), named_b), 'z');
+    token_text[0] = 'A';
+    expect_test(token_is_known_type()
+        && node_equals(get_or_create_named_type(name_a), named_a), 'z');
+    token_text[0] = 'C';
+    expect_test(!token_is_known_type(), 'z');
+    reset_ast_arena();
+    expect_test(node_is_null(first_named_type) && node_is_null(last_named_type)
+        && !token_is_known_type(), 'z');
 }
 
 void test_continuation_dispatch_ids() {
