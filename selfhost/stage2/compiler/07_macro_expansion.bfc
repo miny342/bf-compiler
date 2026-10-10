@@ -18,6 +18,15 @@ cell macro_validation_depth;
 const cell MACRO_DEFINITION_SITE_NAME = 0xfe;
 
 NodeId find_macro_by_name(NodeId name) {
+    if (semantic_names_indexed) {
+        cell kind = node_tag(name);
+        if (kind == NODE_MACRO_DEFINITION) {
+            return node_next(name);
+        }
+        if (kind != NAME_DECLARATION_CONFLICT) {
+            fail('D', 'G');
+        }
+    }
     NodeId definition = first_macro;
     while (!node_is_null(definition)) {
         if (node_equals(node_name(definition), name)) {
@@ -153,41 +162,50 @@ void validate_macro_statement(NodeId statement) {
 void validate_macro_declarations() {
     NodeId definition = first_macro;
     while (!node_is_null(definition)) {
-        NodeId earlier = first_macro;
-        while (!node_equals(earlier, definition)) {
-            if (node_equals(node_name(earlier), node_name(definition))) {
+        NodeId declaration_name = node_name(definition);
+        if (semantic_names_indexed
+            && node_tag(declaration_name) == NODE_MACRO_DEFINITION) {
+            if (!node_equals(node_next(declaration_name), definition)) {
                 fail('D', 'P');
             }
-            earlier = node_next(earlier);
-        }
-        NodeId ty = first_type;
-        while (!node_is_null(ty)) {
-            if (node_tag(ty) != TYPE_ARRAY && !node_is_null(node_name(ty))
-                && node_equals(node_name(ty), node_name(definition))) {
-                fail('D', 'Q');
+        } else {
+            // Cross-kind conflicts retain the original diagnostic order.
+            NodeId earlier = first_macro;
+            while (!node_equals(earlier, definition)) {
+                if (node_equals(node_name(earlier), node_name(definition))) {
+                    fail('D', 'P');
+                }
+                earlier = node_next(earlier);
             }
-            ty = node_next(ty);
-        }
-        NodeId constant = first_constant;
-        while (!node_is_null(constant)) {
-            if (node_equals(node_name(constant), node_name(definition))) {
-                fail('D', 'R');
+            NodeId ty = first_type;
+            while (!node_is_null(ty)) {
+                if (node_tag(ty) != TYPE_ARRAY && !node_is_null(node_name(ty))
+                    && node_equals(node_name(ty), node_name(definition))) {
+                    fail('D', 'Q');
+                }
+                ty = node_next(ty);
             }
-            constant = node_next(constant);
-        }
-        NodeId global = first_global;
-        while (!node_is_null(global)) {
-            if (node_equals(node_name(global), node_name(definition))) {
-                fail('D', 'S');
+            NodeId constant = first_constant;
+            while (!node_is_null(constant)) {
+                if (node_equals(node_name(constant), node_name(definition))) {
+                    fail('D', 'R');
+                }
+                constant = node_next(constant);
             }
-            global = node_next(global);
-        }
-        NodeId function = first_function;
-        while (!node_is_null(function)) {
-            if (node_equals(node_name(function), node_name(definition))) {
-                fail('D', 'T');
+            NodeId global = first_global;
+            while (!node_is_null(global)) {
+                if (node_equals(node_name(global), node_name(definition))) {
+                    fail('D', 'S');
+                }
+                global = node_next(global);
             }
-            function = node_next(function);
+            NodeId function = first_function;
+            while (!node_is_null(function)) {
+                if (node_equals(node_name(function), node_name(definition))) {
+                    fail('D', 'T');
+                }
+                function = node_next(function);
+            }
         }
         macro_validation_depth = 0;
         validate_macro_definition(definition);
@@ -508,6 +526,12 @@ void expand_ast_macros() {
     macro_binding_count = 0;
     macro_scope_depth = 0;
     macro_expansion_depth = 0;
+    // Parsing is complete: expansion creates fresh identities but does not
+    // intern more tokens. Share the declaration index with semantic analysis.
+    if (!node_is_null(first_macro)) {
+        prepare_semantic_name_index();
+        index_file_declaration_names(first_macro, NODE_MACRO_DEFINITION);
+    }
     validate_macro_declarations();
     NodeId function = first_function;
     while (!node_is_null(function)) {

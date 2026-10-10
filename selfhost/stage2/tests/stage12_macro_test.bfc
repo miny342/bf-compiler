@@ -12,6 +12,10 @@ void test_stage12_macros() {
     expect_test(node_kind(invocation) == NODE_MACRO_INVOCATION, 'k');
 
     expand_ast_macros();
+    expect_test(semantic_names_indexed
+        && node_tag(node_name(first_macro)) == NODE_MACRO_DEFINITION
+        && node_equals(node_next(node_name(first_macro)), first_macro)
+        && node_equals(find_macro_by_name(node_name(first_macro)), first_macro), 'l');
     NodeId expanded = node_next(local_y);
     NodeId expanded_declaration = node_a(expanded);
     expect_test(node_kind(expanded) == NODE_BLOCK

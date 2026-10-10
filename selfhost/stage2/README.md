@@ -398,10 +398,14 @@ parserの型名探索は名前付き型だけのリストを辿る。named TYPE�
 リンクに使い、NEXTによる全型リストとarray TYPEのC fieldのlengthは維持する。
 未解決の前方参照も登録し、reset_ast_arenaで両リストを初期化する。
 
-file-scopeの名前解決は、parseとmacro展開後にNAME_RECORDのNEXT/TAGを宣言索引へ
-切り替える。名前recordは9セルのまま、同種宣言の最初のpointerを保持し、異種の衝突は
+file-scopeの名前解決は、parse完了後にNAME_RECORDのNEXT/TAGを宣言索引へ
+切り替える。macroがあれば展開前、それ以外はsemantic解析の開始時に構築する。
+macro lookupと正常な宣言衝突検査にも索引を使い、semantic解析で共有する。
+名前recordは9セルのまま、同種宣言の最初のpointerを保持し、異種の衝突は
 従来の検査へ戻して診断順を維持する。reset_ast_arenaでparse用の状態へ戻すため、
 索引を作った後は次のresetまでidentifierをinternしない。local scopeの逆順探索は維持する。
+globalのtagにはscalar／small aggregate／large aggregate／64セルbufferの配置分類を
+記録する。配置走査のたびに型・幅を読み直さず、初期化時は非scalarをaggregateとして扱う。
 生成済みstage2 BFを使う名前解決の回帰検証は次で実行できる。
 
 ```console

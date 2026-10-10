@@ -14,7 +14,7 @@ NodeId main_function;
 WideValue stage7_static_cells;
 cell semantic_names_indexed;
 
-// After parsing/expansion, NAME_RECORD's intern-chain link can point to a
+// After parsing, NAME_RECORD's intern-chain link can point to a
 // file declaration. Its unused tag records the declaration kind. Preserve
 // the first same-kind declaration; cross-kind conflicts use the old scans
 // so invalid programs keep their original diagnostic order.
@@ -159,29 +159,26 @@ void set_global_cells(NodeId global, WideValue cells) {
 // backend keeps logical global cells packed, so this changes only the order
 // in which bases are assigned; physical portal expansion remains in the ABI
 // codegen.
-cell global_is_small_aggregate(NodeId global) {
-    if (!type_is_aggregate(node_b(global))) {
-        return 0;
-    }
-    WideValue cells = global_cells(global);
-    return cells.high == 0 && cells.mid == 0 && cells.low <= 16;
-}
+// collect_file_declarations records this class before layout walks the list.
+// Nonzero tags remain aggregate globals for initializer lowering.
+const cell GLOBAL_LAYOUT_SCALAR = 0;
+const cell GLOBAL_LAYOUT_SMALL = 1;
+const cell GLOBAL_LAYOUT_LARGE = 2;
+const cell GLOBAL_LAYOUT_TOKEN_BUFFER = 3;
 
 cell global_matches_layout_group(NodeId global, cell group) {
-    cell aggregate = type_is_aggregate(node_b(global));
+    cell tag = node_tag(global);
     if (group == 2) {
-        return !aggregate;
+        return tag == GLOBAL_LAYOUT_SCALAR;
     }
-    cell small = aggregate && global_is_small_aggregate(global);
     if (group == 0) {
-        return aggregate && !small;
+        return tag >= GLOBAL_LAYOUT_LARGE;
     }
-    return small;
+    return tag == GLOBAL_LAYOUT_SMALL;
 }
 
 cell global_is_hot_token_buffer(NodeId global) {
-    WideValue cells = global_cells(global);
-    return cells.low == MAX_NAME && cells.mid == 0 && cells.high == 0;
+    return node_tag(global) == GLOBAL_LAYOUT_TOKEN_BUFFER;
 }
 
 // Small aggregates use reverse declaration order like StaticLayout. Large
@@ -1035,7 +1032,9 @@ cell analyze_ast_statement(NodeId statement) {
 }
 
 void collect_file_declarations() {
-    prepare_semantic_name_index();
+    if (!semantic_names_indexed) {
+        prepare_semantic_name_index();
+    }
     NodeId global = first_global;
     while (!node_is_null(global)) {
         if (node_equals(node_b(global), inferred_type)) {
@@ -1125,7 +1124,18 @@ void collect_file_declarations() {
         }
         ty = node_b(global);
         WideValue cells = type_cells(ty);
-        node_set_tag(global, type_is_aggregate(ty));
+        cell layout_tag = GLOBAL_LAYOUT_SCALAR;
+        if (type_is_aggregate(ty)) {
+            layout_tag = GLOBAL_LAYOUT_LARGE;
+            if (cells.mid == 0 && cells.high == 0) {
+                if (cells.low <= 16) {
+                    layout_tag = GLOBAL_LAYOUT_SMALL;
+                } else if (cells.low == MAX_NAME) {
+                    layout_tag = GLOBAL_LAYOUT_TOKEN_BUFFER;
+                }
+            }
+        }
+        node_set_tag(global, layout_tag);
         set_global_cells(global, cells);
         global = node_next(global);
     }

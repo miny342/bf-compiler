@@ -1139,7 +1139,7 @@ void lower_global_initializers() {
             }
         }
         if (!node_is_null(node_a(global))) {
-            if (node_tag(global) == AST_DECLARATION_ARRAY) {
+            if (node_tag(global) != GLOBAL_LAYOUT_SCALAR) {
                 WideValue wide_cells = global_cells(global);
                 if (wide_cells.mid != 0 || wide_cells.high != 0) {
                     fail('H', 'L');

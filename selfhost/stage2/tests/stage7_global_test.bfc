@@ -68,4 +68,15 @@ void test_stage7_global_layout() {
         && arena_read(small, FIELD_C_PAGE) == 100
         && arena_read(first, FIELD_C_PAGE) == 102
         && arena_read(last, FIELD_C_PAGE) == 103, 'G');
+    expect_test(global_matches_layout_group(first, 2)
+        && !global_matches_layout_group(first, 0)
+        && !global_matches_layout_group(first, 1), 'G');
+    expect_test(global_matches_layout_group(large, 0)
+        && !global_matches_layout_group(large, 1)
+        && !global_is_hot_token_buffer(large), 'G');
+    expect_test(global_matches_layout_group(small, 1)
+        && global_matches_layout_group(small_array, 1)
+        && !global_matches_layout_group(small, 0), 'G');
+    expect_test(global_matches_layout_group(token_buffer, 0)
+        && global_is_hot_token_buffer(token_buffer), 'G');
 }
