@@ -850,8 +850,19 @@ void lower_ast_statement(NodeId statement) {
         return;
     }
     if (kind == NODE_OUTPUT_STATEMENT) {
+        NodeId expression = node_a(statement);
+        cell expression_kind = node_kind(expression);
+        if ((expression_kind == NODE_NAME_EXPRESSION
+            || expression_kind == NODE_FIELD_EXPRESSION
+            || expression_kind == NODE_INDEX_EXPRESSION)
+            && node_tag(expression) == RESOLVED_LOCAL) {
+            // Static places have no runtime evaluation; output preserves the
+            // source cell, so no temporary snapshot is needed.
+            append_ir_instruction(IR_OUTPUT, 0, node_value(expression));
+            return;
+        }
         cell slot = allocate_lowering_temp();
-        lower_ast_expression(node_a(statement), slot);
+        lower_ast_expression(expression, slot);
         append_ir_instruction(IR_OUTPUT, 0, slot);
         release_lowering_temp(slot);
         return;

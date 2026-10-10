@@ -82,6 +82,11 @@ void read_character() {
             current_char = stage7_global_layout_test_source[test_input_position];
             test_input_position += 1;
         }
+    } else if (test_input_kind == 16) {
+        if (test_input_position < len(stage14_output_test_source)) {
+            current_char = stage14_output_test_source[test_input_position];
+            test_input_position += 1;
+        }
     }
 }
 
@@ -140,6 +145,7 @@ void main() {
     test_stage11_dynamic_projection();
     test_stage12_macros();
     test_stage13_wide_layout();
+    test_stage14_output();
 
     if (test_failures == 0) {
         output('o');

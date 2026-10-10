@@ -406,6 +406,11 @@ macro lookupと正常な宣言衝突検査にも索引を使い、semantic解析
 索引を作った後は次のresetまでidentifierをinternしない。local scopeの逆順探索は維持する。
 globalのtagにはscalar／small aggregate／large aggregate／64セルbufferの配置分類を
 記録する。配置走査のたびに型・幅を読み直さず、初期化時は非scalarをaggregateとして扱う。
+
+`output`は静的local、field、定数添字のcellを直接読む。出力は値を壊さないため、
+temporaryへの保存copyは作らない。即値はtemporaryへのSetとOutputへ落とし、
+global、動的添字、callなどの式は従来どおり一度評価してから出力する。
+
 生成済みstage2 BFを使う名前解決の回帰検証は次で実行できる。
 
 ```console

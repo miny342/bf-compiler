@@ -1,0 +1,40 @@
+cell[] stage14_output_test_source = "struct P{cell x;cell y;}void main(){cell x=7;P p;cell[2] a;p.y=8;a[1]=9;output(x);output(p.y);output(a[1]);output(255);}";
+
+void test_stage14_output() {
+    reset_test_input(16);
+    parse_ast_program();
+    analyze_ast_program();
+    NodeId main = first_function;
+    NodeId statement = node_a(node_b(main));
+    while (node_kind(statement) != NODE_OUTPUT_STATEMENT) {
+        statement = node_next(statement);
+    }
+    cell local = node_value(node_a(statement));
+    statement = node_next(statement);
+    cell field = node_value(node_a(statement));
+    statement = node_next(statement);
+    cell element = node_value(node_a(statement));
+
+    lower_ast_program();
+    NodeId instruction = node_a(node_a(node_c(main)));
+    cell outputs;
+    cell copies;
+    cell immediate;
+    while (!node_is_null(instruction)) {
+        cell kind = node_tag(instruction);
+        if (kind == IR_COPY) { copies += 1; }
+        if (kind == IR_SET && instruction_source(instruction) == 255) {
+            immediate = node_value(instruction);
+        }
+        if (kind == IR_OUTPUT) {
+            cell source = instruction_source(instruction);
+            if (outputs == 0) { expect_test(source == local, 'a'); }
+            if (outputs == 1) { expect_test(source == field, 'b'); }
+            if (outputs == 2) { expect_test(source == element, 'c'); }
+            if (outputs == 3) { expect_test(source == immediate, 'd'); }
+            outputs += 1;
+        }
+        instruction = node_next(instruction);
+    }
+    expect_test(outputs == 4 && copies == 0, 'e');
+}
