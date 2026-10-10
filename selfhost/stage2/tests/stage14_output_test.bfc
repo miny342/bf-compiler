@@ -19,22 +19,24 @@ void test_stage14_output() {
     NodeId instruction = node_a(node_a(node_c(main)));
     cell outputs;
     cell copies;
-    cell immediate;
+    cell immediates;
     while (!node_is_null(instruction)) {
         cell kind = node_tag(instruction);
         if (kind == IR_COPY) { copies += 1; }
-        if (kind == IR_SET && instruction_source(instruction) == 255) {
-            immediate = node_value(instruction);
-        }
         if (kind == IR_OUTPUT) {
             cell source = instruction_source(instruction);
             if (outputs == 0) { expect_test(source == local, 'a'); }
             if (outputs == 1) { expect_test(source == field, 'b'); }
             if (outputs == 2) { expect_test(source == element, 'c'); }
-            if (outputs == 3) { expect_test(source == immediate, 'd'); }
+            outputs += 1;
+        } else if (kind == IR_OUTPUT_CONSTANT) {
+            expect_test(outputs == 3 && instruction_source(instruction) == 255, 'd');
+            cell slot = node_value(instruction);
+            expect_test(slot != local && slot != field && slot != element, 'f');
+            immediates += 1;
             outputs += 1;
         }
         instruction = node_next(instruction);
     }
-    expect_test(outputs == 4 && copies == 0, 'e');
+    expect_test(outputs == 4 && copies == 0 && immediates == 1, 'e');
 }

@@ -872,6 +872,15 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
     } else if (kind == IR_OUTPUT) {
         position = emit_move_to(position, source);
         compiler_output!('.');
+    } else if (kind == IR_OUTPUT_CONSTANT) {
+        // Restore is zero between instructions: copy restores consume it,
+        // and nibble splitting drains its carry. No user cell aliases it.
+        // Emit from it and undo the known constant with one RLE operation.
+        cell value = instruction_source(instruction);
+        position = emit_move_to(position, FRAME_RESTORE);
+        position = emit_add_constant(position, FRAME_RESTORE, value);
+        compiler_output!('.');
+        position = emit_add_constant(position, FRAME_RESTORE, 0 - value);
     } else if (kind == IR_ADD) {
         position = emit_transfer(position, source, destination, 0);
     } else if (kind == IR_SUBTRACT) {

@@ -41,6 +41,8 @@ const cell IR_LOCAL_OPEN = 30;
 const cell IR_LOCAL_CLOSE = 31;
 // Internal only: consume an owned assignment snapshot into a disjoint local.
 const cell IR_MOVE = 32;
+// Internal only: emit an immediate from zero scratch, then subtract it back.
+const cell IR_OUTPUT_CONSTANT = 33;
 
 const cell VOID_RETURN_SLOT = 0xff;
 // Continuation records use every common field plus a dense dispatch ID.
@@ -862,6 +864,19 @@ void lower_ast_statement(NodeId statement) {
             return;
         }
         cell slot = allocate_lowering_temp();
+        if (expression_kind == NODE_LITERAL_EXPRESSION) {
+            append_ir_instruction(IR_OUTPUT_CONSTANT, slot, literal_value(expression));
+            release_lowering_temp(slot);
+            return;
+        }
+        if (expression_kind == NODE_ENUM_EXPRESSION
+            || expression_kind == NODE_LEN_EXPRESSION
+            || (expression_kind == NODE_NAME_EXPRESSION
+                && node_tag(expression) == RESOLVED_CONSTANT)) {
+            append_ir_instruction(IR_OUTPUT_CONSTANT, slot, node_value(expression));
+            release_lowering_temp(slot);
+            return;
+        }
         lower_ast_expression(expression, slot);
         append_ir_instruction(IR_OUTPUT, 0, slot);
         release_lowering_temp(slot);

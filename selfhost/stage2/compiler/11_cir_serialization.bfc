@@ -91,6 +91,17 @@ void emit_cir_function(NodeId function) {
 
 void emit_cir_instruction(NodeId instruction) {
     cell kind = node_tag(instruction);
+    if (kind == IR_OUTPUT_CONSTANT) {
+        // Public CIR keeps the original Set/Output pair and temporary slot.
+        compiler_output!(CIR_RECORD_INSTRUCTION);
+        compiler_output!(IR_SET);
+        compiler_output!(node_value(instruction));
+        compiler_output!(instruction_source(instruction));
+        compiler_output!(CIR_RECORD_INSTRUCTION);
+        compiler_output!(IR_OUTPUT);
+        compiler_output!(node_value(instruction));
+        return;
+    }
     if (kind == IR_MOVE) {
         // Keep the public format unchanged: Set(0), then destructive Add.
         cell destination = node_value(instruction);

@@ -408,7 +408,10 @@ globalのtagにはscalar／small aggregate／large aggregate／64セルbufferの
 記録する。配置走査のたびに型・幅を読み直さず、初期化時は非scalarをaggregateとして扱う。
 
 `output`は静的local、field、定数添字のcellを直接読む。出力は値を壊さないため、
-temporaryへの保存copyは作らない。即値はtemporaryへのSetとOutputへ落とし、
+temporaryへの保存copyは作らない。即値、const名、`len`は内部の`IR_OUTPUT_CONSTANT`へ落とす。
+BFでは命令境界でゼロの`FRAME_RESTORE`へ定数を加え、出力後に同じ値を引いて戻す。
+既知値のresetはRLEの加減算1命令で済み、clear loopや出力専用cellを増やさない。
+公開CIRは従来のtemporaryへのSetとOutputに展開してslot番号も維持する。
 global、動的添字、callなどの式は従来どおり一度評価してから出力する。
 
 生成済みstage2 BFを使う名前解決の回帰検証は次で実行できる。
