@@ -23,9 +23,11 @@ pub const TAPE_LEN: usize = 30_000;
 /// Execution measurements useful for comparing generated Brainfuck programs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunStats {
-    /// Number of parsed Brainfuck instructions executed, including jumps.
+    /// Exact dynamic count of individual BF commands, including jumps.
+    /// Each `+`, `-`, `<`, and `>` counts separately, including decoded runs.
+    /// Optimized execution retains the count of the unoptimized program.
     pub executed_instructions: u64,
-    /// Estimated instructions executed by a target that groups adjacent,
+    /// Exact instructions executed by a target that groups adjacent,
     /// identical `+`, `-`, `<`, and `>` instructions into one operation.
     /// This count is retained even when RLE execution is disabled.
     pub executed_rle_instructions: u64,

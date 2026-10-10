@@ -512,7 +512,7 @@ CLIはprofileの有無にかかわらずSIGINTを捕捉し、VM execution thread
 集計は行わない。`--progress-interval 10s`を指定すると同じ形式を周期的にも出す。
 snapshot待ちの間にもう一度SIGINTを受けた場合は即座にexit 130とする。
 
-snapshotにはelapsed、現在siteとその親context、input/output byte数、native/RLE instruction数、pointer、RSSを
+snapshotにはelapsed、現在siteとその親context、input/output byte数、native／素BF／RLE instruction数、pointer、RSSを
 含める。profile付きの場合はsample数またはfast operation数による上位10 siteも含める。実行hot pathでは
 16,384 native operationごとにだけ時刻とinterrupt flagを確認し、通常実行への影響を抑える。
 
@@ -587,6 +587,7 @@ bf-interpreter [options] program.bf
 --profile-format text|json
 --accept-embedded-profile
 --unlimited-tape
+--disable-rle
 ```
 
 規則は次のとおりとする。
@@ -601,6 +602,25 @@ bf-interpreter [options] program.bf
 - SIGINT時はprofileの有無にかかわらず最後の`bf-progress` snapshotをstderrへ出す。
 - `--progress-interval`はprofileなしでも使用できる。profile付きなら現在siteとhot sitesも表示する。
 - 純粋なbaselineを取る場合は`--no-progress`でSIGINT pollも無効化できる。
+
+### 素BFの命令数を測る
+
+`--stats`の`executed_instructions`は、実際に通過した`+ - < > [ ] , .`を各1命令として数える。
+連続する`++++`は4命令、`>>>>`も4命令。ループbodyは実行回数分、スキップしたbodyは0命令とする。
+圧縮BFのrunも展開後の個数で数え、commentとprofile markerは含めない。
+全最適化ONでもRLE／transfer等が元のBF実行の命令数を保持するため、命令数削減の評価に低速な素BF実行は必要ない。
+
+```sh
+target/release/bf-interpreter --stats program.bf < input
+target/release/bf-interpreter --stats --progress-interval 10s program.bf < input
+```
+
+progress snapshotとSIGINTの最終snapshotでは同じカウンタを`raw_bf_instructions`として出す。
+`rle_instructions`は連続同種命令をまとめた数、`native_operations`はRust側がdispatchしたoperation数で、
+それぞれ素BF命令数とは区別する。site別の同じカウンタはprofile `counters` modeでも取得できる。
+
+比較のため実際に1命令ずつ実行する場合は既存の`--disable-rle`を指定する。このフラグは他の最適化も全て無効化する。
+`--disable-rle --stats`でも、素BFと仮想的なRLEの両カウンタを保持する。
 
 compiler CLIには次を追加する。
 

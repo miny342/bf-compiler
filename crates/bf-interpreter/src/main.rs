@@ -516,7 +516,7 @@ fn print_progress(snapshot: &ProgressSnapshot, map: Option<&ProfileMap>) {
         .and_then(|site| profile_context(map, site))
         .unwrap_or("none");
     eprintln!(
-        "bf-progress reason={} elapsed_ms={} current_site={} current_key={} current_context={} input_bytes={} output_bytes={} native_operations={} rle_instructions={} pointer={} max_pointer={} {}",
+        "bf-progress reason={} elapsed_ms={} current_site={} current_key={} current_context={} input_bytes={} output_bytes={} native_operations={} raw_bf_instructions={} rle_instructions={} pointer={} max_pointer={} {}",
         if snapshot.interrupted {
             "interrupt"
         } else {
@@ -529,6 +529,7 @@ fn print_progress(snapshot: &ProgressSnapshot, map: Option<&ProfileMap>) {
         snapshot.input_bytes,
         snapshot.output_bytes,
         snapshot.stats.optimization.executed_native_operations,
+        snapshot.stats.executed_instructions,
         snapshot.stats.executed_rle_instructions,
         snapshot.pointer,
         snapshot.stats.max_pointer,
@@ -935,6 +936,7 @@ fn usage(executable: &OsStr) -> String {
          [--profile-mode counters|sample|exact] [--profile-sample-interval 1ms] \
          [--profile-output PATH] [--profile-format text|json] <program.bf>\n\
          Accepts ordinary BF and auto-detects @BFCRLE1;/@BFCRLE2; compressed BF.\n\
+         --stats reports exact per-command BF counts as executed_instructions, even with optimizations enabled.\n\
          --disable-rle executes each BF command separately and disables all optimizations.\n\
          --disable-clear also bypasses the old comparison idiom; CompareSlide remains enabled.\n\
          --disable-scan and --disable-transfer each also bypass RemoteTransfer.\n\
