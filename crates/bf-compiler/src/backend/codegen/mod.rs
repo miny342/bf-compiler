@@ -407,6 +407,12 @@ pub enum AbiCodegenError {
         function: FunctionId,
     },
     ContinuationIdsExhausted,
+    /// The private byte-PC encoding must contain contiguous high-byte pages.
+    SparseDispatchPages,
+    /// Each occupied byte-PC page must contain contiguous low-byte entries.
+    SparseDispatchPage {
+        page: u8,
+    },
     /// Legacy diagnostic retained for API compatibility; this combination is supported.
     AnchorBankWithStaticFrames,
     /// Legacy diagnostic retained for API compatibility; this combination is supported.
@@ -423,6 +429,15 @@ impl fmt::Display for AbiCodegenError {
             }
             Self::ContinuationIdsExhausted => {
                 write!(f, "ABI helpers exhaust the 16-bit continuation ID space")
+            }
+            Self::SparseDispatchPages => {
+                write!(f, "internal ABI error: sparse dispatcher high-byte pages")
+            }
+            Self::SparseDispatchPage { page } => {
+                write!(
+                    f,
+                    "internal ABI error: sparse dispatcher low-byte entries in page {page}"
+                )
             }
             Self::BitPcWithStaticFrames => write!(
                 f,
@@ -445,6 +460,8 @@ impl Error for AbiCodegenError {
             Self::StaticLayout(error) => Some(error),
             Self::MissingFunctionLayout { .. }
             | Self::ContinuationIdsExhausted
+            | Self::SparseDispatchPages
+            | Self::SparseDispatchPage { .. }
             | Self::AnchorBankWithStaticFrames
             | Self::BitPcWithStaticFrames => None,
         }

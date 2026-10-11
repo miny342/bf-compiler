@@ -100,6 +100,8 @@ Anchor16とnibbleは`--cir-input`でも有効である。固定global contextも
 通常の動的global portalは、accessor PCをglobal側で設定し、siteの復帰PCをcaller frameに
 保持する。共有accessorの局所選択表でcallerへ戻るため、4 PC byteのcross-stack搬送を省く。
 公開CIR入力にも同じbackendを適用する。固定frame・global数/hidden ID容量のfallbackは汎用経路。
+byte dispatcherのhigh-byte pageとpage内low byteには連続性を要求し、疎な符号化PC表は内部ABIエラーとする。
+疎な表向けの等値scanはない。regionを無効にして論理IDをそのまま使う場合も、この制約が適用される。
 詳細と評価は[global portalのPC保持](../../optimize_logs/GLOBAL_PORTAL_PC_EVALUATION_20261007.md)を参照。
 
 固定global contextは到達先に再帰があるcallerを

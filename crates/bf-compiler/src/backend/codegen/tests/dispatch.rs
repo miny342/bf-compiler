@@ -25,7 +25,7 @@ fn dispatcher_matches_nonzero_high_byte_ids() {
 }
 
 #[test]
-fn dispatcher_selects_low_zero_and_crosses_high_byte_pages() {
+fn sparse_logical_ids_execute_with_dense_private_encoding() {
     let main = FunctionId::new(0);
     let first = id(1);
     let second = id(0x0100);
@@ -69,7 +69,7 @@ fn dispatcher_selects_low_zero_and_crosses_high_byte_pages() {
         &program,
         ProfileGranularity::Abi,
         AbiCodegenOptions {
-            region_emission: false,
+            region_emission: true,
             ..Default::default()
         },
     )
@@ -81,7 +81,7 @@ fn dispatcher_selects_low_zero_and_crosses_high_byte_pages() {
             &lower_continuations_with_codegen_options(
                 &program,
                 AbiCodegenOptions {
-                    region_emission: false,
+                    region_emission: true,
                     ..Default::default()
                 }
             )
@@ -93,38 +93,12 @@ fn dispatcher_selects_low_zero_and_crosses_high_byte_pages() {
         .map
         .validate_for_source(artifact.source.as_bytes())
         .unwrap();
-    let page_keys = artifact
-        .map
-        .sites
-        .iter()
-        .filter(|site| {
-            site.stable_key
-                .strip_prefix("abi.dispatch.page.")
-                .is_some_and(|suffix| suffix.parse::<u8>().is_ok())
-        })
-        .map(|site| site.stable_key.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        page_keys,
-        [
-            "abi.dispatch.page.0",
-            "abi.dispatch.page.1",
-            "abi.dispatch.page.2",
-            "abi.dispatch.page.255"
-        ]
-    );
-    for key in ["abi.dispatch.page.select", "abi.dispatch.page.countdown"] {
-        assert_eq!(
-            artifact
-                .map
-                .sites
-                .iter()
-                .filter(|site| site.stable_key == key)
-                .count(),
-            4,
-            "each dispatch page should expose {key}",
-        );
-    }
+    assert!(artifact.map.sites.iter().all(|site| {
+        !matches!(
+            site.stable_key.as_str(),
+            "abi.dispatch.pages.compare" | "abi.dispatch.page.compare" | "abi.dispatch.page.select"
+        )
+    }));
 }
 
 #[test]
@@ -326,7 +300,7 @@ fn dispatcher_does_not_run_low_zero_after_call_migrates_context() {
 }
 
 #[test]
-fn dispatcher_uses_equality_scan_for_a_sparse_page() {
+fn dispatcher_rejects_a_sparse_encoded_page() {
     let main = FunctionId::new(0);
     let first = id(0x0101);
     let last = id(0x01ff);
@@ -358,30 +332,21 @@ fn dispatcher_uses_equality_scan_for_a_sparse_page() {
         let chunk_cells = 16;
         assert_eq!(execute_continuations(&program, chunk_cells), b"S");
     }
-    let artifact = lower_continuations_with_profile_and_codegen_options(
-        &program,
-        ProfileGranularity::Abi,
-        AbiCodegenOptions {
-            region_emission: false,
-            ..Default::default()
-        },
-    )
-    .map(|p| optimize_annotated_bf(&p).profile_artifact(false))
-    .expect("sparse profiled dispatcher should compile");
-    assert!(
-        artifact
-            .map
-            .sites
-            .iter()
-            .any(|site| site.stable_key == "abi.dispatch.page.compare")
-    );
-    assert!(
-        artifact
-            .map
-            .sites
-            .iter()
-            .all(|site| site.stable_key != "abi.dispatch.page.countdown")
-    );
+    for static_frames in [false, true] {
+        let result = lower_continuations_with_profile_and_codegen_options(
+            &program,
+            ProfileGranularity::Abi,
+            AbiCodegenOptions {
+                region_emission: false,
+                static_frames,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            AbiCodegenError::SparseDispatchPage { page: 1 }
+        );
+    }
 }
 
 #[test]
@@ -444,7 +409,7 @@ fn dispatcher_counts_down_contiguous_high_byte_pages() {
 }
 
 #[test]
-fn dispatcher_uses_equality_scan_for_sparse_high_byte_pages() {
+fn dispatcher_rejects_sparse_encoded_high_byte_pages() {
     let main = FunctionId::new(0);
     let first = id(0x0101);
     let last = id(0xff01);
@@ -476,30 +441,18 @@ fn dispatcher_uses_equality_scan_for_sparse_high_byte_pages() {
         let chunk_cells = 16;
         assert_eq!(execute_continuations(&program, chunk_cells), b"H");
     }
-    let artifact = lower_continuations_with_profile_and_codegen_options(
-        &program,
-        ProfileGranularity::Abi,
-        AbiCodegenOptions {
-            region_emission: false,
-            ..Default::default()
-        },
-    )
-    .map(|p| optimize_annotated_bf(&p).profile_artifact(false))
-    .expect("profiled sparse high-byte dispatcher should compile");
-    let keys = artifact
-        .map
-        .sites
-        .iter()
-        .map(|site| site.stable_key.as_str())
-        .collect::<Vec<_>>();
-    assert!(keys.contains(&"abi.dispatch.pages.compare"));
-    assert!(!keys.contains(&"abi.dispatch.pages.countdown"));
-    assert_eq!(
-        keys.iter()
-            .filter(|key| **key == "abi.dispatch.page.select")
-            .count(),
-        2
-    );
+    for static_frames in [false, true] {
+        let result = lower_continuations_with_profile_and_codegen_options(
+            &program,
+            ProfileGranularity::Abi,
+            AbiCodegenOptions {
+                region_emission: false,
+                static_frames,
+                ..Default::default()
+            },
+        );
+        assert_eq!(result.unwrap_err(), AbiCodegenError::SparseDispatchPages);
+    }
 }
 
 #[test]

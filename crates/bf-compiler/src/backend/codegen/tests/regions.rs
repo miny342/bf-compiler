@@ -446,8 +446,18 @@ fn condition_slot_reuse_shared_resume_and_sparse_ids_keep_values_and_sources() {
     }]);
     let plan = RegionPlan::new(&program);
     assert_eq!(plan.entries, HashSet::from([id(1), id(5), id(65535)]));
+    assert_eq!(
+        lower_continuations_with_codegen_options(
+            &program,
+            AbiCodegenOptions {
+                region_emission: false,
+                ..Default::default()
+            },
+        )
+        .unwrap_err(),
+        AbiCodegenError::SparseDispatchPages,
+    );
     for n in [0, 1, 255] {
-        measure(&program, &[n], false);
         let after = measure(&program, &[n], true);
         assert_eq!(function_visits(&program, &after, main), 2);
     }

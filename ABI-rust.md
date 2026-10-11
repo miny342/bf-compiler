@@ -1014,9 +1014,11 @@ Continuation:
 ```
 
 dispatcherは、現在contextの16 bit `PC`をhigh byteのpageとpage内のlow byteへ分けて対象を選ぶ。
-user continuation、aggregate portal accessor、global portal router、portal resumeを同じpage表へ入れる。連続したhigh-byte
-pageと、page内の連続したlow byteには破壊的countdownを使用し、疎な集合だけID equality scanへ
-fallbackする。選択時に`PC`を0へclearし、bodyが書いた`NEXT_PC`を反復末尾で`PC`へmoveする。
+user continuation、aggregate portal accessor、global portal router、portal resumeを同じpage表へ入れる。
+high-byte pageと、各page内のlow byteは連続していることを必須とし、破壊的countdownを使用する。
+疎なdispatch表は内部ABIエラーとして拒否し、ID equality scanへ戻す経路は持たない。
+公開CIRの論理IDとABI内の符号化PCは別であり、既存のregion用PC詰め直しとbit PCは疎な論理IDも扱える。
+選択時に`PC`を0へclearし、bodyが書いた`NEXT_PC`を反復末尾で`PC`へmoveする。
 
 ```text
 while current_context.ACTIVE != 0:

@@ -135,18 +135,6 @@ impl<'a> AbiEmitter<'a> {
         Ok(())
     }
 
-    pub(super) fn copy_abi_field(
-        &mut self,
-        src: AbiField,
-        dst: AbiField,
-    ) -> Result<(), AbiCodegenError> {
-        let src = self.current_abi_offset(src)?;
-        let dst = self.current_abi_offset(dst)?;
-        let restore = self.current_abi_offset(AbiField::Restore)?;
-        self.copy(src, dst, restore);
-        Ok(())
-    }
-
     pub(super) fn move_abi_field(&mut self, src: AbiField, dst: AbiField) {
         let src = self.config.logical_offset_from_head(src.index()) as isize;
         let dst = self.config.logical_offset_from_head(dst.index()) as isize;

@@ -27,7 +27,7 @@ impl DispatchEntry<'_> {
 
 /// Maps stable logical continuation IDs to the bytes stored in ABI PC fields.
 /// Dense programs balance the two countdown levels instead of filling 256-entry
-/// low-byte pages first. Sparse public IR retains its original page geometry.
+/// low-byte pages first. Sparse encoded pages are an internal ABI error.
 /// Portal entries receive the first dense ranks to reduce PC transport costs.
 /// Reverse pages where it further lowers their aggregate countdown distance.
 #[derive(Debug)]
@@ -307,26 +307,15 @@ impl<'a> AbiEmitter<'a> {
                 pages.last().expect("nonempty dispatcher").0
                     - pages.first().expect("nonempty dispatcher").0,
             ) + 1;
-            if high_span == pages.len() {
-                emitter.with_profile_site(
-                    "abi",
-                    "abi.dispatch.pages.countdown",
-                    "dispatch page countdown",
-                    |emitter| emitter.emit_page_countdown(&pages),
-                )?;
-            } else {
-                emitter.with_profile_site(
-                    "abi",
-                    "abi.dispatch.pages.compare",
-                    "dispatch page equality scan",
-                    |emitter| {
-                        for (high, entries) in &pages {
-                            emitter.emit_dispatch_page(*high, entries)?;
-                        }
-                        Ok(())
-                    },
-                )?;
+            if high_span != pages.len() {
+                return Err(AbiCodegenError::SparseDispatchPages);
             }
+            emitter.with_profile_site(
+                "abi",
+                "abi.dispatch.pages.countdown",
+                "dispatch page countdown",
+                |emitter| emitter.emit_page_countdown(&pages),
+            )?;
             emitter.move_abi_field(AbiField::NextPcLow, AbiField::PcLow);
             emitter.move_abi_field(AbiField::NextPcHigh, AbiField::PcHigh);
             let active = emitter.current_abi_offset(AbiField::Active)?;
@@ -337,73 +326,21 @@ impl<'a> AbiEmitter<'a> {
         Ok(())
     }
 
-    pub(super) fn emit_dispatch_page(
-        &mut self,
-        high: u8,
-        entries: &[DispatchEntry<'a>],
-    ) -> Result<(), AbiCodegenError> {
-        self.with_profile_site(
-            "abi",
-            format!("abi.dispatch.page.{high}"),
-            format!("dispatch page {high}"),
-            |emitter| emitter.emit_dispatch_page_inner(high, entries),
-        )
-    }
-
-    pub(super) fn emit_dispatch_page_inner(
-        &mut self,
-        high: u8,
-        entries: &[DispatchEntry<'a>],
-    ) -> Result<(), AbiCodegenError> {
-        self.with_profile_site(
-            "abi",
-            "abi.dispatch.page.select",
-            "dispatch page selector",
-            |emitter| {
-                emitter.copy_abi_field(AbiField::PcHigh, AbiField::Condition)?;
-                emitter.add_abi_field(AbiField::Condition, 0_u8.wrapping_sub(high))?;
-                emitter.set_abi_field(AbiField::Branch, 1)?;
-                emitter.clear_branch_on_nonzero(AbiField::Condition)
-            },
-        )?;
-
-        let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(0);
-            // Once a page matches, make every later equality page fail.
-            emitter.clear_abi_field(AbiField::PcHigh)?;
-            emitter.emit_dispatch_page_body(entries)?;
-            let branch = emitter.current_abi_offset(AbiField::Branch)?;
-            emitter.move_to(branch);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        Ok(())
-    }
-
     pub(super) fn emit_page_countdown(
         &mut self,
         pages: &[(u8, Vec<DispatchEntry<'a>>)],
     ) -> Result<(), AbiCodegenError> {
         let minimum = pages.first().expect("nonempty dispatcher").0;
         let maximum = pages.last().expect("nonempty dispatcher").0;
-        let mut cases = [None; 256];
-        for (index, (high, _)) in pages.iter().enumerate() {
-            cases[usize::from(high.wrapping_sub(minimum))] = Some(index);
-        }
         self.add_abi_field(AbiField::PcHigh, 0_u8.wrapping_sub(minimum))?;
         self.set_abi_field(AbiField::Branch, 1)?;
-        self.emit_page_countdown_level(0, maximum - minimum, &cases, pages)
+        self.emit_page_countdown_level(0, maximum - minimum, pages)
     }
 
     pub(super) fn emit_page_countdown_level(
         &mut self,
         level: u8,
         maximum: u8,
-        cases: &[Option<usize>; 256],
         pages: &[(u8, Vec<DispatchEntry<'a>>)],
     ) -> Result<(), AbiCodegenError> {
         let pc = self.current_abi_offset(AbiField::PcHigh)?;
@@ -415,7 +352,7 @@ impl<'a> AbiEmitter<'a> {
             } else {
                 emitter.adjust(255);
                 emitter.move_to(0);
-                emitter.emit_page_countdown_level(level + 1, maximum, cases, pages)?;
+                emitter.emit_page_countdown_level(level + 1, maximum, pages)?;
             }
             emitter.move_to(pc);
             Ok(())
@@ -423,31 +360,25 @@ impl<'a> AbiEmitter<'a> {
         self.emit_loop(nonzero);
         self.move_to(0);
 
-        if let Some(index) = cases[usize::from(level)] {
-            let (high, entries) = &pages[index];
-            self.with_profile_site(
-                "abi",
-                format!("abi.dispatch.page.{high}"),
-                format!("dispatch page {high}"),
-                |emitter| emitter.emit_page_countdown_case(Some(entries)),
-            )
-        } else {
-            self.emit_page_countdown_case(None)
-        }
+        let (high, entries) = &pages[usize::from(level)];
+        self.with_profile_site(
+            "abi",
+            format!("abi.dispatch.page.{high}"),
+            format!("dispatch page {high}"),
+            |emitter| emitter.emit_page_countdown_case(entries),
+        )
     }
 
     pub(super) fn emit_page_countdown_case(
         &mut self,
-        entries: Option<&[DispatchEntry<'a>]>,
+        entries: &[DispatchEntry<'a>],
     ) -> Result<(), AbiCodegenError> {
         let branch = self.current_abi_offset(AbiField::Branch)?;
         self.move_to(branch);
         let body = self.capture(|emitter| {
             emitter.adjust(255);
             emitter.move_to(0);
-            if let Some(entries) = entries {
-                emitter.emit_dispatch_page_body(entries)?;
-            }
+            emitter.emit_dispatch_page_body(entries)?;
             let branch = emitter.current_abi_offset(AbiField::Branch)?;
             emitter.move_to(branch);
             Ok(())
@@ -470,21 +401,16 @@ impl<'a> AbiEmitter<'a> {
                     .encode(entries.first().expect("nonempty dispatch page").id())
                     as u8),
         ) + 1;
-        if low_span == entries.len() {
-            self.with_profile_site(
-                "abi",
-                "abi.dispatch.page.countdown",
-                "dispatch page countdown",
-                |emitter| emitter.emit_countdown_dispatch(entries),
-            )
-        } else {
-            self.with_profile_site(
-                "abi",
-                "abi.dispatch.page.compare",
-                "dispatch page equality scan",
-                |emitter| emitter.emit_equality_dispatch(entries),
-            )
+        if low_span != entries.len() {
+            let page = (self.dispatch_encoding.encode(entries[0].id()) >> 8) as u8;
+            return Err(AbiCodegenError::SparseDispatchPage { page });
         }
+        self.with_profile_site(
+            "abi",
+            "abi.dispatch.page.countdown",
+            "dispatch page countdown",
+            |emitter| emitter.emit_countdown_dispatch(entries),
+        )
     }
 
     pub(super) fn emit_countdown_dispatch(
@@ -499,65 +425,18 @@ impl<'a> AbiEmitter<'a> {
             .last()
             .map(|entry| self.dispatch_encoding.encode(entry.id()) as u8)
             .expect("every dispatch page contains at least one entry");
-        let mut cases = [None; 256];
-        for &entry in entries {
-            let relative = (self.dispatch_encoding.encode(entry.id()) as u8).wrapping_sub(minimum);
-            cases[usize::from(relative)] = Some(entry);
-        }
         // Normalize the page's occupied low-byte range to zero. Values below
-        // `minimum` wrap above the range, so sparse or invalid PCs still reach
-        // the no-match path rather than aliasing a case.
+        // `minimum` wrap above the range and cannot alias a valid case.
         self.add_abi_field(AbiField::PcLow, 0_u8.wrapping_sub(minimum))?;
         self.set_abi_field(AbiField::Branch, 1)?;
-        self.emit_countdown_level(0, maximum - minimum, &cases)
-    }
-
-    pub(super) fn emit_equality_dispatch(
-        &mut self,
-        entries: &[DispatchEntry<'a>],
-    ) -> Result<(), AbiCodegenError> {
-        for &entry in entries {
-            self.with_profile_site(
-                "abi",
-                format!("abi.dispatch.case.{}", entry.id().get()),
-                format!("dispatch case {}", entry.id().get()),
-                |emitter| emitter.emit_equality_case(entry),
-            )?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn emit_equality_case(
-        &mut self,
-        entry: DispatchEntry<'a>,
-    ) -> Result<(), AbiCodegenError> {
-        let id = self.dispatch_encoding.encode(entry.id());
-        self.copy_abi_field(AbiField::PcLow, AbiField::Condition)?;
-        self.add_abi_field(AbiField::Condition, 0_u8.wrapping_sub(id as u8))?;
-        self.set_abi_field(AbiField::Branch, 1)?;
-        self.clear_branch_on_nonzero(AbiField::Condition)?;
-
-        let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(0);
-            emitter.clear_abi_field(AbiField::PcLow)?;
-            emitter.emit_dispatch_entry_body(entry)?;
-            let branch = emitter.current_abi_offset(AbiField::Branch)?;
-            emitter.move_to(branch);
-            Ok(())
-        })?;
-        self.emit_dispatch_entry_gate(entry.id(), body)?;
-        self.move_to(0);
-        Ok(())
+        self.emit_countdown_level(0, maximum - minimum, entries)
     }
 
     pub(super) fn emit_countdown_level(
         &mut self,
         level: u8,
         maximum: u8,
-        cases: &[Option<DispatchEntry<'a>>; 256],
+        entries: &[DispatchEntry<'a>],
     ) -> Result<(), AbiCodegenError> {
         let pc = self.current_abi_offset(AbiField::PcLow)?;
         self.move_to(pc);
@@ -569,7 +448,7 @@ impl<'a> AbiEmitter<'a> {
             } else {
                 emitter.adjust(255);
                 emitter.move_to(0);
-                emitter.emit_countdown_level(level + 1, maximum, cases)?;
+                emitter.emit_countdown_level(level + 1, maximum, entries)?;
             }
             emitter.move_to(pc);
             Ok(())
@@ -577,40 +456,30 @@ impl<'a> AbiEmitter<'a> {
         self.emit_loop(nonzero);
         self.move_to(0);
 
-        let entry = cases[usize::from(level)];
-        if let Some(entry) = entry {
-            self.with_profile_site(
-                "abi",
-                format!("abi.dispatch.case.{}", entry.id().get()),
-                format!("dispatch case {}", entry.id().get()),
-                |emitter| emitter.emit_countdown_case(Some(entry)),
-            )
-        } else {
-            self.emit_countdown_case(None)
-        }
+        let entry = entries[usize::from(level)];
+        self.with_profile_site(
+            "abi",
+            format!("abi.dispatch.case.{}", entry.id().get()),
+            format!("dispatch case {}", entry.id().get()),
+            |emitter| emitter.emit_countdown_case(entry),
+        )
     }
 
     pub(super) fn emit_countdown_case(
         &mut self,
-        entry: Option<DispatchEntry<'a>>,
+        entry: DispatchEntry<'a>,
     ) -> Result<(), AbiCodegenError> {
         let branch = self.current_abi_offset(AbiField::Branch)?;
         self.move_to(branch);
         let body = self.capture(|emitter| {
             emitter.adjust(255);
             emitter.move_to(0);
-            if let Some(entry) = entry {
-                emitter.emit_dispatch_entry_body(entry)?;
-            }
+            emitter.emit_dispatch_entry_body(entry)?;
             let branch = emitter.current_abi_offset(AbiField::Branch)?;
             emitter.move_to(branch);
             Ok(())
         })?;
-        if let Some(entry) = entry {
-            self.emit_dispatch_entry_gate(entry.id(), body)?;
-        } else {
-            self.emit_loop(body);
-        }
+        self.emit_dispatch_entry_gate(entry.id(), body)?;
         self.move_to(0);
         Ok(())
     }
