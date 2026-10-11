@@ -94,6 +94,16 @@ nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。固
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
 | `--experimental-bit-pc` | `bit_pc`（既定false） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。 |
 
+bit-PC版では、scalar用chunkを減らせる関数だけ、通常の関数contextの
+Scratch0〜3とIndexへguard不要のlocalを配置する。退避式比較は消費済みのcurrent PC packetの
+4 data cellsを一時利用し、比較後にすべて0へ戻す。packetのheadとsaved resume PCには触れない。
+portal headerと一時portal ABIは従来のscratchを使い、関数localとは別の予約規則を持つ。
+calleeのcontext初期化は搬送済みのparameterを保持し、return cleanupでpacked localを消す。
+復帰PCの未使用bit部分への配置は既定では行わない。評価用の
+`BFC_EVAL_RESUME_LOCALS=0`でpackingなし、`=1`で復帰PCの余白も利用する。
+`BFC_EVAL_HEADER_LOCALS=0`を併用すると復帰PCのみの比較になる。
+詳細は[ABI packing評価](../../optimize_logs/RUST_BIT_PC_ABI_PACKING_EVALUATION_20261012.md)を参照。
+
 ```sh
 cargo run --release -p bf-compiler -- \
   --enable-inplace-compare --enable-anchor-bank --enable-nibble-transfer program.bfc > program.bf

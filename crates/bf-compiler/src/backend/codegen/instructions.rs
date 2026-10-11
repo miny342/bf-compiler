@@ -419,7 +419,8 @@ impl<'a> AbiEmitter<'a> {
     }
 
     /// Destructive unsigned comparison. Default emission stages operands in
-    /// Scratch0..3; opt-in emission uses private guards beside frame operands.
+    /// Scratch0..3 (or a consumed bit-PC packet when locals occupy the scratch);
+    /// opt-in emission uses private guards beside frame operands.
     /// Both layouts satisfy flag-right = zero-flag = left-left_zero = 1.
     /// The countdown exits at right for right <= left, or at flag otherwise;
     /// result processing joins at zero and clears both operands and the flag.
@@ -456,10 +457,24 @@ impl<'a> AbiEmitter<'a> {
             // zero; the right-hand flag is consumed by result delivery below.
             (right, right + 1, right + 2, left, left - 1)
         } else {
-            let right_cell = self.current_abi_offset(AbiField::Scratch0)?;
-            let flag = self.current_abi_offset(AbiField::Scratch1)?;
-            let zero = self.current_abi_offset(AbiField::Scratch2)?;
-            let left_cell = self.current_abi_offset(AbiField::Scratch3)?;
+            // The current PC packet is consumed before function instructions
+            // execute. Borrow its data, leaving its scan/else head untouched,
+            // and return all four cells to zero before setting any next PC.
+            // The saved resume PC lives below the frame and is not touched.
+            let right_cell = if self.config.bit_pc()
+                && (self
+                    .layout(function)?
+                    .frame
+                    .context_local_field(AbiField::Scratch0)
+                    || std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() == Ok("1"))
+            {
+                self.config.stride() as isize + 1
+            } else {
+                self.current_abi_offset(AbiField::Scratch0)?
+            };
+            let flag = right_cell + 1;
+            let zero = right_cell + 2;
+            let left_cell = right_cell + 3;
             if left == right {
                 self.copy_locations(
                     right,

@@ -322,7 +322,7 @@ fn lower_continuations_annotated_with_plans(
         }
         Ok::<_, AbiCodegenError>(layouts)
     };
-    let layouts = match make_layouts(regions.as_ref()) {
+    let mut layouts = match make_layouts(regions.as_ref()) {
         Ok(layouts) => layouts,
         Err(_) if regions.is_some() => {
             // Region scratch must not make previously valid programs fail to
@@ -332,7 +332,7 @@ fn lower_continuations_annotated_with_plans(
         }
         Err(error) => return Err(error),
     };
-    let make_plans = |shared: bool| {
+    let make_plans = |shared: bool, layouts: &HashMap<FunctionId, FunctionLayout>| {
         let mut portal = if shared && !options.bit_pc {
             PortalPlan::with_fixed_contexts(program, true, &fixed_functions)?
         } else {
@@ -349,7 +349,7 @@ fn lower_continuations_annotated_with_plans(
             .then(|| {
                 StaticFramePlan::new(
                     program,
-                    &layouts,
+                    layouts,
                     &portal,
                     &mut storage,
                     check_capacity,
@@ -359,15 +359,63 @@ fn lower_continuations_annotated_with_plans(
             .transpose()?;
         Ok::<_, AbiCodegenError>((portal, fixed, storage))
     };
-    let (portal, fixed, static_layout) = make_plans(true).or_else(|error| {
-        if matches!(error, AbiCodegenError::ContinuationIdsExhausted) {
-            // Shared transport must not reject a program whose generic portal
-            // and fixed call/return gates fit the hidden-ID budget together.
-            make_plans(false)
-        } else {
-            Err(error)
+    let (mut portal, mut fixed, mut planned_storage) =
+        make_plans(true, &layouts).or_else(|error| {
+            if matches!(error, AbiCodegenError::ContinuationIdsExhausted) {
+                // Shared transport must not reject a program whose generic portal
+                // and fixed call/return gates fit the hidden-ID budget together.
+                make_plans(false, &layouts)
+            } else {
+                Err(error)
+            }
+        })?;
+    let mut dispatch_encoding =
+        DispatchEncoding::with_fixed_frames(program, &portal, regions.as_ref(), fixed.as_ref());
+    if options.bit_pc {
+        dispatch_encoding.enable_bits();
+        // Ordinary ABI scratch packing is enabled within the bit-PC experiment.
+        // Resume padding remains an ablation: moving locals there can increase
+        // RLE work even when it shrinks the activation.
+        let packing = std::env::var("BFC_EVAL_RESUME_LOCALS").unwrap_or_else(|_| "header".into());
+        if matches!(packing.as_str(), "1" | "header") {
+            let mut changed = false;
+            let header = std::env::var("BFC_EVAL_HEADER_LOCALS").as_deref() != Ok("0")
+                && std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() != Ok("0");
+            for layout in layouts.values_mut() {
+                changed |= if header {
+                    layout.frame.pack_abi_locals(
+                        if packing == "header" {
+                            16
+                        } else {
+                            dispatch_encoding.bit_width
+                        },
+                        true,
+                    )?
+                } else if packing == "1" {
+                    layout
+                        .frame
+                        .pack_resume_locals(dispatch_encoding.bit_width)?
+                } else {
+                    false
+                };
+            }
+            if changed {
+                // Hidden IDs and therefore bit width do not depend on frame
+                // sizes. Recompute fixed addresses after shrinking activations.
+                (portal, fixed, planned_storage) = make_plans(false, &layouts)?;
+                let mut packed_encoding = DispatchEncoding::with_fixed_frames(
+                    program,
+                    &portal,
+                    regions.as_ref(),
+                    fixed.as_ref(),
+                );
+                packed_encoding.enable_bits();
+                assert_eq!(packed_encoding.bit_width, dispatch_encoding.bit_width);
+                dispatch_encoding = packed_encoding;
+            }
         }
-    })?;
+    }
+    let static_layout = planned_storage;
     let mut emitter = AbiEmitter::new(
         program,
         &layouts,
@@ -380,11 +428,7 @@ fn lower_continuations_annotated_with_plans(
     emitter.inplace_compare = options.inplace_compare;
     emitter.regions = regions.as_ref();
     emitter.fixed = fixed.as_ref();
-    emitter.dispatch_encoding =
-        DispatchEncoding::with_fixed_frames(program, &portal, regions.as_ref(), fixed.as_ref());
-    if options.bit_pc {
-        emitter.dispatch_encoding.enable_bits();
-    }
+    emitter.dispatch_encoding = dispatch_encoding;
     emitter.with_profile_attributes(
         "abi",
         "abi.initialization",

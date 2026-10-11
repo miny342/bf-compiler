@@ -311,9 +311,12 @@ impl<'a> AbiEmitter<'a> {
             self.set(caller_frontier + (chunk * stride) as isize, 1);
         }
 
-        // Context initialization deliberately uses only the common ABI fields;
-        // parameters have ordinary scalar/array storage below this context.
+        // Initialize protocol fields without erasing parameters transported
+        // into the ordinary context's newly packed scalar lanes.
         for field in AbiField::ALL {
+            if callee_frame.context_local_field(field) {
+                continue; // Argument transport may already have filled this local.
+            }
             self.clear(callee_context_delta + callee_frame.abi_offset(field));
         }
         self.set(
@@ -440,10 +443,15 @@ impl<'a> AbiEmitter<'a> {
                 if self.config.bit_pc()
                     && chunk == 0
                     && data >= usize::from(self.dispatch_encoding.bit_width)
+                    && !callee_frame.resume_local_data(data)
                 {
                     continue; // Unused resume bits are always zero.
                 }
-                if self.config.bit_pc() && chunk == 0 && !self.has_direct_return(callee) {
+                if self.config.bit_pc()
+                    && chunk == 0
+                    && data < usize::from(self.dispatch_encoding.bit_width)
+                    && !self.has_direct_return(callee)
+                {
                     continue; // Leave the resume packet for the next dispatch.
                 }
                 self.clear(head + 1 + data as isize);

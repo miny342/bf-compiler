@@ -9,7 +9,7 @@
 use crate::cir::ir::{
     FrameAggregateDescriptor, FrameAggregateId, FrameArrayDescriptor, FrameArrayId, FrameSlot,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
@@ -154,6 +154,10 @@ pub struct FrameLayout {
     value_cells: usize,
     /// Logical data offsets when some scalar slots reserve comparison guards.
     scalar_offsets: Option<Vec<usize>>,
+    /// Scalar slots stored after the live bits in the bottom resume chunk.
+    resume_slots: BTreeMap<usize, usize>,
+    /// Ordinary-function fields freed by borrowing the consumed PC for compare.
+    context_slots: BTreeMap<usize, AbiField>,
     compare_slots: BTreeSet<usize>,
     reserved_value_cells: usize,
     outbox_cells: usize,
@@ -264,6 +268,8 @@ impl FrameLayout {
             config,
             value_cells,
             scalar_offsets: None,
+            resume_slots: BTreeMap::new(),
+            context_slots: BTreeMap::new(),
             compare_slots: BTreeSet::new(),
             reserved_value_cells: value_cells,
             outbox_cells,
@@ -340,6 +346,95 @@ impl FrameLayout {
         }
         debug_assert!(self.regions_do_not_overlap());
         Ok(())
+    }
+
+    /// Resume-padding ablation; the normal bit ABI packs only context fields.
+    pub(crate) fn pack_resume_locals(&mut self, bits: u8) -> Result<bool, FrameLayoutError> {
+        self.pack_abi_locals(bits, false)
+    }
+
+    /// Pack unguarded locals only when it removes a scalar chunk. Live return
+    /// bits and comparison banks remain disjoint. A 16-bit reservation selects
+    /// context-only packing; smaller reservations also use resume padding.
+    /// Apply after reserving comparison banks. Return cleanup clears all packed
+    /// locals, and context initialization must preserve transported parameters.
+    pub(crate) fn pack_abi_locals(
+        &mut self,
+        bits: u8,
+        transient_compare: bool,
+    ) -> Result<bool, FrameLayoutError> {
+        if !self.config.bit_pc() {
+            return Ok(false);
+        }
+        let padding = self.config.chunk_cells().saturating_sub(usize::from(bits));
+        let context_fields = if transient_compare {
+            &[
+                AbiField::Scratch0,
+                AbiField::Scratch1,
+                AbiField::Scratch2,
+                AbiField::Scratch3,
+                AbiField::Index,
+            ][..]
+        } else {
+            &[][..]
+        };
+        let candidates = (0..self.value_cells)
+            .rev()
+            .filter(|slot| !self.compare_slots.contains(slot))
+            .take(padding + context_fields.len())
+            .collect::<Vec<_>>();
+        let context_slots = candidates
+            .iter()
+            .copied()
+            .zip(context_fields.iter().copied())
+            .collect::<BTreeMap<_, _>>();
+        let slots = candidates
+            .into_iter()
+            .skip(context_fields.len())
+            .enumerate()
+            .map(|(index, slot)| (slot, usize::from(bits) + index))
+            .collect::<BTreeMap<_, _>>();
+        let mut offsets = Vec::with_capacity(self.value_cells);
+        let mut next = 0usize;
+        for slot in 0..self.value_cells {
+            if slots.contains_key(&slot) || context_slots.contains_key(&slot) {
+                offsets.push(0); // The resume/context map addresses this slot.
+                continue;
+            }
+            if self.compare_slots.contains(&slot) {
+                let within = next % self.config.chunk_cells();
+                if within + 4 > self.config.chunk_cells() {
+                    next += self.config.chunk_cells() - within;
+                }
+                offsets.push(next + 1);
+                next += 4;
+            } else {
+                offsets.push(next);
+                next += 1;
+            }
+        }
+        let chunks = checked_chunks(next, self.config)?;
+        if chunks >= self.value_chunks {
+            return Ok(false);
+        }
+        self.frame_chunks -= self.value_chunks - chunks;
+        self.value_chunks = chunks;
+        self.reserved_value_cells = next;
+        self.scalar_offsets = Some(offsets);
+        self.resume_slots = slots;
+        self.context_slots = context_slots;
+        debug_assert!(self.regions_do_not_overlap());
+        Ok(true)
+    }
+
+    pub(crate) fn resume_local_data(&self, data: usize) -> bool {
+        self.resume_slots.values().any(|&offset| offset == data)
+    }
+
+    pub(crate) fn context_local_field(&self, field: AbiField) -> bool {
+        self.context_slots
+            .values()
+            .any(|&reserved| reserved == field)
     }
 
     /// For a small aggregate, use otherwise inaccessible payload padding.
@@ -457,6 +552,15 @@ impl FrameLayout {
                 slot: index,
                 value_cells: self.value_cells,
             });
+        }
+
+        if let Some(&data) = self.resume_slots.get(&index) {
+            let bottom =
+                -(((self.frame_chunks - self.context_chunks) * self.config.stride()) as isize);
+            return Ok(bottom + 1 + data as isize);
+        }
+        if let Some(&field) = self.context_slots.get(&index) {
+            return Ok(self.abi_offset(field));
         }
 
         let chunks_below_context = self.value_chunks + self.outbox_chunks + self.route_chunks;
@@ -976,6 +1080,116 @@ mod tests {
         assert_eq!(layout.abi_offset(AbiField::Scratch3), 16);
         assert_eq!(layout.abi_offset_from_frontier(AbiField::Value), -16);
         assert_eq!(layout.abi_offset_from_frontier(AbiField::Scratch3), -1);
+    }
+
+    #[test]
+    fn resume_padding_removes_scalar_chunks_without_overlapping_other_regions() {
+        for bits in [1, 8, 15, 16] {
+            let mut layout = FrameLayout::with_aggregates_and_route(
+                AbiConfig::default().with_bit_pc(true),
+                17,
+                &[FrameAggregateDescriptor::new(FrameAggregateId::new(0), 257)],
+                18,
+                16,
+            )
+            .unwrap();
+            let original = layout.clone();
+            let changed = layout.pack_resume_locals(bits).unwrap();
+            assert_eq!(changed, bits != 16);
+            if !changed {
+                assert_eq!(layout, original);
+                continue;
+            }
+            assert_eq!(layout.frame_chunks(), original.frame_chunks() - 1);
+            let bottom = -(((layout.frame_chunks() - 1) * 17) as isize);
+            let offsets = (0..17)
+                .map(|slot| layout.frame_offset(FrameSlot::new(slot)))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(offsets.len(), 17);
+            for data in 0..16 {
+                assert_eq!(
+                    offsets.contains(&(bottom + 1 + data as isize)),
+                    data >= usize::from(bits),
+                );
+            }
+            for index in 0..257 {
+                assert!(
+                    !offsets.contains(
+                        &layout
+                            .aggregate_element_offset(FrameAggregateId::new(0), index)
+                            .unwrap()
+                    )
+                );
+            }
+            for index in 0..18 {
+                assert!(!offsets.contains(&layout.outbox_offset(index).unwrap()));
+            }
+            for index in 0..16 {
+                assert!(!offsets.contains(&layout.route_offset(index).unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn resume_packing_keeps_compare_banks_and_skips_nonshrinking_layouts() {
+        let mut layout = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 17, 0).unwrap();
+        layout
+            .reserve_compare_slots(&BTreeSet::from([0, 16]))
+            .unwrap();
+        assert!(layout.pack_resume_locals(8).unwrap());
+        for slot in [0, 16] {
+            let value = layout.frame_offset(FrameSlot::new(slot));
+            assert!(layout.truth_guards(FrameSlot::new(slot)).is_some());
+            let chunk = value.div_euclid(17);
+            for cell in [value - 1, value, value + 1, value + 2] {
+                assert_eq!(cell.div_euclid(17), chunk);
+                assert_ne!(cell.rem_euclid(17), 0);
+            }
+        }
+        let mut layout = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 16, 0).unwrap();
+        let original = layout.clone();
+        assert!(!layout.pack_resume_locals(15).unwrap());
+        assert_eq!(layout, original);
+        let mut byte = FrameLayout::new(AbiConfig::default(), 1, 0).unwrap();
+        let original = byte.clone();
+        assert!(!byte.pack_resume_locals(1).unwrap());
+        assert_eq!(byte, original);
+    }
+
+    #[test]
+    fn consumed_pc_scratch_frees_context_locals_even_with_a_full_resume_pc() {
+        let mut layout = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 5, 0).unwrap();
+        assert!(layout.pack_abi_locals(16, true).unwrap());
+        assert_eq!(layout.value_chunks(), 0);
+        assert_eq!(layout.frame_chunks(), 2);
+        let fields = [
+            AbiField::Index,
+            AbiField::Scratch3,
+            AbiField::Scratch2,
+            AbiField::Scratch1,
+            AbiField::Scratch0,
+        ];
+        for (slot, field) in fields.into_iter().enumerate() {
+            assert_eq!(
+                layout.frame_offset(FrameSlot::new(slot)),
+                layout.abi_offset(field)
+            );
+            assert!(layout.context_local_field(field));
+        }
+        for data in 0..16 {
+            assert!(!layout.resume_local_data(data));
+        }
+        for field in [
+            AbiField::Value,
+            AbiField::Active,
+            AbiField::PcHigh,
+            AbiField::NextPcLow,
+            AbiField::NextPcHigh,
+            AbiField::ReturnPcLow,
+            AbiField::ReturnPcHigh,
+        ] {
+            assert!(!layout.context_local_field(field));
+        }
     }
 
     #[test]

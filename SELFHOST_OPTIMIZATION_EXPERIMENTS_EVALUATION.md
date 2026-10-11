@@ -558,3 +558,5 @@ RemoteTransfer ON/OFFで比較bypass前後の出力と論理counterを照合し�
 CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力・論理counter一致と
 各flagの独立性を確認した（`tmp/compare-bypass/cli-check.json`）。
 `cargo clippy --release --workspace --all-targets -- -D warnings`も成功。full自己入力は未実行。
+
+2026-10-12: Rust bit-PC実験で比較scratchを消費済みPC packetへ一時移動し、通常の関数ABIのScratch0〜3＋Indexへunguarded localをpacking（scalar chunkが減る関数のみ）。arena/compilerの8条件でRLE−0.018〜−2.622%、selfhost未移植。復帰PC paddingは条件によってRLE増のため既定不採用。評価: optimize_logs/RUST_BIT_PC_ABI_PACKING_EVALUATION_20261012.md。

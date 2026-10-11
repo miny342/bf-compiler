@@ -87,6 +87,106 @@ fn recursive_calls_and_consumed_resume_packets() {
 }
 
 #[test]
+fn comparisons_and_resume_locals_survive_repeated_recursive_and_fixed_calls() {
+    let program = crate::lower_source_with_options(
+        "cell g; cell[32] a;
+         cell h(cell x){cell k=input();a[x]=k;output(x<g);output(g<x);return a[x];}
+         cell f(cell n,cell x){cell keep=x+17;output(x<x);
+             if(n){cell r=f(n-1,x+1);output(keep);return r+x;}
+             return h(x);}
+         void main(){g=128;output(f(2,1));output(f(1,3));output(h(5));}",
+        crate::ContinuationOptimizationOptions {
+            inline_functions: false,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0;
+    for byte in [0, 1, 127, 128, 254, 255] {
+        check(&program, &[byte, 255 - byte, byte]);
+    }
+}
+
+#[test]
+fn packed_parameters_are_not_cleared_and_dead_locals_are_zero_on_reuse() {
+    let main = FunctionId::new(0);
+    let callee = FunctionId::new(1);
+    let slot = |index| Address::Frame(FrameSlot::new(index));
+    let program = ContinuationProgram::new(
+        main,
+        vec![
+            FunctionDescriptor::new(main, vec![], 5, ValueType::Void, id(1)),
+            FunctionDescriptor::new(callee, vec![FrameSlot::new(4)], 5, ValueType::Cell, id(4)),
+        ],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![FrameInstruction::Set {
+                    dst: slot(4),
+                    value: 255,
+                }],
+                Terminator::Call {
+                    callee,
+                    arguments: vec![ValueOperand::Cell(slot(4))],
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                vec![
+                    FrameInstruction::Output {
+                        src: Address::AbiValue,
+                    },
+                    FrameInstruction::Set {
+                        dst: slot(4),
+                        value: 0,
+                    },
+                ],
+                Terminator::Call {
+                    callee,
+                    arguments: vec![ValueOperand::Cell(slot(4))],
+                    return_to: id(3),
+                },
+            ),
+            Continuation::new(
+                id(3),
+                main,
+                vec![FrameInstruction::Output {
+                    src: Address::AbiValue,
+                }],
+                Terminator::Halt,
+            ),
+            Continuation::new(
+                id(4),
+                callee,
+                vec![
+                    FrameInstruction::Copy {
+                        src: slot(4),
+                        dst: slot(0),
+                    },
+                    FrameInstruction::Branch {
+                        condition: slot(0),
+                        then_body: vec![FrameInstruction::Set {
+                            dst: slot(1),
+                            value: 77,
+                        }],
+                        else_body: vec![],
+                    },
+                    FrameInstruction::Output { src: slot(1) },
+                ],
+                Terminator::Return {
+                    value: Some(ValueOperand::Cell(slot(4))),
+                },
+            ),
+        ],
+    )
+    .unwrap();
+    check(&program, b"");
+}
+
+#[test]
 fn global_operations_at_case_entry_start_from_the_abi_origin() {
     let program = crate::lower_source(
         "cell[64] text; cell length; cell ch;

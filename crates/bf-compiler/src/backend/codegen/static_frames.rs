@@ -408,6 +408,9 @@ impl<'a> AbiEmitter<'a> {
             self.set(bottom + (chunk * self.config.stride()) as isize, 1);
         }
         for field in AbiField::ALL {
+            if frame.context_local_field(field) {
+                continue; // Preserve parameters packed into ordinary ABI fields.
+            }
             self.clear(frame.abi_offset(field));
         }
         self.set(frame.abi_offset(AbiField::Active), 1);
@@ -527,8 +530,12 @@ impl<'a> AbiEmitter<'a> {
             let head = bottom + (chunk * self.config.stride()) as isize;
             self.clear(head);
             for data in 0..self.config.chunk_cells() {
-                if self.config.bit_pc() && chunk == 0 && !self.has_direct_return(callee) {
-                    continue; // Saved return bits must survive the local sweep.
+                if self.config.bit_pc()
+                    && chunk == 0
+                    && !self.has_direct_return(callee)
+                    && !frame.resume_local_data(data)
+                {
+                    continue; // Keep saved bits; unused padding is already zero.
                 }
                 self.clear(head + 1 + data as isize);
             }
