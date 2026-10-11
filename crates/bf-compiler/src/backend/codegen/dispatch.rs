@@ -343,29 +343,25 @@ impl<'a> AbiEmitter<'a> {
         maximum: u8,
         pages: &[(u8, Vec<DispatchEntry<'a>>)],
     ) -> Result<(), AbiCodegenError> {
-        let pc = self.current_abi_offset(AbiField::PcHigh)?;
-        self.move_to(pc);
-        let nonzero = self.capture(|emitter| {
-            if level == maximum {
-                emitter.clear_current();
-                emitter.clear_abi_field(AbiField::Branch)?;
-            } else {
-                emitter.adjust(255);
-                emitter.move_to(0);
-                emitter.emit_page_countdown_level(level + 1, maximum, pages)?;
-            }
-            emitter.move_to(pc);
-            Ok(())
-        })?;
-        self.emit_loop(nonzero);
-        self.move_to(0);
-
-        let (high, entries) = &pages[usize::from(level)];
-        self.with_profile_site(
-            "abi",
-            format!("abi.dispatch.page.{high}"),
-            format!("dispatch page {high}"),
-            |emitter| emitter.emit_page_countdown_case(entries),
+        let counter = self.current_abi_offset(AbiField::PcHigh)?;
+        let flag = self.current_abi_offset(AbiField::Branch)?;
+        self.emit_consuming_countdown(
+            counter,
+            maximum,
+            level,
+            &mut |e| {
+                e.reject_countdown_remainder(counter, flag);
+                Ok(())
+            },
+            &mut |e, level| {
+                let (high, entries) = &pages[usize::from(level)];
+                e.with_profile_site(
+                    "abi",
+                    format!("abi.dispatch.page.{high}"),
+                    format!("dispatch page {high}"),
+                    |e| e.emit_page_countdown_case(entries),
+                )
+            },
         )
     }
 
@@ -374,18 +370,7 @@ impl<'a> AbiEmitter<'a> {
         entries: &[DispatchEntry<'a>],
     ) -> Result<(), AbiCodegenError> {
         let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(0);
-            emitter.emit_dispatch_page_body(entries)?;
-            let branch = emitter.current_abi_offset(AbiField::Branch)?;
-            emitter.move_to(branch);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        Ok(())
+        self.emit_consuming_case(branch, |e| e.emit_dispatch_page_body(entries))
     }
 
     pub(super) fn emit_dispatch_page_body(
@@ -438,30 +423,25 @@ impl<'a> AbiEmitter<'a> {
         maximum: u8,
         entries: &[DispatchEntry<'a>],
     ) -> Result<(), AbiCodegenError> {
-        let pc = self.current_abi_offset(AbiField::PcLow)?;
-        self.move_to(pc);
-        let nonzero = self.capture(|emitter| {
-            if level == maximum {
-                // No case can match above the last low byte in this page.
-                emitter.clear_current();
-                emitter.clear_abi_field(AbiField::Branch)?;
-            } else {
-                emitter.adjust(255);
-                emitter.move_to(0);
-                emitter.emit_countdown_level(level + 1, maximum, entries)?;
-            }
-            emitter.move_to(pc);
-            Ok(())
-        })?;
-        self.emit_loop(nonzero);
-        self.move_to(0);
-
-        let entry = entries[usize::from(level)];
-        self.with_profile_site(
-            "abi",
-            format!("abi.dispatch.case.{}", entry.id().get()),
-            format!("dispatch case {}", entry.id().get()),
-            |emitter| emitter.emit_countdown_case(entry),
+        let counter = self.current_abi_offset(AbiField::PcLow)?;
+        let flag = self.current_abi_offset(AbiField::Branch)?;
+        self.emit_consuming_countdown(
+            counter,
+            maximum,
+            level,
+            &mut |e| {
+                e.reject_countdown_remainder(counter, flag);
+                Ok(())
+            },
+            &mut |e, level| {
+                let entry = entries[usize::from(level)];
+                e.with_profile_site(
+                    "abi",
+                    format!("abi.dispatch.case.{}", entry.id().get()),
+                    format!("dispatch case {}", entry.id().get()),
+                    |e| e.emit_countdown_case(entry),
+                )
+            },
         )
     }
 
@@ -470,15 +450,7 @@ impl<'a> AbiEmitter<'a> {
         entry: DispatchEntry<'a>,
     ) -> Result<(), AbiCodegenError> {
         let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(0);
-            emitter.emit_dispatch_entry_body(entry)?;
-            let branch = emitter.current_abi_offset(AbiField::Branch)?;
-            emitter.move_to(branch);
-            Ok(())
-        })?;
+        let body = self.capture_consuming_case(branch, |e| e.emit_dispatch_entry_body(entry))?;
         self.emit_dispatch_entry_gate(entry.id(), body)?;
         self.move_to(0);
         Ok(())

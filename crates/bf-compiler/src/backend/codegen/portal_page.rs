@@ -123,36 +123,23 @@ impl<'a> AbiEmitter<'a> {
     }
 
     fn split_page_selector_level(&mut self, level: u8) -> Result<(), AbiCodegenError> {
-        let source = self.current_abi_offset(AbiField::Scratch0)?;
-        if level < u8::MAX {
-            self.move_to(source);
-            let body = self.capture(|emitter| {
-                emitter.adjust(255);
-                emitter.split_page_selector_level(level + 1)?;
-                emitter.move_to(source);
-                Ok(())
-            })?;
-            self.emit_loop(body);
-        }
+        let counter = self.current_abi_offset(AbiField::Scratch0)?;
         let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            for (field, digit) in [
-                (AbiField::Scratch1, level % 16),
-                (AbiField::Restore, level % 16),
-                (AbiField::Scratch2, level / 16),
-                (AbiField::Scratch3, level / 16),
-            ] {
-                if digit != 0 {
-                    emitter.add_abi_field(field, digit)?;
+        self.emit_consuming_countdown(counter, u8::MAX, level, &mut |_| Ok(()), &mut |e, level| {
+            e.emit_consuming_case(branch, |e| {
+                for (field, digit) in [
+                    (AbiField::Scratch1, level % 16),
+                    (AbiField::Restore, level % 16),
+                    (AbiField::Scratch2, level / 16),
+                    (AbiField::Scratch3, level / 16),
+                ] {
+                    if digit != 0 {
+                        e.add_abi_field(field, digit)?;
+                    }
                 }
-            }
-            emitter.move_to(branch);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        Ok(())
+                Ok(())
+            })
+        })
     }
 
     /// Limit the shared jump table using declared payload sizes. The walk
@@ -208,61 +195,51 @@ impl<'a> AbiEmitter<'a> {
         level: u8,
     ) -> Result<(), AbiCodegenError> {
         let counter_offset = self.current_abi_offset(counter)?;
-        if level < maximum {
-            self.move_to(counter_offset);
-            let body = self.capture(|emitter| {
-                emitter.adjust(255);
-                emitter.move_to(0);
-                emitter.emit_page_portal_jump_level(counter, delta, carried, maximum, level + 1)?;
-                emitter.move_to(counter_offset);
-                Ok(())
-            })?;
-            self.emit_loop(body);
-        }
-        if level == maximum && maximum < 15 {
-            // Walk a larger digit's remainder, carrying Branch=1 as well as
-            // the request. The selected constant jump then runs once at the
-            // new portal. No protocol fields remain dirty in skipped pages.
-            let mut fields = carried.to_vec();
-            for field in [counter, AbiField::Branch] {
-                if !fields.contains(&field) {
-                    fields.push(field);
-                }
-            }
-            self.move_to(counter_offset);
-            let body = self.capture(|emitter| {
-                emitter.adjust(255);
-                emitter.move_to(0);
-                for &field in &fields {
-                    emitter.move_page_portal_field(field, delta)?;
-                }
-                emitter.migrate_context(delta);
-                emitter.move_to(counter_offset);
-                Ok(())
-            })?;
-            self.emit_loop(body);
-        }
-        self.move_to(0);
         let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(0);
-            if level != 0 {
-                let jump = delta * isize::from(level);
-                for &field in carried {
-                    if field != counter {
-                        emitter.move_page_portal_field(field, jump)?;
+        self.emit_consuming_countdown(
+            counter_offset,
+            maximum,
+            level,
+            &mut |e| {
+                if maximum < 15 {
+                    // Walk the excess digit before the selected constant jump.
+                    // Carry its live gate with the request; skipped pages stay clean.
+                    let mut fields = carried.to_vec();
+                    for field in [counter, AbiField::Branch] {
+                        if !fields.contains(&field) {
+                            fields.push(field);
+                        }
                     }
+                    e.move_to(counter_offset);
+                    let body = e.capture(|e| {
+                        e.adjust(255);
+                        e.move_to(0);
+                        for &field in &fields {
+                            e.move_page_portal_field(field, delta)?;
+                        }
+                        e.migrate_context(delta);
+                        e.move_to(counter_offset);
+                        Ok(())
+                    })?;
+                    e.emit_loop(body);
                 }
-                emitter.migrate_context(jump);
-            }
-            emitter.move_to(branch);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        Ok(())
+                Ok(())
+            },
+            &mut |e, level| {
+                e.emit_consuming_case(branch, |e| {
+                    if level != 0 {
+                        let jump = delta * isize::from(level);
+                        for &field in carried {
+                            if field != counter {
+                                e.move_page_portal_field(field, jump)?;
+                            }
+                        }
+                        e.migrate_context(jump);
+                    }
+                    Ok(())
+                })
+            },
+        )
     }
 
     fn move_page_portal_field(

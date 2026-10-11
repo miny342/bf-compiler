@@ -37,6 +37,7 @@ mod portal_page;
 mod portal_plan;
 mod provenance;
 mod region_emission;
+mod selection;
 mod static_frames;
 mod transport;
 #[cfg(test)]

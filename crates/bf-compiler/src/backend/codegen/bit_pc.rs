@@ -240,7 +240,7 @@ impl<'a> AbiEmitter<'a> {
         Ok(())
     }
 
-    fn bit_dispatch_entries(&self) -> Vec<DispatchEntry<'a>> {
+    fn bit_dispatch_entries(&self) -> Vec<(u16, DispatchEntry<'a>)> {
         let mut entries = self
             .program
             .continuations()
@@ -268,8 +268,9 @@ impl<'a> AbiEmitter<'a> {
                     .copied()
                     .map(DispatchEntry::StaticResume)
             }))
+            .map(|entry| (self.dispatch_encoding.encode(entry.id()), entry))
             .collect::<Vec<_>>();
-        entries.sort_unstable_by_key(|entry| self.dispatch_encoding.encode(entry.id()));
+        entries.sort_unstable_by_key(|&(code, _)| code);
         entries
     }
 
@@ -281,59 +282,37 @@ impl<'a> AbiEmitter<'a> {
 
     fn emit_bit_tree(
         &mut self,
-        entries: &[DispatchEntry<'a>],
+        entries: &[(u16, DispatchEntry<'a>)],
         remaining: u8,
     ) -> Result<(), AbiCodegenError> {
         let stride = self.config.stride() as isize;
-        if entries.is_empty() || remaining == 0 {
-            if let Some(&entry) = entries.first() {
-                self.move_to(0);
-                self.bit_pc_packet_zero = true;
-                self.with_profile_site(
-                    "abi",
-                    format!("abi.dispatch.case.{}", entry.id().get()),
-                    "bit dispatch case",
-                    |emitter| emitter.emit_dispatch_entry_body(entry),
-                )?;
-            } else {
-                // Invalid codes retain no-match semantics. Consume remaining
-                // bits as well so every leaf has the same zero landing contract.
-                for bit in 0..remaining {
-                    self.clear(stride + 1 + isize::from(bit));
+        self.emit_consuming_bit_tree(
+            entries,
+            remaining,
+            stride + 1,
+            stride,
+            selection::EmptyBitBranches::Prune,
+            &mut |e, entry, remaining| {
+                if let Some((_, entry)) = entry {
+                    e.move_to(0);
+                    e.bit_pc_packet_zero = true;
+                    e.with_profile_site(
+                        "abi",
+                        format!("abi.dispatch.case.{}", entry.id().get()),
+                        "bit dispatch case",
+                        |e| e.emit_dispatch_entry_body(entry),
+                    )?;
+                } else {
+                    // Consume invalid codes too: every leaf must satisfy the same
+                    // zero landing contract before closing the old bit brackets.
+                    for bit in 0..remaining {
+                        e.clear(stride + 1 + isize::from(bit));
+                    }
                 }
-            }
-            self.move_to(2 * stride);
-            self.position = 0;
-            return Ok(());
-        }
-        let bit = remaining - 1;
-        let mask = 1_u16 << bit;
-        let split =
-            entries.partition_point(|entry| self.dispatch_encoding.encode(entry.id()) & mask == 0);
-        let (zero, one) = entries.split_at(split);
-        let pc = stride + 1 + isize::from(bit);
-        let flag = stride;
-
-        self.move_to(flag);
-        self.adjust(1);
-        self.move_to(pc);
-        let yes = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(flag);
-            emitter.adjust(255);
-            emitter.emit_bit_tree(one, bit)?;
-            emitter.move_to(pc);
-            Ok(())
-        })?;
-        self.emit_loop(yes);
-        self.move_to(flag);
-        let no = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.emit_bit_tree(zero, bit)?;
-            emitter.move_to(flag);
-            Ok(())
-        })?;
-        self.emit_loop(no);
-        Ok(())
+                e.move_to(2 * stride);
+                e.position = 0;
+                Ok(())
+            },
+        )
     }
 }

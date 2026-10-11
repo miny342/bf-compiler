@@ -147,31 +147,22 @@ impl AbiEmitter<'_> {
         kind: PortalAccessKind,
     ) -> Result<(), AbiCodegenError> {
         let counter = self.current_abi_offset(AbiField::PcLow)?;
-        self.move_to(counter);
-        let body = self.capture(|e| {
-            if high == maximum / 16 {
-                e.clear_current();
-                e.clear_abi_field(AbiField::Branch)?;
-            } else {
-                e.adjust(255);
-                e.emit_payload_high_nibble(high + 1, maximum, kind)?;
-            }
-            e.move_to(counter);
-            Ok(())
-        })?;
-        self.emit_loop(body);
         let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|e| {
-            e.adjust(255);
-            e.add_abi_field(AbiField::Branch, 1)?;
-            e.emit_payload_low_nibble(high * 16, 0, (maximum - high * 16).min(15), kind)?;
-            e.move_to(branch);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        Ok(())
+        self.emit_consuming_countdown(
+            counter,
+            maximum / 16,
+            high,
+            &mut |e| {
+                e.reject_countdown_remainder(counter, branch);
+                Ok(())
+            },
+            &mut |e, high| {
+                e.emit_consuming_case(branch, |e| {
+                    e.add_abi_field(AbiField::Branch, 1)?;
+                    e.emit_payload_low_nibble(high * 16, 0, (maximum - high * 16).min(15), kind)
+                })
+            },
+        )
     }
 
     fn emit_payload_low_nibble(
@@ -181,21 +172,17 @@ impl AbiEmitter<'_> {
         maximum: u8,
         kind: PortalAccessKind,
     ) -> Result<(), AbiCodegenError> {
-        let index = self.current_abi_offset(AbiField::Index)?;
-        self.move_to(index);
-        let body = self.capture(|e| {
-            if low == maximum {
-                e.clear_current();
-                e.clear_abi_field(AbiField::Branch)?;
-            } else {
-                e.adjust(255);
-                e.emit_payload_low_nibble(base, low + 1, maximum, kind)?;
-            }
-            e.move_to(index);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        self.emit_direct_payload_countdown_case(base + low, kind)
+        let counter = self.current_abi_offset(AbiField::Index)?;
+        let flag = self.current_abi_offset(AbiField::Branch)?;
+        self.emit_consuming_countdown(
+            counter,
+            maximum,
+            low,
+            &mut |e| {
+                e.reject_countdown_remainder(counter, flag);
+                Ok(())
+            },
+            &mut |e, low| e.emit_direct_payload_countdown_case(base + low, kind),
+        )
     }
 }

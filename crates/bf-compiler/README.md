@@ -22,10 +22,18 @@ BFCソースと外部バイナリCIRを受け取り、Brainfuckへコンパイ�
 モジュールの階層は内部構成であり、利用側は従来どおり `bf_compiler::lower_source` などを使う。
 
 BF生成は `backend/codegen/mod.rs` を入口に、`portal_plan.rs`（portal計画）、
-`dispatch.rs`（実行ブロック選択）、`instructions.rs`（命令と局所制御）、
+`dispatch.rs`（実行ブロック選択）、`selection.rs`（破壊的な選択BFの骨格）、
+`instructions.rs`（命令と局所制御）、
 `control.rs`（call/return）、`portal.rs`（動的配列アクセス）、
 `transport.rs`（アドレスと値搬送）、`provenance.rs`（出自情報）に分かれる。
 各モジュールは同じemitterの状態を使い、pointer位置とcontextの規約を共有する。
+
+`selection.rs`は0/1 bitの破壊的if/else木と、byte/digitをconsumeするcountdownを
+別々のhelperとして共有する。ABI field、葉の命令、移動先と原点の付け替え、範囲外の処理、
+profileの付与は各呼び出し元が決める。葉が別contextへ移る場合は、古い括弧を閉じる位置に
+0のguardが来るように原点を付け替える必要がある。入力表現や選択方式まで統一する設計ではなく、
+将来payload等で別の方式を使う際は個別に実装できる。現在のnibble payloadはbit木ではなく、
+16段countdownを2桁に適用する。各decrementでdigitを更新する旧分解手順はこのhelperの対象外。
 
 CLIは `cli/mod.rs` が処理順を組み立て、`options.rs`（引数と検証）、
 `input.rs`（ソース／CIR読み込み）、`output.rs`（BF・CIR出力）、

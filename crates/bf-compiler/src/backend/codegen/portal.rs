@@ -616,34 +616,20 @@ impl<'a> AbiEmitter<'a> {
         kind: PortalAccessKind,
         level: usize,
     ) -> Result<(), AbiCodegenError> {
-        let pc = self.current_abi_offset(AbiField::PcLow)?;
-        if level + 1 < self.portal.return_globals.len() {
-            self.move_to(pc);
-            let body = self.capture(|emitter| {
-                emitter.adjust(255);
-                emitter.move_to(0);
-                emitter.emit_global_return_level(kind, level + 1)?;
-                // PcLow was consumed before entering the caller's router and
-                // remains zero there; enclosing countdown loops unwind there.
-                emitter.move_to(pc);
-                Ok(())
-            })?;
-            self.emit_loop(body);
-        }
+        let counter = self.current_abi_offset(AbiField::PcLow)?;
         let gate = self.current_abi_offset(AbiField::Condition)?;
-        self.move_to(gate);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(0);
-            emitter.emit_global_portal_return(emitter.portal.return_globals[level], kind)?;
-            // Condition is also zero in the suspended caller. No call return
-            // fields are used as loop gates, so activation links stay intact.
-            emitter.move_to(gate);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        Ok(())
+        let maximum = (self.portal.return_globals.len() - 1) as u8;
+        self.emit_consuming_countdown(
+            counter,
+            maximum,
+            level as u8,
+            &mut |_| Ok(()),
+            &mut |e, level| {
+                e.emit_consuming_case(gate, |e| {
+                    e.emit_global_portal_return(e.portal.return_globals[usize::from(level)], kind)
+                })
+            },
+        )
     }
 
     pub(super) fn emit_aggregate_accessor(
@@ -772,23 +758,18 @@ impl<'a> AbiEmitter<'a> {
         maximum: u8,
         kind: PortalAccessKind,
     ) -> Result<(), AbiCodegenError> {
-        let index = self.current_abi_offset(AbiField::Index)?;
-        self.move_to(index);
-        let body = self.capture(|emitter| {
-            if level == maximum {
-                emitter.clear_current();
-                emitter.clear_abi_field(AbiField::Branch)?;
-            } else {
-                emitter.adjust(255);
-                emitter.move_to(0);
-                emitter.emit_direct_payload_countdown_level(level + 1, maximum, kind)?;
-            }
-            emitter.move_to(index);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        self.emit_direct_payload_countdown_case(level, kind)
+        let counter = self.current_abi_offset(AbiField::Index)?;
+        let flag = self.current_abi_offset(AbiField::Branch)?;
+        self.emit_consuming_countdown(
+            counter,
+            maximum,
+            level,
+            &mut |e| {
+                e.reject_countdown_remainder(counter, flag);
+                Ok(())
+            },
+            &mut |e, level| e.emit_direct_payload_countdown_case(level, kind),
+        )
     }
 
     pub(super) fn emit_direct_payload_countdown_case(
@@ -797,26 +778,19 @@ impl<'a> AbiEmitter<'a> {
         kind: PortalAccessKind,
     ) -> Result<(), AbiCodegenError> {
         let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|emitter| {
-            emitter.adjust(255);
-            emitter.move_to(0);
+        self.emit_consuming_case(branch, |e| {
             let payload =
-                aggregate_element_physical_offset(usize::from(element), emitter.config)? as isize;
-            let value = emitter.current_abi_offset(AbiField::Value)?;
+                aggregate_element_physical_offset(usize::from(element), e.config)? as isize;
+            let value = e.current_abi_offset(AbiField::Value)?;
             match kind {
                 PortalAccessKind::Load => {
-                    let scratch = emitter.current_abi_offset(AbiField::Scratch2)?;
-                    emitter.copy(payload, value, scratch);
+                    let scratch = e.current_abi_offset(AbiField::Scratch2)?;
+                    e.copy(payload, value, scratch);
                 }
-                PortalAccessKind::Store => emitter.move_value(value, payload),
+                PortalAccessKind::Store => e.move_value(value, payload),
             }
-            emitter.move_to(branch);
             Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        Ok(())
+        })
     }
 
     #[cfg(test)]

@@ -178,6 +178,7 @@ impl AbiEmitter<'_> {
                 .iter()
                 .copied()
                 .enumerate()
+                .map(|(rank, accessor)| (rank as u16, accessor))
                 .collect::<Vec<_>>();
             emitter.with_profile_site(
                 "abi",
@@ -239,57 +240,38 @@ impl AbiEmitter<'_> {
 
     fn emit_bit_portal_origin_tree(
         &mut self,
-        entries: &[(usize, PortalAccessor)],
+        entries: &[(u16, PortalAccessor)],
         bits: u8,
     ) -> Result<(), AbiCodegenError> {
         let stride = self.config.stride() as isize;
-        if bits == 0 {
-            if let Some(&(rank, accessor)) = entries.first() {
-                self.move_to(0);
-                self.fixed_context = self.bit_portal_fixed_context(accessor);
-                match self.shared_bit_portal_location(accessor)? {
-                    Location::Global(base) => {
-                        self.emit_context_to_global(base, self.config.context_chunks())
+        self.emit_consuming_bit_tree(
+            entries,
+            bits,
+            stride + 1,
+            stride,
+            selection::EmptyBitBranches::PreserveDepth,
+            &mut |e, entry, _| {
+                if let Some((rank, accessor)) = entry {
+                    e.move_to(0);
+                    e.fixed_context = e.bit_portal_fixed_context(accessor);
+                    match e.shared_bit_portal_location(accessor)? {
+                        Location::Global(base) => {
+                            e.emit_context_to_global(base, e.config.context_chunks())
+                        }
+                        Location::Relative(offset) => e.migrate_context(offset),
                     }
-                    Location::Relative(offset) => self.migrate_context(offset),
+                    if e.use_bit_portal_digits(accessor) {
+                        e.prepare_bit_portal_digits()?;
+                    }
+                    e.add_abi_field(AbiField::ReturnPcLow, rank as u8)?;
+                    // Map the old selector guards to zero portal fields 2..9,
+                    // preserving the request and the rank's return selector.
+                    e.position = stride - e.current_abi_offset(AbiField::Active)?;
                 }
-                let digits = self.use_bit_portal_digits(accessor);
-                if digits {
-                    self.prepare_bit_portal_digits()?;
-                }
-                self.add_abi_field(AbiField::ReturnPcLow, rank as u8)?;
-                // The selector head and at most seven bits map to the zero
-                // portal fields Active..Branch. Value/Index/high stay intact.
-                self.position = stride - self.current_abi_offset(AbiField::Active)?;
-            }
-            // Empty branches cannot be reached by a compiler-written rank.
-            return Ok(());
-        }
-        let bit = bits - 1;
-        let split = entries.partition_point(|&(rank, _)| rank & (1 << bit) == 0);
-        let (zero, one) = entries.split_at(split);
-        let pc = stride + 1 + isize::from(bit);
-        self.move_to(stride);
-        self.adjust(1);
-        self.move_to(pc);
-        let yes = self.capture(|e| {
-            e.adjust(255);
-            e.move_to(stride);
-            e.adjust(255);
-            e.emit_bit_portal_origin_tree(one, bit)?;
-            e.move_to(pc);
-            Ok(())
-        })?;
-        self.emit_loop(yes);
-        self.move_to(stride);
-        let no = self.capture(|e| {
-            e.adjust(255);
-            e.emit_bit_portal_origin_tree(zero, bit)?;
-            e.move_to(stride);
-            Ok(())
-        })?;
-        self.emit_loop(no);
-        Ok(())
+                // Empty branches cannot be reached by a compiler-written rank.
+                Ok(())
+            },
+        )
     }
 
     fn emit_bit_portal_return_level(
@@ -297,48 +279,39 @@ impl AbiEmitter<'_> {
         accessors: &[PortalAccessor],
         level: usize,
     ) -> Result<(), AbiCodegenError> {
-        let index = self.current_abi_offset(AbiField::ReturnPcLow)?;
-        if level + 1 < accessors.len() {
-            self.move_to(index);
-            let body = self.capture(|e| {
-                e.adjust(255);
-                e.emit_bit_portal_return_level(accessors, level + 1)?;
-                e.move_to(index);
-                Ok(())
-            })?;
-            self.emit_loop(body);
-        }
+        let counter = self.current_abi_offset(AbiField::ReturnPcLow)?;
         let branch = self.current_abi_offset(AbiField::Branch)?;
-        self.move_to(branch);
-        let body = self.capture(|e| {
-            e.adjust(255);
-            e.move_to(0);
-            let accessor = accessors[level];
-            e.fixed_context = e.bit_portal_fixed_context(accessor);
-            let load = accessor.kind == PortalAccessKind::Load;
-            match e.shared_bit_portal_location(accessor)? {
-                Location::Global(base) => {
-                    if load {
-                        e.move_bit_portal_value_to_stack(base)?;
-                    } else {
-                        e.emit_global_to_context(base, e.config.context_chunks());
+        self.emit_consuming_countdown(
+            counter,
+            (accessors.len() - 1) as u8,
+            level as u8,
+            &mut |_| Ok(()),
+            &mut |e, level| {
+                e.emit_consuming_case(branch, |e| {
+                    let accessor = accessors[usize::from(level)];
+                    e.fixed_context = e.bit_portal_fixed_context(accessor);
+                    let load = accessor.kind == PortalAccessKind::Load;
+                    match e.shared_bit_portal_location(accessor)? {
+                        Location::Global(base) => {
+                            if load {
+                                e.move_bit_portal_value_to_stack(base)?;
+                            } else {
+                                e.emit_global_to_context(base, e.config.context_chunks());
+                            }
+                        }
+                        Location::Relative(offset) => {
+                            let value = e.current_abi_offset(AbiField::Value)?;
+                            if load {
+                                e.move_value(value, value - offset);
+                            }
+                            e.migrate_context(-offset);
+                        }
                     }
-                }
-                Location::Relative(offset) => {
-                    let value = e.current_abi_offset(AbiField::Value)?;
-                    if load {
-                        e.move_value(value, value - offset);
-                    }
-                    e.migrate_context(-offset);
-                }
-            }
-            // Branch/return selector are zero in the temporary stack ABI,
-            // so all old countdown brackets close before freeing that ABI.
-            e.move_to(branch);
-            Ok(())
-        })?;
-        self.emit_loop(body);
-        self.move_to(0);
-        Ok(())
+                    // The temporary stack ABI has zero selector/gate fields;
+                    // all old brackets close there before it can be freed.
+                    Ok(())
+                })
+            },
+        )
     }
 }
