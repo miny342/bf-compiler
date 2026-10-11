@@ -5,7 +5,7 @@ use super::*;
 impl FunctionLowerer<'_, '_> {
     pub(super) fn statement_is_frame_only(&self, statement: &HirStatement) -> bool {
         match &statement.kind {
-            HirStatementKind::Empty => true,
+            HirStatementKind::Empty | HirStatementKind::OutputString(_) => true,
             HirStatementKind::Block(statements) => {
                 for statement in statements {
                     if !self.statement_is_frame_only(statement) {

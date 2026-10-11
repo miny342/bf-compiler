@@ -21,6 +21,7 @@ pub(crate) enum TokenKind {
     Abort,
     Input,
     Output,
+    OutputStr,
     Len,
     Identifier(String),
     Number(u16),
@@ -101,6 +102,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, FrontendError> {
                     "abort" => TokenKind::Abort,
                     "input" => TokenKind::Input,
                     "output" => TokenKind::Output,
+                    "output_str" => TokenKind::OutputStr,
                     "len" => TokenKind::Len,
                     _ => TokenKind::Identifier(text.to_owned()),
                 };

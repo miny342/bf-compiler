@@ -831,6 +831,29 @@ cell emit_array_instruction(cell position, NodeId instruction) {
     return position;
 }
 
+cell emit_literal_string(cell position, NodeId expression) {
+    cell remaining = node_value(expression);
+    cell overflow = arena_read(node_name(expression), FIELD_C_SLOT) == ARRAY_LENGTH_256;
+    NodeId byte = node_a(expression);
+    cell previous;
+    while (remaining != 0 || overflow) {
+        cell value = arena_cell_read(byte);
+        if (value == 0) {
+            remaining = 0;
+            overflow = 0;
+        } else {
+            position = emit_add_constant(position, FRAME_RESTORE, value - previous);
+            compiler_output!('.');
+            previous = value;
+            remaining -= 1;
+            overflow = 0;
+            arena_advance_in_place!(byte, 1);
+        }
+    }
+    if (previous == 0) { return position; }
+    return emit_add_constant(position, FRAME_RESTORE, 0 - previous);
+}
+
 cell emit_ir_instruction(cell position, NodeId instruction) {
     cell kind = node_tag(instruction);
     if (kind == IR_PORTAL_RESUME) {
@@ -872,6 +895,8 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
     } else if (kind == IR_OUTPUT) {
         position = emit_move_to(position, source);
         compiler_output!('.');
+    } else if (kind == IR_OUTPUT_STRING) {
+        position = emit_literal_string(position, node_a(instruction));
     } else if (kind == IR_OUTPUT_CONSTANT) {
         // Restore is zero between instructions: copy restores consume it,
         // and nibble splitting drains its carry. No user cell aliases it.

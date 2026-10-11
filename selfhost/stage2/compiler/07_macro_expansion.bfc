@@ -138,7 +138,7 @@ void validate_macro_statement(NodeId statement) {
         if (!node_is_null(node_a(statement))) {
             validate_macro_expression_names(node_a(statement));
         }
-    } else if (kind == NODE_OUTPUT_STATEMENT
+    } else if ((kind == NODE_OUTPUT_STATEMENT || kind == NODE_OUTPUT_STRING_STATEMENT)
         || kind == NODE_CALL_STATEMENT
         || kind == NODE_RETURN_STATEMENT) {
         if (!node_is_null(node_a(statement))) {
@@ -462,7 +462,7 @@ NodeId clone_macro_statement(NodeId statement) {
         macro_binding_count += 1;
         node_set_name(result, fresh);
         node_set_b(result, node_b(statement));
-    } else if (kind == NODE_OUTPUT_STATEMENT) {
+    } else if (kind == NODE_OUTPUT_STATEMENT || kind == NODE_OUTPUT_STRING_STATEMENT) {
         node_set_a(result, clone_macro_expression(node_a(statement), 0));
     } else if (kind == NODE_ASSIGNMENT) {
         node_set_tag(result, node_tag(statement));

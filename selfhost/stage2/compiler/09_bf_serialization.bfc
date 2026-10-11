@@ -61,7 +61,7 @@ void emit_repeat_character(cell character, cell count) {
 void emit_repeat_256(cell character) {
     if (COMPRESSED_BF_OUTPUT) {
         compiler_output!(character);
-        compiler_output!('1'); compiler_output!('0'); compiler_output!('0');
+        compiler_output_str!("100");
         return;
     }
     cell count;
@@ -76,8 +76,7 @@ void emit_repeat_256(cell character) {
 void emit_repeat_65536(cell character) {
     if (COMPRESSED_BF_OUTPUT) {
         compiler_output!(character);
-        compiler_output!('1'); compiler_output!('0'); compiler_output!('0');
-        compiler_output!('0'); compiler_output!('0');
+        compiler_output_str!("10000");
         return;
     }
     cell count;

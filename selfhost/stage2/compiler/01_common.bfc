@@ -4,24 +4,7 @@ void fail(cell site_first, cell site_second) {
     // None of these bytes are Brainfuck instructions.  The verification
     // harness treats this marker as a compilation error. Each caller has a
     // stable, unique pair of uppercase ASCII letters; search its fail call.
-    compiler_output!('B');
-    compiler_output!('F');
-    compiler_output!('C');
-    compiler_output!('_');
-    compiler_output!('S');
-    compiler_output!('T');
-    compiler_output!('A');
-    compiler_output!('G');
-    compiler_output!('E');
-    compiler_output!('1');
-    compiler_output!('2');
-    compiler_output!('_');
-    compiler_output!('E');
-    compiler_output!('R');
-    compiler_output!('R');
-    compiler_output!('O');
-    compiler_output!('R');
-    compiler_output!(':');
+    compiler_output_str!("BFC_STAGE12_ERROR:");
     compiler_output!(site_first);
     compiler_output!(site_second);
     compiler_output!('\n');

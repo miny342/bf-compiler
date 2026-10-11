@@ -1,0 +1,28 @@
+cell[] stage15_output_string_test_source = "macro text(s){output_str(s);}void main(){text!(\"AB\\0ignored\");output_str(\"\");output(7);}";
+
+void test_stage15_output_string() {
+    reset_test_input(17);
+    parse_ast_program();
+    expand_ast_macros();
+    analyze_ast_program();
+    lower_ast_program();
+    NodeId main = first_function;
+    NodeId descriptor = node_c(main);
+    // The literal has ten bytes, but requires only one reusable temp cell.
+    expect_test(node_value(descriptor) == 1, 's');
+    NodeId instruction = node_a(node_a(descriptor));
+    cell strings;
+    while (!node_is_null(instruction)) {
+        if (node_tag(instruction) == IR_OUTPUT_STRING) {
+            strings += 1;
+        }
+        instruction = node_next(instruction);
+    }
+    expect_test(strings == 2, 't');
+    reset_capture();
+    cell position = emit_literal_string(0, node_a(node_a(node_a(descriptor))));
+    position = emit_move_to(position, 0);
+    expect_test(capture_is_brainfuck(), 'u');
+    // AB is +65 . +1 . -66, then the return movement. NUL stops the suffix.
+    expect_test(test_capture_length == 152, 'v');
+}

@@ -209,7 +209,7 @@ impl Parser {
             }
             TokenKind::LeftBrace => self.parse_block(),
             TokenKind::Return => self.parse_return(),
-            TokenKind::Output => self.parse_output(),
+            TokenKind::Output | TokenKind::OutputStr => self.parse_output(),
             TokenKind::Abort => self.parse_abort(),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
@@ -331,6 +331,7 @@ impl Parser {
     }
 
     fn parse_output(&mut self) -> Result<Statement, FrontendError> {
+        let string = self.at(&TokenKind::OutputStr);
         let offset = self.current().offset;
         self.advance();
         self.expect(TokenKind::LeftParen, "expected '(' after 'output'")?;
@@ -338,7 +339,11 @@ impl Parser {
         self.expect(TokenKind::RightParen, "expected ')' after output value")?;
         self.expect(TokenKind::Semicolon, "expected ';' after output")?;
         Ok(Statement {
-            kind: StatementKind::Output(value),
+            kind: if string {
+                StatementKind::OutputString(value)
+            } else {
+                StatementKind::Output(value)
+            },
             offset,
         })
     }

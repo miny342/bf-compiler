@@ -11,6 +11,10 @@ macro compiler_output(value) {
     output(value);
 }
 
+macro compiler_output_str(value) {
+    output_str(value);
+}
+
 void main() {
     compile_program_to_cir();
 }

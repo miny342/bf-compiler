@@ -357,7 +357,7 @@ Node current;
 - 内側のブロックから外側の変数をshadowできる。
 - `cell`、`void`、`enum`、`struct`、`const`、`macro`、`return`、`if`、`while`、`abort`
   などの予約語は識別子に使用できない。
-- `input`、`output`、`len`は予約され、変数名またはfunction名として使用できない。
+- `input`、`output`、`output_str`、`len`は予約され、変数名またはfunction名として使用できない。
 
 トップレベル定義はソース順によらず名前解決できる。再帰的なstruct定義、compile-time定数の
 循環参照、macro展開の循環はコンパイルエラーとする。global initializerだけは従来どおり
@@ -765,6 +765,23 @@ output(cell value)
 - 改行や文字コードの変換は行わない。
 - 引数は左から右の通常規則に従って1回評価する。
 
+### `output_str`（literal専用）
+
+```c
+output_str("message\n");
+output_str("prefix\0unused"); // prefixだけを出力
+```
+
+専用文として文字列literalのbyteを先頭から出力し、最初のNULで停止する。
+NULがなければliteralの全byteを出力する。空literalは何も出力しない。
+改行や文字コードの変換は行わず、NUL自体も出力しない。
+長さは既存literalと同じくescape展開後256 byteまで。
+
+現時点ではmacro展開後の引数が文字列literalである場合だけを受理する。
+既存配列の変数、field、call結果などはコンパイルエラーとする。
+literalの配列materializationや値渡しは不要で、compilerは既知のbyte列から直接出力命令を作れる。
+通常の文字列literalの型や配列initializerへ暗黙のNULを追加する規則は変えない。
+
 ### `abort`
 
 ```text
@@ -775,8 +792,8 @@ abort() -> never returns
 終了コードを返さず、stack frameやglobalをclearしない。容量不足などを診断して終了したい
 libraryは、必要なbyteを先に`output`してから`abort`する。
 
-`input`、`output`、statement形式の`abort`以外にruntime組み込み操作は定義しない。`len`は
-compile-time演算である。stack、clear、copy、文字列出力、format、arena、多倍長算術などは
+`input`、`output`、literal専用の`output_str`、statement形式の`abort`以外にruntime組み込み操作は定義しない。`len`は
+compile-time演算である。stack、clear、copy、実行時bufferの文字列出力、format、arena、多倍長算術などは
 通常のfunction、macro、代入、aggregate、ループで表現する。
 
 ## プログラムの実行
@@ -834,6 +851,7 @@ statement        = ";"
                  | block
                  | assignment
                  | output-statement
+                 | output-str-statement
                  | abort-statement
                  | call-statement
                  | macro-invocation
@@ -859,6 +877,7 @@ parameter        = complete-type identifier ;
 assignment       = place ( "=" | "+=" | "-=" ) expression ";" ;
 
 output-statement = "output" "(" expression ")" ";" ;
+output-str-statement = "output_str" "(" expression ")" ";" ;
 abort-statement  = "abort" "(" ")" ";" ;
 call-statement   = postfix ";" ;
 macro-invocation = identifier "!" "(" [ arguments ] ")" ";" ;

@@ -228,6 +228,8 @@ pub(crate) enum HirStatementKind {
         operator: AssignmentOperator,
     },
     Output(HirExpression),
+    /// Literal bytes through the first NUL; no array materialization.
+    OutputString(Vec<u8>),
     Call {
         function: FunctionId,
         arguments: Vec<HirExpression>,

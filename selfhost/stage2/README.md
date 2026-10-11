@@ -212,7 +212,7 @@ production実装を変えずに次をBF上で検証できる。
 - file-scope block macro、nested macro、expression/place parameter、fresh localとdefinition-site free name
 - 展開先functionからのmacro `return`と、任意のactivationから即時停止する`abort()`
 - 10進・16進整数リテラルと文字リテラル
-- `input()`、`output`、`=`、`+=`、`-=`
+- `input()`、`output`、literal専用の`output_str`、`=`、`+=`、`-=`
 - 単項および二項の`+`、`-`
 - 単項`!`、`==`、`!=`、`<`、`<=`、`>`、`>=`
 - 短絡評価する`&&`と`||`
@@ -413,6 +413,13 @@ BFでは命令境界でゼロの`FRAME_RESTORE`へ定数を加え、出力後に
 既知値のresetはRLEの加減算1命令で済み、clear loopや出力専用cellを増やさない。
 公開CIRは従来のtemporaryへのSetとOutputに展開してslot番号も維持する。
 global、動的添字、callなどの式は従来どおり一度評価してから出力する。
+
+`output_str("text")`は最初のNULまでを出力するliteral専用文。NULがなければ全byte、
+空literalなら出力なし。macro経由のliteralも受理し、配列変数は現時点で受理しない。
+内部の`IR_OUTPUT_STRING`はliteralのbyte列を保持し、BFでは既存zero scratchを
+文字間の差分で更新して`.`を出し、最後に既知値を引いてゼロへ戻す。
+literal幅のframe確保やaggregate引数copyは不要。公開CIRは既存のSet／Outputへ展開する。
+compilerの固定文字列は`compiler_output_str!`で出力し、test harnessは同じbyte列をcaptureする。
 
 生成済みstage2 BFを使う名前解決の回帰検証は次で実行できる。
 

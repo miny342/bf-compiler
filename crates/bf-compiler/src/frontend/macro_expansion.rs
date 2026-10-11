@@ -258,6 +258,9 @@ impl Expander {
             StatementKind::Output(value) => {
                 StatementKind::Output(self.instantiate_expression(value, environment)?)
             }
+            StatementKind::OutputString(value) => {
+                StatementKind::OutputString(self.instantiate_expression(value, environment)?)
+            }
             StatementKind::Call(value) => {
                 StatementKind::Call(self.instantiate_expression(value, environment)?)
             }

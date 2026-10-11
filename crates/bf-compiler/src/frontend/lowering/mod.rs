@@ -572,6 +572,30 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
                 let value = self.evaluate_scalar_temporary(expression)?;
                 self.emit(FrameInstruction::Output { src: value });
             }
+            HirStatementKind::OutputString(bytes) => {
+                if !bytes.is_empty() {
+                    let cell = self.temporary_cell();
+                    self.emit(FrameInstruction::Set {
+                        dst: cell,
+                        value: 0,
+                    });
+                    let mut previous = 0u8;
+                    for &byte in bytes {
+                        if byte != previous {
+                            self.emit(FrameInstruction::AddConst {
+                                dst: cell,
+                                value: byte.wrapping_sub(previous),
+                            });
+                        }
+                        self.emit(FrameInstruction::Output { src: cell });
+                        previous = byte;
+                    }
+                    self.emit(FrameInstruction::AddConst {
+                        dst: cell,
+                        value: previous.wrapping_neg(),
+                    });
+                }
+            }
             HirStatementKind::Call {
                 function,
                 arguments,

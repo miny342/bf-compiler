@@ -85,7 +85,7 @@ pub(crate) fn visit_expression_calls(
 }
 pub(crate) fn visit_statement_calls(statement: &HirStatement, visit: &mut impl FnMut(FunctionId)) {
     match &statement.kind {
-        HirStatementKind::Empty | HirStatementKind::Abort => {}
+        HirStatementKind::Empty | HirStatementKind::Abort | HirStatementKind::OutputString(_) => {}
         HirStatementKind::Block(statements) => {
             for statement in statements {
                 visit_statement_calls(statement, visit);

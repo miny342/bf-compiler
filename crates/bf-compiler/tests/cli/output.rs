@@ -127,3 +127,68 @@ fn compressed_bf_cli_preserves_source_cir_and_profile_artifacts() {
     assert!(!invalid.status.success());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn literal_output_strings_stop_at_nul_without_materializing_arrays() {
+    let root = test_root().with_file_name(format!("literal-output-string-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let source = r#"
+        macro text(s) { output_str(s); }
+        void rec(cell n) {
+            text!("B\x80\xff");
+            if (n) { rec(n - 1); }
+            output_str("E");
+        }
+        void banner() { output_str("AB\0discard"); }
+        void main() {
+            output_str("");
+            output_str("\0discard");
+            cell saved = 7;
+            banner();
+            output(saved);
+            rec(2);
+            output_str("last\n");
+        }
+    "#;
+    fs::write(root.join("main.bfc"), source).unwrap();
+    let expected = b"AB\x07B\x80\xffB\x80\xffB\x80\xffEEElast\n";
+    let ir = run_bfc(&root, &["--run-ir", "--no-ir-transitions", "main.bfc"]);
+    assert!(ir.status.success(), "{:?}", ir.stderr);
+    assert_eq!(ir.stdout, expected);
+    for mode in [
+        vec![],
+        vec!["--compressed-bf"],
+        vec!["--enable-function-inline"],
+        vec!["--enable-local-control-flow"],
+    ] {
+        let mut args = mode;
+        args.push("main.bfc");
+        let bf = run_bfc(&root, &args);
+        assert!(bf.status.success(), "{:?}", bf.stderr);
+        assert_eq!(bf_interpreter::run(&bf.stdout, b"").unwrap(), expected);
+    }
+    let cir = run_bfc(&root, &["--cir-output", "program.json", "main.bfc"]);
+    assert!(cir.status.success(), "{:?}", cir.stderr);
+    let snapshot: Value =
+        serde_json::from_slice(&fs::read(root.join("program.json")).unwrap()).unwrap();
+    for function in snapshot["program"]["functions"].as_array().unwrap() {
+        assert!(function["frame_aggregates"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn literal_output_strings_reject_buffers_until_bounded_output_is_supported() {
+    let root = test_root().with_file_name(format!(
+        "literal-output-string-errors-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("main.bfc"),
+        "void main(){cell[] b=\"abc\";output_str(b);}",
+    )
+    .unwrap();
+    let result = run_bfc(&root, &["main.bfc"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("requires a string literal"));
+}

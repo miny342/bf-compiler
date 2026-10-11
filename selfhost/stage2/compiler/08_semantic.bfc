@@ -967,6 +967,12 @@ cell analyze_ast_statement(NodeId statement) {
             add_semantic_local(node_name(statement), ty));
         return 0;
     }
+    if (kind == NODE_OUTPUT_STRING_STATEMENT) {
+        if (node_kind(node_a(statement)) != NODE_STRING_EXPRESSION) {
+            fail('G', 'D');
+        }
+        return 0;
+    }
     if (kind == NODE_OUTPUT_STATEMENT) {
         if (!types_equal(analyze_ast_expression(node_a(statement)), cell_type)) {
             fail('G', 'D');

@@ -12,8 +12,11 @@ macro compiler_output(value) {
     output(value);
 }
 
+macro compiler_output_str(value) {
+    output_str(value);
+}
+
 void main() {
-    output('@'); output('B'); output('F'); output('C');
-    output('R'); output('L'); output('E'); output('2'); output(';');
+    output_str("@BFCRLE2;");
     compile_program_stage12();
 }

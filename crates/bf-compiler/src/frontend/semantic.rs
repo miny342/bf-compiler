@@ -1102,6 +1102,25 @@ impl<'a> FunctionAnalyzer<'a> {
                 require_type(self.context, &value, TypeId::CELL, "output argument")?;
                 (HirStatementKind::Output(value), Flow::FallsThrough)
             }
+            ast::StatementKind::OutputString(expression) => {
+                let ast::ExpressionKind::StringLiteral(bytes) = &expression.kind else {
+                    return Err(FrontendError::at(
+                        expression.offset,
+                        "output_str currently requires a string literal",
+                    ));
+                };
+                // Use the existing string literal length/type validation,
+                // but do not allocate an aggregate in HIR or CIR.
+                self.analyze_expression(expression)?;
+                let length = bytes
+                    .iter()
+                    .position(|&byte| byte == 0)
+                    .unwrap_or(bytes.len());
+                (
+                    HirStatementKind::OutputString(bytes[..length].to_vec()),
+                    Flow::FallsThrough,
+                )
+            }
             ast::StatementKind::Call(expression) => {
                 let expression = self.analyze_expression(expression)?;
                 if expression.ty != TypeId::VOID {

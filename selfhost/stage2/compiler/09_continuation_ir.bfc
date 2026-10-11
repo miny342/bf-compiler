@@ -43,6 +43,8 @@ const cell IR_LOCAL_CLOSE = 31;
 const cell IR_MOVE = 32;
 // Internal only: emit an immediate from zero scratch, then subtract it back.
 const cell IR_OUTPUT_CONSTANT = 33;
+// Internal only: literal output without allocating the literal array.
+const cell IR_OUTPUT_STRING = 34;
 
 const cell VOID_RETURN_SLOT = 0xff;
 // Continuation records use every common field plus a dense dispatch ID.
@@ -713,6 +715,7 @@ cell local_cfg_statement(NodeId statement, cell budget) {
         if (node_tag(statement) == AST_DECLARATION_ARRAY) { return 0; }
         return local_cfg_expression(node_a(statement), budget);
     }
+    if (kind == NODE_OUTPUT_STRING_STATEMENT) { return 1; }
     if (kind == NODE_OUTPUT_STATEMENT || kind == NODE_CALL_STATEMENT) {
         if (budget == 0) { return 0; }
         return local_cfg_expression(node_a(statement), budget - 1);
@@ -849,6 +852,13 @@ void lower_ast_statement(NodeId statement) {
                 lower_ast_expression(initializer, slot);
             }
         }
+        return;
+    }
+    if (kind == NODE_OUTPUT_STRING_STATEMENT) {
+        cell slot = allocate_lowering_temp();
+        append_ir_instruction(IR_OUTPUT_STRING, slot, 0);
+        node_set_a(lowering_instruction_tail, node_a(statement));
+        release_lowering_temp(slot);
         return;
     }
     if (kind == NODE_OUTPUT_STATEMENT) {

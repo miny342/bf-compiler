@@ -155,6 +155,7 @@ const cell NODE_ABORT_STATEMENT = 33;
 const cell NODE_MACRO_DEFINITION = 34;
 const cell NODE_MACRO_PARAMETER = 35;
 const cell NODE_MACRO_INVOCATION = 36;
+const cell NODE_OUTPUT_STRING_STATEMENT = 37;
 
 const cell TYPE_UNRESOLVED = 0;
 const cell TYPE_CELL = 1;
@@ -418,6 +419,7 @@ cell node_cell_count(cell kind) {
         return 4;
     }
     if (kind == NODE_BLOCK || kind == NODE_OUTPUT_STATEMENT
+        || kind == NODE_OUTPUT_STRING_STATEMENT
         || kind == NODE_RETURN_STATEMENT || kind == NODE_CALL_STATEMENT) {
         return 7;
     }

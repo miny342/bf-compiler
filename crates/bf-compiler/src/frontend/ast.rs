@@ -132,6 +132,7 @@ pub(crate) enum StatementKind {
         value: Expression,
     },
     Output(Expression),
+    OutputString(Expression),
     Call(Expression),
     MacroInvocation {
         name: Name,

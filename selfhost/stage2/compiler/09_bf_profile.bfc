@@ -2,7 +2,7 @@
 // P0: continuation body, P1: shared dispatcher, P2: compare, P3: call, P4: return.
 macro emit_profile_category(category) {
     if (PROFILE_BF_OUTPUT) {
-        compiler_output!('@'); compiler_output!('P');
+        compiler_output_str!("@P");
         compiler_output!('0' + category); compiler_output!(';');
     }
 }
@@ -10,7 +10,7 @@ macro emit_profile_category(category) {
 macro emit_profile_continuation(continuation) {
     if (PROFILE_BF_OUTPUT) {
         NodeId id = continuation_dispatch_id(continuation);
-        compiler_output!('@'); compiler_output!('C');
+        compiler_output_str!("@C");
         emit_hex_byte!(id.page, 1);
         emit_hex_byte!(id.slot, 1);
         compiler_output!(';');
@@ -18,14 +18,12 @@ macro emit_profile_continuation(continuation) {
 }
 
 void emit_profile_header() {
-    compiler_output!('@'); compiler_output!('B'); compiler_output!('F');
-    compiler_output!('C'); compiler_output!('D'); compiler_output!('B');
-    compiler_output!('G'); compiler_output!('2'); compiler_output!(';');
+    compiler_output_str!("@BFCDBG2;");
     emit_portal_profile_headers();
     NodeId function = first_function;
     while (!node_is_null(function)) {
         NodeId entry = continuation_dispatch_id(node_a(node_c(function)));
-        compiler_output!('@'); compiler_output!('F');
+        compiler_output_str!("@F");
         emit_hex_byte!(entry.page, 1);
         emit_hex_byte!(entry.slot, 1);
         compiler_output!(':');
@@ -43,7 +41,5 @@ void emit_profile_header() {
         compiler_output!(';');
         function = node_next(function);
     }
-    compiler_output!('@'); compiler_output!('E'); compiler_output!('N');
-    compiler_output!('D'); compiler_output!('D'); compiler_output!('B');
-    compiler_output!('G'); compiler_output!(';');
+    compiler_output_str!("@ENDDBG;");
 }

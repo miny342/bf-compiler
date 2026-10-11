@@ -91,6 +91,32 @@ void emit_cir_function(NodeId function) {
 
 void emit_cir_instruction(NodeId instruction) {
     cell kind = node_tag(instruction);
+    if (kind == IR_OUTPUT_STRING) {
+        // The public format remains scalar Set/Output, including the slot ID.
+        NodeId expression = node_a(instruction);
+        NodeId byte = node_a(expression);
+        cell remaining = node_value(expression);
+        cell overflow = arena_read(node_name(expression), FIELD_C_SLOT) == ARRAY_LENGTH_256;
+        while (remaining != 0 || overflow) {
+            cell value = arena_cell_read(byte);
+            if (value == 0) {
+                remaining = 0;
+                overflow = 0;
+            } else {
+                compiler_output!(CIR_RECORD_INSTRUCTION);
+                compiler_output!(IR_SET);
+                compiler_output!(node_value(instruction));
+                compiler_output!(value);
+                compiler_output!(CIR_RECORD_INSTRUCTION);
+                compiler_output!(IR_OUTPUT);
+                compiler_output!(node_value(instruction));
+                remaining -= 1;
+                overflow = 0;
+                arena_advance_in_place!(byte, 1);
+            }
+        }
+        return;
+    }
     if (kind == IR_OUTPUT_CONSTANT) {
         // Public CIR keeps the original Set/Output pair and temporary slot.
         compiler_output!(CIR_RECORD_INSTRUCTION);
@@ -258,11 +284,7 @@ void emit_cir_continuation(NodeId continuation, NodeId function) {
 }
 
 void emit_cir_program() {
-    compiler_output!('B');
-    compiler_output!('F');
-    compiler_output!('C');
-    compiler_output!('I');
-    compiler_output!('R');
+    compiler_output_str!("BFCIR");
     compiler_output!(0);
     compiler_output!(2);
     compiler_output!('\n');
