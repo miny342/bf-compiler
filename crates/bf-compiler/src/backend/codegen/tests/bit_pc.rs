@@ -187,6 +187,72 @@ fn packed_parameters_are_not_cleared_and_dead_locals_are_zero_on_reuse() {
 }
 
 #[test]
+fn live_old_pc_lanes_survive_mixed_portal_groups() {
+    let main = FunctionId::new(0);
+    let local = crate::FrameAggregateId::new(0);
+    let slot = |i| Address::Frame(FrameSlot::new(i));
+    let small = AggregateRegion::Global(GlobalId::new(0));
+    let large = AggregateRegion::Global(GlobalId::new(1));
+    let frame = AggregateRegion::Frame(local);
+    let mut body = (0..26)
+        .map(|i| FrameInstruction::Set {
+            dst: slot(i),
+            value: if i == 25 { 2 } else { i as u8 + 1 },
+        })
+        .collect::<Vec<_>>();
+    let mut cs = Vec::new();
+    for (step, region) in [small, large, frame].into_iter().enumerate() {
+        let entry = 1 + 2 * step as u16;
+        cs.push(Continuation::new(
+            id(entry),
+            main,
+            std::mem::take(&mut body),
+            Terminator::ArrayStore {
+                array: region,
+                index: slot(25),
+                value: slot(24),
+                return_to: id(entry + 1),
+            },
+        ));
+        cs.push(Continuation::new(
+            id(entry + 1),
+            main,
+            vec![],
+            Terminator::ArrayLoad {
+                array: region,
+                index: slot(25),
+                destination: Address::AbiValue,
+                return_to: id(entry + 2),
+            },
+        ));
+        body.push(FrameInstruction::Output {
+            src: Address::AbiValue,
+        });
+    }
+    body.extend((0..26).map(|i| FrameInstruction::Output { src: slot(i) }));
+    cs.push(Continuation::new(id(7), main, body, Terminator::Halt));
+    let program = ContinuationProgram::new_with_globals(
+        main,
+        vec![
+            crate::GlobalDescriptor::new(GlobalId::new(0), ValueType::Array(3)),
+            crate::GlobalDescriptor::aggregate(GlobalId::new(1), 512),
+        ],
+        vec![FunctionDescriptor::new_aggregates(
+            main,
+            vec![],
+            26,
+            vec![crate::FrameAggregateDescriptor::new(local, 256)],
+            0,
+            ValueType::Void,
+            id(1),
+        )],
+        cs,
+    )
+    .unwrap();
+    check(&program, b"");
+}
+
+#[test]
 fn global_operations_at_case_entry_start_from_the_abi_origin() {
     let program = crate::lower_source(
         "cell[64] text; cell length; cell ch;

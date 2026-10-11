@@ -95,7 +95,10 @@ impl AbiEmitter<'_> {
                 }
             }
             self.add_abi_field(group.gate, 1)?;
-            self.add_abi_field(AbiField::PcHigh, if mixed && group.digits { 2 } else { 1 })?;
+            self.add_abi_field(
+                AbiField::Condition,
+                if mixed && group.digits { 2 } else { 1 },
+            )?;
             self.move_to(0);
             return Ok(true);
         }
@@ -110,12 +113,13 @@ impl AbiEmitter<'_> {
         if groups.is_empty() {
             return Ok(());
         }
-        // Ordinary continuations only check this one unused byte-PC field.
+        // Condition is the reserved zero lane in ordinary function contexts;
+        // temporary accessor contexts use it as the pending representation.
         // Inspect the selected representation's resolver classes only after
         // a portal request.
         let (digit_groups, byte_groups): (Vec<_>, Vec<_>) =
             groups.into_iter().partition(|g| g.digits);
-        let gate = self.current_abi_offset(AbiField::PcHigh)?;
+        let gate = self.current_abi_offset(AbiField::Condition)?;
         self.move_to(gate);
         let body = self.capture(|e| {
             e.adjust(255);
@@ -125,8 +129,8 @@ impl AbiEmitter<'_> {
                 e.emit_shared_bit_portal_groups(&digit_groups)?;
             } else {
                 // Pending=1 selects bytes; pending=2 selects digits. After
-                // a digit resolver returns, the caller's byte-PC fields are
-                // zero, so the byte group guards can safely fall through.
+                // a digit resolver returns, the temporary ABI's group fields
+                // are zero, so the byte group guards safely fall through.
                 // No additional mode or else flag is needed.
                 e.move_to(gate);
                 let digits = e.capture(|e| {
@@ -138,6 +142,12 @@ impl AbiEmitter<'_> {
                 e.emit_loop(digits);
                 e.emit_shared_bit_portal_groups(&byte_groups)?;
             }
+            // Keep every inner group/mode bracket on the temporary ABI. Only
+            // this outer bracket closes at the caller's reserved zero lane.
+            e.with_profile_site("abi", "abi.portal.shared.pop", "shared portal pop", |e| {
+                e.pop_bit_portal_frame(false)
+            })?;
+            e.fixed_context = None;
             e.move_to(gate);
             Ok(())
         })?;
@@ -211,12 +221,17 @@ impl AbiEmitter<'_> {
                     e.set_abi_field(AbiField::Branch, 1)?;
                     e.emit_bit_portal_return_level(&group.accessors, 0)?;
                     e.move_to(0);
-                    e.pop_bit_portal_frame(group.accessors[0].kind == PortalAccessKind::Load)?;
+                    if group.accessors[0].kind == PortalAccessKind::Load {
+                        let value = e.current_abi_offset(AbiField::Value)?;
+                        let caller_value = value - 2 * e.config.stride() as isize;
+                        e.clear(caller_value);
+                        e.move_value(value, caller_value);
+                    }
                     e.fixed_context = None;
                     Ok(())
                 },
             )?;
-            // Caller bit ABI leaves these PC byte fields zero.
+            // Close and test all remaining groups before freeing this ABI.
             emitter.move_to(gate);
             Ok(())
         })?;

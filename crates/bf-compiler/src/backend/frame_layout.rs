@@ -108,6 +108,8 @@ pub enum AbiField {
     PcHigh = 3,
     NextPcLow = 4,
     NextPcHigh = 5,
+    /// Reserved zero in ordinary bit-PC function contexts; portal contexts
+    /// use this field for conditions or the temporary pending selector.
     Condition = 6,
     Restore = 7,
     Branch = 8,
@@ -366,7 +368,6 @@ impl FrameLayout {
         if !self.config.bit_pc() {
             return Ok(false);
         }
-        let padding = self.config.chunk_cells().saturating_sub(usize::from(bits));
         let context_fields = if transient_compare {
             &[
                 AbiField::Scratch0,
@@ -378,6 +379,46 @@ impl FrameLayout {
         } else {
             &[][..]
         };
+        self.pack_abi_fields(bits, context_fields)
+    }
+
+    /// Ordinary bit contexts no longer use five of the six old PC bytes.
+    /// Condition is reserved zero; PcLow still selects region terminals.
+    pub(crate) fn pack_bit_context_locals(&mut self, bits: u8) -> Result<bool, FrameLayoutError> {
+        let fields = [
+            AbiField::Scratch0,
+            AbiField::Scratch1,
+            AbiField::Scratch2,
+            AbiField::Scratch3,
+            AbiField::Index,
+            AbiField::NextPcLow,
+            AbiField::NextPcHigh,
+            AbiField::ReturnPcLow,
+            AbiField::ReturnPcHigh,
+            AbiField::PcHigh,
+        ];
+        // Preserve the existing five-lane placement whenever it already
+        // removes a chunk. Extra PC lanes should pay for another shrink,
+        // rather than merely moving additional live locals into the header.
+        for width in 5..=fields.len() {
+            let mut candidate = self.clone();
+            if candidate.pack_abi_fields(bits, &fields[..width])? {
+                *self = candidate;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn pack_abi_fields(
+        &mut self,
+        bits: u8,
+        context_fields: &[AbiField],
+    ) -> Result<bool, FrameLayoutError> {
+        if !self.config.bit_pc() {
+            return Ok(false);
+        }
+        let padding = self.config.chunk_cells().saturating_sub(usize::from(bits));
         let candidates = (0..self.value_cells)
             .rev()
             .filter(|slot| !self.compare_slots.contains(slot))
@@ -1190,6 +1231,47 @@ mod tests {
         ] {
             assert!(!layout.context_local_field(field));
         }
+    }
+
+    #[test]
+    fn old_pc_fields_pack_locals_without_occupying_the_zero_or_region_selector() {
+        let mut layout = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 10, 0).unwrap();
+        assert!(layout.pack_bit_context_locals(16).unwrap());
+        assert_eq!(layout.value_chunks(), 0);
+        let offsets = (0..10)
+            .map(|i| layout.frame_offset(FrameSlot::new(i)))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(offsets.len(), 10);
+        for field in [
+            AbiField::PcHigh,
+            AbiField::NextPcLow,
+            AbiField::NextPcHigh,
+            AbiField::ReturnPcLow,
+            AbiField::ReturnPcHigh,
+        ] {
+            assert!(layout.context_local_field(field));
+        }
+        for field in [
+            AbiField::Condition,
+            AbiField::PcLow,
+            AbiField::Active,
+            AbiField::Value,
+            AbiField::Restore,
+            AbiField::Branch,
+        ] {
+            assert!(!layout.context_local_field(field));
+            assert!(!offsets.contains(&layout.abi_offset(field)));
+        }
+    }
+
+    #[test]
+    fn extra_pc_lanes_preserve_a_five_lane_layout_that_already_shrinks() {
+        let original = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 17, 0).unwrap();
+        let mut previous = original.clone();
+        assert!(previous.pack_abi_locals(16, true).unwrap());
+        let mut extended = original;
+        assert!(extended.pack_bit_context_locals(16).unwrap());
+        assert_eq!(extended, previous);
     }
 
     #[test]

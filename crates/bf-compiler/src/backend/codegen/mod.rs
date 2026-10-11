@@ -381,16 +381,27 @@ fn lower_continuations_annotated_with_plans(
             let mut changed = false;
             let header = std::env::var("BFC_EVAL_HEADER_LOCALS").as_deref() != Ok("0")
                 && std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() != Ok("0");
-            for layout in layouts.values_mut() {
+            let pc_locals = std::env::var("BFC_EVAL_PC_LOCALS").unwrap_or_default();
+            for (function, layout) in &mut layouts {
                 changed |= if header {
-                    layout.frame.pack_abi_locals(
-                        if packing == "header" {
-                            16
-                        } else {
-                            dispatch_encoding.bit_width
-                        },
-                        true,
-                    )?
+                    let bits = if packing == "header" {
+                        16
+                    } else {
+                        dispatch_encoding.bit_width
+                    };
+                    // Shrinking a dynamic activation changes its Anchor16
+                    // phase. A wrap from phase zero to fifteen can increase
+                    // fine scan iterations despite a shorter stack. Keep the
+                    // previous placement on that route unless explicitly
+                    // evaluating it; fixed contexts use direct navigation.
+                    let extra_pc_fields = pc_locals == "1"
+                        || (pc_locals != "0"
+                            && (!options.anchor_bank || fixed_functions.contains(function)));
+                    if extra_pc_fields {
+                        layout.frame.pack_bit_context_locals(bits)?
+                    } else {
+                        layout.frame.pack_abi_locals(bits, true)?
+                    }
                 } else if packing == "1" {
                     layout
                         .frame

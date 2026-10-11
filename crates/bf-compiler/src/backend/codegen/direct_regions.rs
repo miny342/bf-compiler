@@ -475,8 +475,10 @@ impl<'a> AbiEmitter<'a> {
         self.branch_temporary_depth = 0;
         let body = self.capture(|e| {
             e.with_profile_site("abi", "abi.region.return", "direct caller resume", |e| {
-                e.clear_abi_field(AbiField::NextPcLow)?;
-                e.clear_abi_field(AbiField::NextPcHigh)?;
+                if !e.config.bit_pc() {
+                    e.clear_abi_field(AbiField::NextPcLow)?;
+                    e.clear_abi_field(AbiField::NextPcHigh)?;
+                }
                 e.move_to(0);
                 match known.fixed {
                     Some(resume) => e.emit_static_resume_with_result(resume, delivered),
