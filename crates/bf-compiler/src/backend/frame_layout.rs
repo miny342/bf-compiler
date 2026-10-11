@@ -53,14 +53,9 @@ impl AbiConfig {
         self.chunk_cells + 1
     }
 
-    /// Chunks occupied by array portal metadata. Bit-PC experiments add
-    /// current/resume packets and a zero landing chunk to the protocol chunk.
+    /// Chunks occupied by array portal metadata. Bit PCs stay on the stack.
     pub const fn portal_chunks(self) -> usize {
-        if self.bit_pc {
-            4
-        } else {
-            PROTOCOL_CELLS.div_ceil(self.chunk_cells)
-        }
+        PROTOCOL_CELLS.div_ceil(self.chunk_cells)
     }
 
     pub(crate) const fn with_bit_pc(mut self, enabled: bool) -> Self {
@@ -655,7 +650,7 @@ impl FrameLayout {
     pub fn minimum_main_tape_cells(&self, anchor_head: usize) -> Result<usize, FrameLayoutError> {
         let chunks_after_anchor = self
             .frame_chunks
-            .checked_add(if self.config.bit_pc() { 4 } else { 1 })
+            .checked_add(if self.config.bit_pc() { 6 } else { 1 })
             .ok_or(FrameLayoutError::SizeOverflow)?;
         anchor_head
             .checked_add(

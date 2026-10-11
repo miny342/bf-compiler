@@ -132,6 +132,14 @@ fn page_selector_round_trips_cross_both_digits_and_reuse_portals() {
     input.push(0);
     for options in [
         AbiCodegenOptions {
+            bit_pc: true,
+            static_frames: false,
+            unlimited_tape: true,
+            nibble_transfer: true,
+            anchor_bank: true,
+            ..Default::default()
+        },
+        AbiCodegenOptions {
             unlimited_tape: true,
             ..Default::default()
         },
@@ -662,6 +670,13 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
             ..Default::default()
         },
         AbiCodegenOptions {
+            bit_pc: true,
+            static_frames: false,
+            nibble_transfer: true,
+            anchor_bank: true,
+            ..Default::default()
+        },
+        AbiCodegenOptions {
             nibble_transfer: true,
             anchor_bank: true,
             ..Default::default()
@@ -699,4 +714,26 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
             counts = Some(logical);
         }
     }
+    let large = fixture(257);
+    let mut expected_large = Vec::new();
+    crate::run_continuations_with_io(
+        &large,
+        &mut &[][..],
+        &mut expected_large,
+        Default::default(),
+        |_| {},
+    )
+    .unwrap();
+    let bf = lower_continuations_with_codegen_options(
+        &large,
+        AbiCodegenOptions {
+            bit_pc: true,
+            static_frames: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut compressed = Vec::new();
+    bf.write_compressed_source(&mut compressed).unwrap();
+    assert_eq!(run(&compressed, &[]).unwrap(), expected_large);
 }

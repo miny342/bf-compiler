@@ -110,14 +110,38 @@ fn sparse_ids_and_goto_bits_do_not_reenter_old_brackets() {
 #[test]
 fn local_and_global_portals_preserve_payload_and_resume() {
     for source in [
+        "cell[3] g; cell f(cell i){cell[3] a; a[i]=i+1; g[i]=a[i]; return g[i];} void main(){cell i=input();output(f(i));}",
         "cell[256] g; void main() { cell i = 254; g[i] = 201; i += 1; g[i] = 77; i -= 1; output(g[i]); i += 1; output(g[i]); }",
         "void main() { cell[256] a; cell i = 254; a[i] = 201; i += 1; a[i] = 77; i -= 1; output(a[i]); i += 1; output(a[i]); }",
         "cell[256] g; cell f(cell i) { cell[256] a; a[i] = i; g[i] = a[i]; return g[i]; } void main() { cell i = 2; while (i < 5) { output(f(i)); i += 1; } }",
         "struct N { cell a; cell b; cell c; } N[256] g; void main() { cell i = 85; N n; n.a = 201; n.b = 77; n.c = 19; g[i] = n; N r = g[i]; output(r.a); output(r.b); output(r.c); }",
         "struct N { cell a; cell b; cell c; } void main() { N[256] a; cell i = 85; N n; n.a = 201; n.b = 77; n.c = 19; a[i] = n; N r = a[i]; output(r.a); output(r.b); output(r.c); }",
+        "struct N { cell[32] a; } N[256] g; void main() { cell i = 255; N n; n.a[0] = 33; n.a[31] = 77; g[i] = n; N r = g[i]; output(r.a[0]); output(r.a[31]); }",
+        "struct N { cell[32] a; } void main() { N[256] g; cell i = 255; N n; n.a[0] = 33; n.a[31] = 77; g[i] = n; N r = g[i]; output(r.a[0]); output(r.a[31]); }",
+        "cell[256] g; void f(cell n){ g[n] = n; if(n){f(n-1);}output(g[n]); } void main(){f(3);}",
     ] {
         let program = crate::lower_source(source).unwrap();
-        check(&program, b"");
+        check(&program, b"\x02");
+    }
+}
+
+#[test]
+fn bit_portals_keep_the_original_page_layout() {
+    use crate::backend::frame_layout::{aggregate_page_portal_offset, aggregate_region_chunks};
+    let bytes = AbiConfig::default();
+    let bits = bytes.with_bit_pc(true);
+    for cells in [1, 255, 256, 257, 4096, 65536] {
+        assert_eq!(
+            aggregate_region_chunks(cells, bits).unwrap(),
+            aggregate_region_chunks(cells, bytes).unwrap(),
+        );
+    }
+    assert_eq!(aggregate_page_portal_offset(0, bits).unwrap(), 0);
+    for page in [1, 2, 16, 255] {
+        assert_eq!(
+            aggregate_page_portal_offset(page, bits).unwrap(),
+            aggregate_page_portal_offset(page, bytes).unwrap(),
+        );
     }
 }
 

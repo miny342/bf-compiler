@@ -128,9 +128,13 @@ hidden portal entryを含むdispatch先を1から詰めて符号化し、その�
 PC用には16 data cellsとhead一個のchunkを使い、else flagはhead一個を全深さで再利用する。
 calleeの最下部にresume chunkを置き、returnではそのchunkをcallerの次PCとして露出させるため、
 resume PCの転送は不要。移動後の古い括弧は別の0領域で閉じる。
-portalはABI・current PC・resume PC・zero landingの4 chunksに広げ、定数PCと初期化は局所的にまとめて書く。
-共有accessorは維持するが、通常ABIのcaller-PC保持／共有global router経路は現試作では使わない。
-したがって評価にはPC選択だけでなくportal経路の変更も含まれる。
+portal headerは通常ABIと同じ1 chunkのまま、PCはstack側だけに置く。
+要求時にはcallerの上にresume PCと返値用ABIの2 chunksを積み、その上の一時PCでaccessorへdispatchする。
+globalごと・load/storeごとのaccessorで要求搬送を共有し、nibble optionはoffsetとpayloadの搬送に適用する。
+accessorはportalへ移動して処理し、返値をstack topへ戻して一時frameを解放する。
+保存resume PCをそのまま次のdispatchに使い、caller側のresumeで返値を受け取る。
+local accessorは関数・aggregateごとに持つ。portal resolverの共有単位が通常ABIと異なるため、
+評価にはPC選択以外の経路・生成サイズの変更も含まれる。
 
 ```sh
 target/release/bfc --experimental-bit-pc --disable-static-frames \

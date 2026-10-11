@@ -1,6 +1,7 @@
 //! Dynamic aggregate access, request routing, and resume emission.
 
 use super::*;
+use crate::backend::frame_layout::PAGE_CELLS;
 
 impl<'a> AbiEmitter<'a> {
     fn portal_source_dead(&self, site: PortalSite, address: Address) -> bool {
@@ -111,6 +112,9 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
+        if self.config.bit_pc() && matches!(site.region, AggregateRegion::Global(_)) {
+            return self.emit_bit_global_portal_request(site);
+        }
         if let Some(router) = site.router
             && !self.config.bit_pc()
         {
@@ -118,10 +122,7 @@ impl<'a> AbiEmitter<'a> {
         }
         let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
 
-        if self.config.bit_pc() {
-            let base = self.portal_base_location(site.region, site.function)?;
-            self.clear_bit_portal_context(base);
-        } else {
+        if !self.config.bit_pc() {
             for field in AbiField::ALL {
                 self.clear_location(self.portal_field_location(
                     site.region,
@@ -173,9 +174,7 @@ impl<'a> AbiEmitter<'a> {
             }
         }
         if self.config.bit_pc() {
-            let base = self.portal_base_location(site.region, site.function)?;
-            self.set_bit_portal_codes(base, site.accessor, site.resume)?;
-            return self.enter_portal(site.region, site.function);
+            return self.push_bit_portal_frames(site);
         }
         self.set_location(
             self.portal_field_location(site.region, AbiField::Active, site.function)?,
@@ -198,10 +197,9 @@ impl<'a> AbiEmitter<'a> {
         self.enter_portal(site.region, site.function)
     }
 
-    pub(super) fn stage_global_portal(
+    pub(super) fn stage_global_portal_data(
         &mut self,
         site: PortalSite,
-        router: ContinuationId,
     ) -> Result<(), AbiCodegenError> {
         let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
         let route_low = self.route_location(ROUTE_OFFSET_LOW)?;
@@ -268,6 +266,15 @@ impl<'a> AbiEmitter<'a> {
                 Ok(())
             },
         )?;
+        Ok(())
+    }
+
+    pub(super) fn stage_global_portal(
+        &mut self,
+        site: PortalSite,
+        router: ContinuationId,
+    ) -> Result<(), AbiCodegenError> {
+        self.stage_global_portal_data(site)?;
         self.with_profile_site(
             "abi",
             "abi.portal.stage.pc",
@@ -431,7 +438,7 @@ impl<'a> AbiEmitter<'a> {
         self.move_global_portal_request_fields(region, true)
     }
 
-    fn move_global_portal_request_fields(
+    pub(super) fn move_global_portal_request_fields(
         &mut self,
         region: AggregateRegion,
         transport_pc: bool,
@@ -474,17 +481,18 @@ impl<'a> AbiEmitter<'a> {
                         emitter.portal_field_location(region, field, emitter.program.main())?;
                     // Bound both offset bytes: large arenas can make the high
                     // byte expensive too. Generic routes also bound low PC bytes;
-                    // retained-PC routes never transport those fields. Payload
+                    // retained-PC routes never transport those fields. Bit
+                    // accessors also bound payload transport; other payloads
                     // and generic high PC bytes keep compact unary transport.
                     let use_nibbles = emitter.nibble_transfer
                         && emitter.fixed_context.is_none()
-                        && matches!(
+                        && (matches!(
                             route,
                             ROUTE_OFFSET_LOW
                                 | ROUTE_OFFSET_HIGH
                                 | ROUTE_ACCESSOR_LOW
                                 | ROUTE_RESUME_LOW
-                        );
+                        ) || (emitter.config.bit_pc() && route == ROUTE_VALUE));
                     if use_nibbles {
                         let Location::Relative(source) = source else {
                             unreachable!("route staging is frame-relative")
@@ -639,6 +647,13 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         kind: PortalAccessKind,
     ) -> Result<(), AbiCodegenError> {
+        if self
+            .bit_portal_cells
+            .is_some_and(|cells| cells <= PAGE_CELLS)
+        {
+            // Valid offsets in this bound region cannot reach another page.
+            return self.emit_direct_payload_countdown(kind);
+        }
         self.emit_portal_direct_test()?;
 
         let branch = self.current_abi_offset(AbiField::Branch)?;
@@ -701,13 +716,16 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         kind: PortalAccessKind,
     ) -> Result<(), AbiCodegenError> {
+        let maximum = self.bit_portal_cells.map_or(u8::MAX, |cells| {
+            cells.saturating_sub(1).min(usize::from(u8::MAX)) as u8
+        });
         self.with_profile_site(
             "abi",
             "abi.portal.payload.direct",
             "direct payload countdown",
             |emitter| {
                 emitter.set_abi_field(AbiField::Branch, 1)?;
-                emitter.emit_direct_payload_countdown_level(0, u8::MAX, kind)
+                emitter.emit_direct_payload_countdown_level(0, maximum, kind)
             },
         )
     }
@@ -852,7 +870,10 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         let is_load = matches!(site.operation, PortalOperation::Load { .. });
         let frame = self.layout(site.function)?.frame.clone();
-        if !(site.shared_fixed || (self.portal.frame_returns && site.frame_return)) {
+        if !(self.config.bit_pc()
+            || site.shared_fixed
+            || (self.portal.frame_returns && site.frame_return))
+        {
             self.with_profile_site(
                 "abi",
                 "abi.portal.resume.clear",
@@ -875,12 +896,6 @@ impl<'a> AbiEmitter<'a> {
                 |emitter| {
                     match site.region {
                         AggregateRegion::Frame(aggregate) => {
-                            if emitter.config.bit_pc() {
-                                // These two heads were temporary gates/landing
-                                // cells while the local portal was executing.
-                                emitter.set(emitter.config.stride() as isize, 1);
-                                emitter.set((3 * emitter.config.stride()) as isize, 1);
-                            }
                             let context_delta = -frame.aggregate_base_offset(aggregate)?;
                             if is_load {
                                 let source = emitter.current_abi_offset(AbiField::Value)?;
@@ -1182,7 +1197,8 @@ impl<'a> AbiEmitter<'a> {
         Ok(Location::Relative(
             self.layout(self.program.main())?
                 .frame
-                .route_offset(index)?,
+                .route_offset(index)?
+                + self.bit_route_bias,
         ))
     }
 }

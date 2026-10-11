@@ -437,6 +437,12 @@ impl<'a> AbiEmitter<'a> {
             let head = frame_bottom + (chunk * stride) as isize;
             self.clear(head);
             for data in 0..self.config.chunk_cells() {
+                if self.config.bit_pc()
+                    && chunk == 0
+                    && data >= usize::from(self.dispatch_encoding.bit_width)
+                {
+                    continue; // Unused resume bits are always zero.
+                }
                 if self.config.bit_pc() && chunk == 0 && !self.has_direct_return(callee) {
                     continue; // Leave the resume packet for the next dispatch.
                 }
@@ -450,7 +456,13 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn set_next_pc(&mut self, id: ContinuationId) -> Result<(), AbiCodegenError> {
         if self.config.bit_pc() {
-            self.set_bit_code(self.config.stride() as isize, id);
+            let head = self.config.stride() as isize;
+            if self.bit_pc_packet_zero {
+                self.set_bit_code_raw(head, id);
+                self.move_to(0);
+            } else {
+                self.set_bit_code(head, id);
+            }
             return Ok(());
         }
         let id = self.dispatch_encoding.encode(id);

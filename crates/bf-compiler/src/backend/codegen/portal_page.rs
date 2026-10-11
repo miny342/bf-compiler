@@ -136,22 +136,23 @@ impl<'a> AbiEmitter<'a> {
     /// Limit the shared jump table using declared payload sizes. The walk
     /// fallback still accepts a digit beyond that limit without truncation.
     fn page_digit_limit(&self, delta: isize) -> Result<u8, AbiCodegenError> {
-        let max_cells = self
-            .program
-            .globals()
-            .iter()
-            .map(|g| match g.value_type() {
-                ValueType::Array(n) | ValueType::Aggregate { cells: n } => n,
-                _ => 1,
-            })
-            .chain(
-                self.program
-                    .functions()
-                    .iter()
-                    .flat_map(|f| f.frame_aggregates().iter().map(|a| a.cells())),
-            )
-            .max()
-            .unwrap_or(1);
+        let max_cells = self.bit_portal_cells.unwrap_or_else(|| {
+            self.program
+                .globals()
+                .iter()
+                .map(|g| match g.value_type() {
+                    ValueType::Array(n) | ValueType::Aggregate { cells: n } => n,
+                    _ => 1,
+                })
+                .chain(
+                    self.program
+                        .functions()
+                        .iter()
+                        .flat_map(|f| f.frame_aggregates().iter().map(|a| a.cells())),
+                )
+                .max()
+                .unwrap_or(1)
+        });
         let max_page = max_cells.saturating_sub(1) / 256;
         let page_span = aggregate_page_portal_offset(1, self.config)? as isize;
         let limit = if delta.abs() == page_span {

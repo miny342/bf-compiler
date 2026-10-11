@@ -339,9 +339,7 @@ fn lower_continuations_annotated_with_plans(
             PortalPlan::with_frame_returns(program, false)?
         };
         if options.bit_pc {
-            // Direct requests keep the prototype independent of byte-valued
-            // shared router staging. The accessors remain shared.
-            portal.routers.clear();
+            portal.specialize_bit_accessors(program)?;
         }
         // Static planning reserves tape and may allocate caller return gates
         // after portal IDs. Retry from the original layout on ID exhaustion.
@@ -516,6 +514,14 @@ struct AbiEmitter<'a> {
     region_loops: Vec<(ContinuationId, Location)>,
     direct_regions: DirectRegionState,
     nibble_transfer: bool,
+    /// Proven only at a consumed bit dispatch leaf. Any PC write invalidates
+    /// this fact conservatively, including writes in captured alternate paths.
+    bit_pc_packet_zero: bool,
+    /// A bound bit accessor knows the size of its selected payload region.
+    bit_portal_cells: Option<usize>,
+    /// A shared bit accessor executes above two temporary chunks while its
+    /// request and nibble scratch still belong to the original caller.
+    bit_route_bias: isize,
     inplace_compare: bool,
     current_source: Option<SourceSpan>,
 }
@@ -564,6 +570,9 @@ impl<'a> AbiEmitter<'a> {
             region_loops: Vec::new(),
             direct_regions: DirectRegionState::default(),
             nibble_transfer: false,
+            bit_pc_packet_zero: false,
+            bit_portal_cells: None,
+            bit_route_bias: 0,
             inplace_compare: false,
             current_source: None,
         }

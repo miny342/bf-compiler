@@ -665,11 +665,12 @@ impl<'a> AbiEmitter<'a> {
             DispatchEntry::StaticResume(resume) => self.emit_static_resume(resume),
             DispatchEntry::PortalAccessor(accessor) => {
                 self.fixed_context = None;
+                if self.config.bit_pc() {
+                    return self.emit_bit_portal_accessor(accessor);
+                }
                 self.emit_aggregate_accessor(accessor)?;
                 if accessor.frame_return {
                     self.emit_global_return_selector(accessor.kind)?;
-                } else if self.config.bit_pc() {
-                    self.move_bit_portal_resume();
                 } else {
                     self.move_abi_field(AbiField::ReturnPcLow, AbiField::NextPcLow);
                     self.move_abi_field(AbiField::ReturnPcHigh, AbiField::NextPcHigh);

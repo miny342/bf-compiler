@@ -35,6 +35,8 @@ pub(super) struct PortalAccessor {
     pub(super) kind: PortalAccessKind,
     /// Return to the caller using its retained site PC, after a local global selector.
     pub(super) frame_return: bool,
+    /// Bit dispatch occurs on the stack before visiting this known portal.
+    pub(super) bit_context: Option<(AggregateRegion, FunctionId)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -90,6 +92,55 @@ pub(super) struct PortalPlan {
 }
 
 impl PortalPlan {
+    pub(super) fn specialize_bit_accessors(
+        &mut self,
+        program: &ContinuationProgram,
+    ) -> Result<(), AbiCodegenError> {
+        let mut used = program
+            .continuations()
+            .iter()
+            .map(|c| c.id().get())
+            .chain(self.ordered_sites.iter().map(|s| s.resume.get()))
+            .collect::<HashSet<_>>();
+        let mut entries = HashMap::new();
+        let mut accessors = Vec::new();
+        for site in &mut self.ordered_sites {
+            let function = if matches!(site.region, AggregateRegion::Global(_)) {
+                program.main()
+            } else {
+                site.function
+            };
+            let key = (site.region, function, site.operation.kind());
+            let id = if let Some(&id) = entries.get(&key) {
+                id
+            } else {
+                let id = allocate_hidden_id(&mut used)?;
+                entries.insert(key, id);
+                accessors.push(PortalAccessor {
+                    id,
+                    kind: site.operation.kind(),
+                    frame_return: false,
+                    bit_context: Some((site.region, function)),
+                });
+                id
+            };
+            site.accessor = id;
+            site.router = None;
+            site.frame_return = false;
+        }
+        self.sites = self
+            .ordered_sites
+            .iter()
+            .filter(|s| s.leaf == 0)
+            .map(|s| (s.origin, *s))
+            .collect();
+        self.accessors = accessors;
+        self.routers.clear();
+        self.return_globals.clear();
+        self.frame_returns = false;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn new(program: &ContinuationProgram) -> Result<Self, AbiCodegenError> {
         Self::with_frame_returns(program, false)
@@ -304,6 +355,7 @@ impl PortalPlan {
                     id,
                     kind: key.0,
                     frame_return,
+                    bit_context: None,
                 });
                 id
             };

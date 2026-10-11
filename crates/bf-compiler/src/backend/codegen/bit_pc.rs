@@ -4,7 +4,7 @@
 //! Bits live in one 16-cell chunk immediately above the ABI context. Its head
 //! is the reusable else flag. Old brackets unwind in a zero chunk three strides
 //! above the destination context, then a shared tail restores the ABI origin.
-//! This chunk is free tape for dynamic frames and reserved portal metadata.
+//! This chunk is free tape; portal headers keep their original one-chunk layout.
 
 use super::dispatch::DispatchEntry;
 use super::*;
@@ -18,6 +18,7 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn set_bit_code_location(&mut self, head: Location, id: ContinuationId) {
+        self.bit_pc_packet_zero = false;
         let code = self.dispatch_encoding.encode(id);
         for bit in 0..self.dispatch_encoding.bit_width {
             let cell = self.bit_location_offset(head, 1 + usize::from(bit));
@@ -29,10 +30,10 @@ impl<'a> AbiEmitter<'a> {
         self.set_bit_code_location(Location::Relative(head), id);
     }
 
-    /// A consumed packet or an unused activation is zero. In particular,
-    /// skip zero bits at portals instead of making a global round trip for
-    /// each zero constant.
+    /// A consumed packet or an unused activation is zero; only set bits need
+    /// writes. Keep support for a static origin without visiting it per bit.
     pub(super) fn set_bit_code_to_zero(&mut self, head: Location, id: ContinuationId) {
+        self.bit_pc_packet_zero = false;
         let code = self.dispatch_encoding.encode(id);
         // A constant packet needs only one global visit. Once at its head,
         // write all one bits locally before restoring the caller context.
@@ -56,6 +57,7 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn set_bit_code_raw(&mut self, head: isize, id: ContinuationId) {
+        self.bit_pc_packet_zero = false;
         let code = self.dispatch_encoding.encode(id);
         for bit in 0..self.dispatch_encoding.bit_width {
             if code & (1_u16 << bit) != 0 {
@@ -65,58 +67,147 @@ impl<'a> AbiEmitter<'a> {
         }
     }
 
-    pub(super) fn set_bit_portal_codes(
+    pub(super) fn emit_bit_global_portal_request(
         &mut self,
-        base: Location,
-        accessor: ContinuationId,
-        resume: ContinuationId,
+        site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
-        let offset = match base {
-            Location::Relative(offset) => offset,
-            Location::Global(_) => {
-                self.move_context_to_location(base);
-                0
-            }
-        };
+        // Stage under the real caller origin. The bound accessor shares the
+        // expensive transport code across request sites after its dispatch.
+        self.stage_global_portal_data(site)?;
+        self.push_bit_portal_frames(site)
+    }
+
+    pub(super) fn push_bit_portal_frames(
+        &mut self,
+        site: PortalSite,
+    ) -> Result<(), AbiCodegenError> {
         let stride = self.config.stride() as isize;
         let active = self.current_abi_offset(AbiField::Active)?;
-        self.set(offset + active, 1);
-        // Local aggregate heads are allocated scan flags. Temporarily lend
-        // these two heads to the dispatch gate and its zero landing area.
-        self.clear(offset + stride);
-        self.clear(offset + 3 * stride);
-        self.set_bit_code_raw(offset + stride, accessor);
-        self.set_bit_code_raw(offset + 2 * stride, resume);
+        // The consumed caller packet becomes a saved resume chunk. A second
+        // chunk supplies the accessor ABI/zero return-value cell, followed by
+        // its disposable current PC packet on otherwise free tape.
+        self.move_to(stride);
+        self.adjust(1);
+        self.set_bit_code_raw(stride, site.resume);
+        self.move_to(2 * stride);
+        self.adjust(1);
+        self.move_to(2 * stride + active);
+        self.adjust(1);
+        self.migrate_context(2 * stride);
+        self.set_bit_code_raw(stride, site.accessor);
         self.move_to(0);
-        if matches!(base, Location::Global(_)) {
-            self.move_location_to_context(base);
+        Ok(())
+    }
+
+    pub(super) fn emit_bit_portal_accessor(
+        &mut self,
+        accessor: PortalAccessor,
+    ) -> Result<(), AbiCodegenError> {
+        let (region, function) = accessor.bit_context.expect("bit portal origin");
+        let stride = self.config.stride() as isize;
+        if matches!(region, AggregateRegion::Global(_)) {
+            let previous = self.bit_route_bias;
+            self.bit_route_bias = -2 * stride;
+            let result = self.move_global_portal_request_fields(region, false);
+            self.bit_route_bias = previous;
+            result?;
+        }
+        let location = self.portal_base_location(region, function)?;
+        let portal = match location {
+            Location::Relative(offset) => Location::Relative(offset - 2 * stride),
+            global => global,
+        };
+        match portal {
+            Location::Global(base) => {
+                self.emit_context_to_global(base, self.config.context_chunks())
+            }
+            Location::Relative(offset) => self.migrate_context(offset),
+        }
+        let cells = match region {
+            AggregateRegion::Global(global) => match self
+                .program
+                .global(global)
+                .expect("portal global")
+                .value_type()
+            {
+                ValueType::Array(cells) | ValueType::Aggregate { cells } => cells,
+                _ => unreachable!("aggregate portal"),
+            },
+            AggregateRegion::Frame(aggregate) => self
+                .function(function)?
+                .frame_aggregates()
+                .iter()
+                .find(|a| a.id() == aggregate)
+                .expect("portal aggregate")
+                .cells(),
+            AggregateRegion::Outbox => unreachable!("outbox portal"),
+        };
+        let previous = self.bit_portal_cells.replace(cells);
+        let result = self.emit_aggregate_accessor(accessor);
+        self.bit_portal_cells = previous;
+        result?;
+        let load = accessor.kind == PortalAccessKind::Load;
+        match portal {
+            Location::Global(base) => {
+                if load {
+                    self.move_bit_portal_value_to_stack(base)?;
+                } else {
+                    self.emit_global_to_context(base, self.config.context_chunks());
+                }
+            }
+            Location::Relative(offset) => {
+                let value = self.current_abi_offset(AbiField::Value)?;
+                if load {
+                    self.move_value(value, value - offset);
+                }
+                self.migrate_context(-offset);
+            }
+        }
+        self.pop_bit_portal_frame(load)
+    }
+
+    pub(super) fn move_bit_portal_value_to_stack(
+        &mut self,
+        base: usize,
+    ) -> Result<(), AbiCodegenError> {
+        let value = self.current_abi_offset(AbiField::Value)?;
+        let chunks = self.config.context_chunks();
+        if self.nibble_transfer {
+            // The stack-top value cell was freshly allocated and is zero.
+            // Avoid the old extra trip that established destination=0.
+            self.global_to_relative_nibbles(base, value, value, false);
+        } else {
+            self.move_to(value);
+            let body = self.capture(|emitter| {
+                emitter.adjust(255);
+                emitter.move_to(0);
+                emitter.emit_global_to_context(base, chunks);
+                emitter.move_to(value);
+                emitter.adjust(1);
+                emitter.move_to(0);
+                emitter.emit_context_to_global(base, chunks);
+                emitter.move_to(value);
+                Ok(())
+            })?;
+            self.emit_loop(body);
+            self.move_to(0);
+            self.emit_global_to_context(base, chunks);
         }
         Ok(())
     }
 
-    pub(super) fn move_bit_portal_resume(&mut self) {
+    pub(super) fn pop_bit_portal_frame(&mut self, load: bool) -> Result<(), AbiCodegenError> {
         let stride = self.config.stride() as isize;
-        for bit in 0..self.dispatch_encoding.bit_width {
-            let cell = 1 + isize::from(bit);
-            self.move_value(2 * stride + cell, stride + cell);
+        let value = self.current_abi_offset(AbiField::Value)?;
+        if load {
+            self.clear(value - 2 * stride);
+            self.move_value(value, value - 2 * stride);
         }
-    }
-
-    pub(super) fn clear_bit_portal_context(&mut self, base: Location) {
-        let offset = match base {
-            Location::Relative(offset) => offset,
-            Location::Global(_) => {
-                self.move_context_to_location(base);
-                0
-            }
-        };
-        for field in AbiField::ALL {
-            self.clear(offset + self.config.logical_offset_from_head(field.index()) as isize);
-        }
-        self.move_to(0);
-        if matches!(base, Location::Global(_)) {
-            self.move_location_to_context(base);
-        }
+        self.clear(self.current_abi_offset(AbiField::Active)?);
+        self.clear(0);
+        self.clear(-stride); // Saved PC head becomes the dispatch else flag.
+        self.migrate_context(-2 * stride);
+        Ok(())
     }
 
     pub(super) fn emit_bit_dispatcher(&mut self) -> Result<(), AbiCodegenError> {
@@ -184,6 +275,7 @@ impl<'a> AbiEmitter<'a> {
         if entries.is_empty() || remaining == 0 {
             if let Some(&entry) = entries.first() {
                 self.move_to(0);
+                self.bit_pc_packet_zero = true;
                 self.with_profile_site(
                     "abi",
                     format!("abi.dispatch.case.{}", entry.id().get()),
