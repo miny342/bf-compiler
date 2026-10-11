@@ -131,10 +131,13 @@ resume PCの転送は不要。移動後の古い括弧は別の0領域で閉じ�
 portal headerは通常ABIと同じ1 chunkのまま、PCはstack側だけに置く。
 要求時にはcallerの上にresume PCと返値用ABIの2 chunksを積み、その上の一時PCでaccessorへdispatchする。
 globalごと・load/storeごとのaccessorで要求搬送を共有し、nibble optionはoffsetとpayloadの搬送に適用する。
-accessorはportalへ移動して処理し、返値をstack topへ戻して一時frameを解放する。
+専用phaseはportalへ移動して処理し、返値をstack topへ戻して一時frameを解放する。
 保存resume PCをそのまま次のdispatchに使い、caller側のresumeで返値を受け取る。
-local accessorは関数・aggregateごとに持つ。portal resolverの共有単位が通常ABIと異なるため、
-評価にはPC選択以外の経路・生成サイズの変更も含まれる。
+local accessorは関数・aggregateごとに持つ。移動・返値の帰路だけを領域ごとに持ち、
+payload/page resolverはload/store × 256 cells以下/超の最大4本に共有する。
+通常bit dispatchが閉じた後の専用phaseで実行し、追加の通常dispatcher訪問は不要。
+移動先のheader内の0領域でselectorの括弧を閉じるため、共有groupは最大128領域。
+それを超えるgroupは従来の領域別resolverへ戻す。評価にはPC選択以外の経路変更も含まれる。
 
 ```sh
 target/release/bfc --experimental-bit-pc --disable-static-frames \

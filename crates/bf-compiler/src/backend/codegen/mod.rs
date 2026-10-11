@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod bit_pc;
+mod bit_portal;
 mod control;
 mod direct_regions;
 use direct_regions::{DirectCallSetup, DirectRegionState};

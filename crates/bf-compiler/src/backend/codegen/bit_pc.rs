@@ -112,6 +112,9 @@ impl<'a> AbiEmitter<'a> {
             self.bit_route_bias = previous;
             result?;
         }
+        if self.stage_shared_bit_portal(accessor)? {
+            return Ok(());
+        }
         let location = self.portal_base_location(region, function)?;
         let portal = match location {
             Location::Relative(offset) => Location::Relative(offset - 2 * stride),
@@ -123,25 +126,7 @@ impl<'a> AbiEmitter<'a> {
             }
             Location::Relative(offset) => self.migrate_context(offset),
         }
-        let cells = match region {
-            AggregateRegion::Global(global) => match self
-                .program
-                .global(global)
-                .expect("portal global")
-                .value_type()
-            {
-                ValueType::Array(cells) | ValueType::Aggregate { cells } => cells,
-                _ => unreachable!("aggregate portal"),
-            },
-            AggregateRegion::Frame(aggregate) => self
-                .function(function)?
-                .frame_aggregates()
-                .iter()
-                .find(|a| a.id() == aggregate)
-                .expect("portal aggregate")
-                .cells(),
-            AggregateRegion::Outbox => unreachable!("outbox portal"),
-        };
+        let cells = self.bit_portal_region_cells(accessor)?;
         let previous = self.bit_portal_cells.replace(cells);
         let result = self.emit_aggregate_accessor(accessor);
         self.bit_portal_cells = previous;
@@ -232,6 +217,7 @@ impl<'a> AbiEmitter<'a> {
             emitter.move_to(0);
             emitter.push_move(-((2 * emitter.config.stride()) as isize));
             emitter.position = 0;
+            emitter.emit_shared_bit_portals()?;
             let active = emitter.current_abi_offset(AbiField::Active)?;
             emitter.move_to(active);
             Ok(())
