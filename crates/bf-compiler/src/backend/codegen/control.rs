@@ -259,7 +259,7 @@ impl<'a> AbiEmitter<'a> {
         // anchor-to-frontier normalization must still return to the caller.
         // Returned frame data is zero, so writing the future parameter region
         // before allocation is safe.
-        let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+        let restore = Location::Relative(self.function_scratch_offset(caller, AbiField::Restore)?);
         if !arguments.is_empty() {
             self.clear_location(restore);
         }
@@ -320,7 +320,9 @@ impl<'a> AbiEmitter<'a> {
         // Initialize protocol fields without erasing parameters transported
         // into the ordinary context's newly packed scalar lanes.
         for field in AbiField::ALL {
-            if callee_frame.context_local_field(field) {
+            if callee_frame.context_local_field(field)
+                || callee_frame.function_field_relocated(field)
+            {
                 continue; // Argument transport may already have filled this local.
             }
             self.clear(callee_context_delta + callee_frame.abi_offset(field));
@@ -393,7 +395,7 @@ impl<'a> AbiEmitter<'a> {
         let caller_delta = -((callee_frame.frame_chunks() * stride) as isize);
         let caller_value =
             Location::Relative(caller_delta + callee_frame.abi_offset(AbiField::Value));
-        let restore = Location::Relative(callee_frame.abi_offset(AbiField::Restore));
+        let restore = Location::Relative(callee_frame.function_scratch_offset(AbiField::Restore));
 
         match value {
             Some(ValueOperand::Cell(value)) => {

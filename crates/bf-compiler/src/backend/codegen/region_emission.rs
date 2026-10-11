@@ -9,6 +9,7 @@ impl AbiEmitter<'_> {
     ) -> Result<(), AbiCodegenError> {
         self.branch_temporary_depth = 0;
         let layout = self.layout(function)?;
+        let packet_selector = layout.frame.function_field_relocated(AbiField::PcLow);
         let single = region.terminals.len() == 1
             && std::env::var("BFC_EVAL_SINGLE_TERMINAL").as_deref() != Ok("0");
         let selector = (!single).then(|| {
@@ -40,16 +41,26 @@ impl AbiEmitter<'_> {
             "abi.region.select",
             "region terminal selection",
             |emitter| {
-                // PcLow was consumed by the outer dispatch gate. Local operations
-                // use other ABI scratch, so stage the selection only after every
-                // frame-relative branch has closed. The scalar slot is consumed.
-                let pc = emitter.current_abi_offset(AbiField::PcLow)?;
+                // Stage only after local branches have closed. Ordinary bit
+                // functions borrow the consumed PC; portal fields stay fixed.
+                let pc = emitter.function_scratch_offset(function, AbiField::PcLow)?;
+                let gate = emitter.function_scratch_offset(function, AbiField::Branch)?;
                 emitter.move_location(selector.unwrap(), Location::Relative(pc));
-                emitter.add_abi_field(AbiField::PcLow, 255)?;
-                emitter.set_abi_field(AbiField::Branch, 1)?;
-                emitter.emit_region_terminal_level(&region.terminals, 0)
+                emitter.move_to(pc);
+                emitter.adjust(255);
+                emitter.set(gate, 1);
+                emitter.emit_region_terminal_level(&region.terminals, 0, function)
             },
-        )
+        )?;
+        if packet_selector {
+            // Every selected terminal landed one stride above its destination
+            // context. Close all old selector guards on free zero tape before
+            // restoring the actual destination origin.
+            self.move_to(0);
+            self.push_move(-(self.config.stride() as isize));
+            self.position = 0;
+        }
+        Ok(())
     }
 
     fn emit_region_node(
@@ -249,17 +260,23 @@ impl AbiEmitter<'_> {
         &mut self,
         terminals: &[ContinuationId],
         level: usize,
+        function: FunctionId,
     ) -> Result<(), AbiCodegenError> {
-        let pc = self.current_abi_offset(AbiField::PcLow)?;
+        let pc = self.function_scratch_offset(function, AbiField::PcLow)?;
+        let gate = self.function_scratch_offset(function, AbiField::Branch)?;
+        let packet_selector = self
+            .layout(function)?
+            .frame
+            .function_field_relocated(AbiField::PcLow);
         self.move_to(pc);
         let nonzero = self.capture(|emitter| {
             if level + 1 == terminals.len() {
                 emitter.clear_current();
-                emitter.clear_abi_field(AbiField::Branch)?;
+                emitter.clear(gate);
             } else {
                 emitter.adjust(255);
                 emitter.move_to(0);
-                emitter.emit_region_terminal_level(terminals, level + 1)?;
+                emitter.emit_region_terminal_level(terminals, level + 1, function)?;
             }
             emitter.move_to(pc);
             Ok(())
@@ -267,7 +284,6 @@ impl AbiEmitter<'_> {
         self.emit_loop(nonzero);
         self.move_to(0);
 
-        let gate = self.current_abi_offset(AbiField::Branch)?;
         self.move_to(gate);
         let body = self.capture(|emitter| {
             emitter.adjust(255);
@@ -278,11 +294,17 @@ impl AbiEmitter<'_> {
                     emitter.emit_terminator(terminal)
                 })
             })?;
-            // Only common ABI offsets occur after the terminal. Both this
-            // Branch gate and all enclosing PcLow gates are zero in the
-            // destination context: Call/portal initialize them, Return resumes
-            // the caller whose gates were consumed before suspension. Exits
-            // keep the current zero gates. This is the dispatcher contract.
+            if packet_selector {
+                // The terminal may have written a new PC or changed context.
+                // Its packet must not be mistaken for old region guards.
+                // Rebase onto its packet head so our guards lie in the next
+                // free chunk, then unwind before the shared tail moves back.
+                emitter.move_to(emitter.config.stride() as isize);
+                emitter.position = 0;
+            }
+            // Packet guards now close on free zero tape. Legacy fixed guards
+            // close on destination ABI fields: calls initialize those fields,
+            // and returns resume callers whose gates were already consumed.
             emitter.move_to(gate);
             Ok(())
         })?;

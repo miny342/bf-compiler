@@ -74,7 +74,8 @@ impl<'a> AbiEmitter<'a> {
         {
             let layout = self.layout(site.function)?;
             debug_assert!(layout.portal_temporary_cells >= site.cells);
-            let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+            let restore =
+                Location::Relative(self.function_scratch_offset(site.function, AbiField::Restore)?);
             self.clear_location(restore);
             for leaf in 0..site.cells {
                 let src = self.value_operand_element_location(source, leaf, site.function)?;
@@ -120,7 +121,8 @@ impl<'a> AbiEmitter<'a> {
         {
             return self.stage_global_portal(site, router);
         }
-        let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+        let restore =
+            Location::Relative(self.function_scratch_offset(site.function, AbiField::Restore)?);
 
         if !self.config.bit_pc() {
             for field in AbiField::ALL {
@@ -201,7 +203,8 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
-        let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+        let restore =
+            Location::Relative(self.function_scratch_offset(site.function, AbiField::Restore)?);
         let route_low = self.route_location(ROUTE_OFFSET_LOW)?;
         let route_high = self.route_location(ROUTE_OFFSET_HIGH)?;
         self.clear_location(restore);
@@ -1046,8 +1049,9 @@ impl<'a> AbiEmitter<'a> {
         let low = self.address_location(offset.low, function)?;
         let high = self.address_location(offset.high, function)?;
         let condition = Location::Relative(self.current_abi_offset(AbiField::Condition)?);
-        let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
-        let branch = Location::Relative(self.current_abi_offset(AbiField::Branch)?);
+        let restore =
+            Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
+        let branch = Location::Relative(self.function_scratch_offset(function, AbiField::Branch)?);
         self.copy_locations(low, condition, restore);
         self.move_context_to_location(condition);
         self.adjust(1);

@@ -8,8 +8,8 @@ use std::error::Error;
 use std::fmt;
 
 use crate::backend::frame_layout::{
-    AbiConfig, AbiField, FrameLayoutError, aggregate_element_physical_offset,
-    aggregate_page_portal_offset,
+    AbiConfig, AbiField, FrameLayoutError, FunctionScratchLayout,
+    aggregate_element_physical_offset, aggregate_page_portal_offset,
 };
 use crate::backend::regions::{Region, RegionFlow, RegionNode, RegionPlan};
 use crate::backend::static_layout::{StaticLayout, StaticLayoutError};
@@ -332,6 +332,22 @@ fn lower_continuations_annotated_with_plans(
         }
         Err(error) => return Err(error),
     };
+    let function_scratch =
+        if !options.bit_pc || std::env::var("BFC_EVAL_RESUME_LOCALS").as_deref() == Ok("1") {
+            // Resume-padding locals may occupy the future callee's bottom PC
+            // packet during argument transport. Keep this older layout ablation
+            // separate from borrowing that packet for ordinary scratch.
+            FunctionScratchLayout::Fixed
+        } else {
+            match std::env::var("BFC_EVAL_FUNCTION_SCRATCH").as_deref() {
+                Ok("0") => FunctionScratchLayout::Fixed,
+                Ok("restore") => FunctionScratchLayout::PacketRestore,
+                _ => FunctionScratchLayout::Packet,
+            }
+        };
+    for layout in layouts.values_mut() {
+        layout.frame.set_function_scratch(function_scratch);
+    }
     let make_plans = |shared: bool, layouts: &HashMap<FunctionId, FunctionLayout>| {
         let mut portal = if shared && !options.bit_pc {
             PortalPlan::with_fixed_contexts(program, true, &fixed_functions)?

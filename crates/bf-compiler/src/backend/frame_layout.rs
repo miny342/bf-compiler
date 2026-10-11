@@ -151,10 +151,32 @@ impl AbiField {
     }
 }
 
+/// Scratch belonging to an ordinary function, distinct from portal metadata.
+/// Packet cells are borrowed only between dispatch consumption and PC writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FunctionScratchLayout {
+    #[default]
+    Fixed,
+    PacketRestore,
+    Packet,
+}
+
+impl FunctionScratchLayout {
+    fn packet_cell(self, field: AbiField) -> Option<usize> {
+        match (self, field) {
+            (Self::PacketRestore | Self::Packet, AbiField::Restore) => Some(5),
+            (Self::Packet, AbiField::PcLow) => Some(6),
+            (Self::Packet, AbiField::Branch) => Some(7),
+            _ => None,
+        }
+    }
+}
+
 /// Complete layout of one function activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameLayout {
     config: AbiConfig,
+    function_scratch: FunctionScratchLayout,
     value_cells: usize,
     /// Logical data offsets when some scalar slots reserve comparison guards.
     scalar_offsets: Option<Vec<usize>>,
@@ -270,6 +292,7 @@ impl FrameLayout {
 
         let layout = Self {
             config,
+            function_scratch: FunctionScratchLayout::Fixed,
             value_cells,
             scalar_offsets: None,
             resume_slots: BTreeMap::new(),
@@ -384,15 +407,15 @@ impl FrameLayout {
         self.pack_abi_fields(bits, context_fields)
     }
 
-    /// Ordinary bit contexts no longer use five of the six old PC bytes.
-    /// Condition is reserved zero; PcLow still selects region terminals.
+    /// Pack retired ordinary fields while retaining the portal wire layout.
+    /// Condition stays zero; temporary fields depend on function_scratch.
     /// Reuse Active only when the context head is the dispatch-loop guard.
     pub(crate) fn pack_bit_context_locals(
         &mut self,
         bits: u8,
         reuse_active: bool,
     ) -> Result<bool, FrameLayoutError> {
-        let fields = [
+        let mut fields = vec![
             AbiField::Scratch0,
             AbiField::Scratch1,
             AbiField::Scratch2,
@@ -405,11 +428,18 @@ impl FrameLayout {
             AbiField::PcHigh,
             AbiField::Active,
         ];
+        if !reuse_active {
+            fields.pop();
+        }
+        for field in [AbiField::Restore, AbiField::PcLow, AbiField::Branch] {
+            if self.function_field_relocated(field) {
+                fields.push(field);
+            }
+        }
         // Preserve the existing five-lane placement whenever it already
         // removes a chunk. Extra PC lanes should pay for another shrink,
         // rather than merely moving additional live locals into the header.
-        let available = fields.len() - usize::from(!reuse_active);
-        for width in 5..=available {
+        for width in 5..=fields.len() {
             let mut candidate = self.clone();
             if candidate.pack_abi_fields(bits, &fields[..width])? {
                 *self = candidate;
@@ -777,6 +807,23 @@ impl FrameLayout {
     /// Offset of an ABI field from the dispatch-context base head.
     pub const fn abi_offset(&self, field: AbiField) -> isize {
         self.config.logical_offset_from_head(field.index()) as isize
+    }
+
+    pub(crate) fn set_function_scratch(&mut self, scratch: FunctionScratchLayout) {
+        debug_assert!(self.config.bit_pc() || scratch == FunctionScratchLayout::Fixed);
+        self.function_scratch = scratch;
+    }
+
+    /// Portal fields retain abi_offset; only ordinary instructions use this.
+    pub(crate) fn function_scratch_offset(&self, field: AbiField) -> isize {
+        self.function_scratch.packet_cell(field).map_or_else(
+            || self.abi_offset(field),
+            |cell| (self.config.stride() + cell) as isize,
+        )
+    }
+
+    pub(crate) fn function_field_relocated(&self, field: AbiField) -> bool {
+        self.function_scratch.packet_cell(field).is_some()
     }
 
     /// Offset of the context base head from the current frontier head.
@@ -1295,6 +1342,25 @@ mod tests {
         assert!(packed.context_local_field(AbiField::Active));
         assert!(!packed.context_local_field(AbiField::Condition));
         assert!(!packed.context_local_field(AbiField::PcLow));
+    }
+
+    #[test]
+    fn function_packet_scratch_frees_fields_without_changing_portals() {
+        let mut layout = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 14, 0).unwrap();
+        layout.set_function_scratch(FunctionScratchLayout::Packet);
+        assert!(layout.pack_bit_context_locals(16, true).unwrap());
+        assert_eq!(layout.value_chunks(), 0);
+        for (field, cell) in [
+            (AbiField::Restore, 5),
+            (AbiField::PcLow, 6),
+            (AbiField::Branch, 7),
+        ] {
+            assert!(layout.context_local_field(field));
+            assert_eq!(layout.function_scratch_offset(field), (17 + cell) as isize);
+            assert_eq!(layout.abi_offset(field), (field.index() + 1) as isize);
+        }
+        assert!(!layout.context_local_field(AbiField::Condition));
+        assert!(!layout.context_local_field(AbiField::Value));
     }
 
     #[test]

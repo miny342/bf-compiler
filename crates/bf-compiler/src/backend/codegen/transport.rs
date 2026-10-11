@@ -90,9 +90,19 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn current_abi_offset(&self, field: AbiField) -> Result<isize, AbiCodegenError> {
-        // Dispatch helpers use the common context geometry, so any layout is
-        // sufficient. Using main also covers an empty function collection.
+        // Fixed protocol geometry for portals, byte dispatch and the remaining
+        // function interface. Ordinary temporary fields use the separate
+        // function_scratch_offset even when these old offsets hold locals.
         Ok(self.layout(self.program.main())?.frame.abi_offset(field))
+    }
+
+    /// Ordinary-function scratch must never change the portal wire layout.
+    pub(super) fn function_scratch_offset(
+        &self,
+        function: FunctionId,
+        field: AbiField,
+    ) -> Result<isize, AbiCodegenError> {
+        Ok(self.layout(function)?.frame.function_scratch_offset(field))
     }
 
     pub(super) fn function(&self, id: FunctionId) -> Result<&FunctionDescriptor, AbiCodegenError> {

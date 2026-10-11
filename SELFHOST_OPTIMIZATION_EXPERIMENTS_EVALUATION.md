@@ -566,3 +566,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-12: Rust bit-PC/anchor実験でphase navigationを4×4のGuide/breadcrumbへ階層化（往復fine Scan最大15→6）、動的Anchor16でも旧PC5 fieldsのscalar再利用を既定有効化。9430ce9比arena dynamic RLE−0.592%、compiler dynamic−3.559%/fixed−1.347%、深さ255再帰−7.388%；native operationは増加。selfhost未移植。評価: optimize_logs/RUST_ANCHOR_HIERARCHY_EVALUATION_20261012.md。
 
 2026-10-12: Rust bit-PC実験でACTIVEをallocated context headへ統合し、普通の関数のActive cellもscalarへ再利用（header候補11 cells）。Halt/Abortはheadをclear。81525d3比8条件RLE−0.023〜−0.429%、native operation−0.152〜−0.472%、展開BFも減少。selfhost未変更。評価: optimize_logs/RUST_BIT_PC_CONTEXT_ROLES_EVALUATION_20261012.md。
+
+2026-10-12: Rust bit-PC実験の通常関数Restore/PcLow/Branch固定予約を撤去しconsume済みPC packetへ一時化、portal protocolは別helperで維持。最大14 local lanes。b920c9f比8条件RLE−0.038〜−1.038%、native op減、展開BF＋0.004〜＋0.400%。selfhost未変更。評価: optimize_logs/RUST_BIT_PC_FUNCTION_SCRATCH_EVALUATION_20261012.md。

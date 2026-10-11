@@ -342,7 +342,7 @@ impl<'a> AbiEmitter<'a> {
                     .expect("frame offset"),
             )
         };
-        let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+        let restore = Location::Relative(self.function_scratch_offset(caller, AbiField::Restore)?);
         self.clear_location(restore);
         let mut written = HashSet::new();
         for (address, source, offset) in copies {
@@ -415,7 +415,7 @@ impl<'a> AbiEmitter<'a> {
             self.set(bottom + (chunk * self.config.stride()) as isize, 1);
         }
         for field in AbiField::ALL {
-            if frame.context_local_field(field) {
+            if frame.context_local_field(field) || frame.function_field_relocated(field) {
                 continue; // Preserve parameters packed into ordinary ABI fields.
             }
             self.clear(frame.abi_offset(field));
@@ -473,7 +473,7 @@ impl<'a> AbiEmitter<'a> {
             return self.emit_return_inner(callee, value);
         }
         let frame = self.layout(callee)?.frame.clone();
-        let restore = Location::Relative(frame.abi_offset(AbiField::Restore));
+        let restore = Location::Relative(frame.function_scratch_offset(AbiField::Restore));
         // A known return into another fixed frame can materialize directly
         // into the caller's ABI inbox. Shared-dispatch returns still stage
         // through the callee Value/private aggregate result buffer.

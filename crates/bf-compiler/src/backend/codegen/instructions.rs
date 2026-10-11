@@ -360,7 +360,8 @@ impl<'a> AbiEmitter<'a> {
                 let source_address = *src;
                 let src = self.address_location(source_address, function)?;
                 let dst = self.address_location(*dst, function)?;
-                let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+                let restore =
+                    Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
                 if (self.borrowed_location(function, source_address).is_none()
                     || self.can_consume_borrowed(function, source_address))
                     && self.lifetime.dead(instruction, source_address)
@@ -446,9 +447,9 @@ impl<'a> AbiEmitter<'a> {
         let difference = difference
             .map(|address| self.address_location(address, function))
             .transpose()?;
-        // Restore is private ABI scratch, separate from structured-branch flags.
+        // Restore is private function scratch, separate from structured flags.
         // Retain the countdown remainder here when both outputs are requested.
-        let remainder = self.current_abi_offset(AbiField::Restore)?;
+        let remainder = self.function_scratch_offset(function, AbiField::Restore)?;
         let (right_cell, flag, zero, left_cell, left_zero) = if inplace {
             let (Location::Relative(left), Location::Relative(right)) = (left, right) else {
                 unreachable!("in-place comparison uses frame operands");
@@ -665,7 +666,8 @@ impl<'a> AbiEmitter<'a> {
         if src == dst {
             return Ok(());
         }
-        let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+        let restore =
+            Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
         self.clear_location(restore);
         for index in 0..cells {
             let source = Address::ArrayElement { array: src, index };

@@ -99,6 +99,101 @@ fn live_active_local_and_abort_use_the_context_head_guard() {
 }
 
 #[test]
+fn relocated_scratch_preserves_live_fields_and_packed_arguments() {
+    let main = FunctionId::new(0);
+    let callee = FunctionId::new(1);
+    let slot = |i| Address::Frame(FrameSlot::new(i));
+    for condition in [0, 1, 255] {
+        let mut body = (0..14)
+            .map(|i| FrameInstruction::Set {
+                dst: slot(i),
+                value: 31 + i as u8,
+            })
+            .collect::<Vec<_>>();
+        body.push(FrameInstruction::Set {
+            dst: slot(0),
+            value: condition,
+        });
+        let mut after = (0..14)
+            .map(|i| FrameInstruction::Output { src: slot(i) })
+            .collect::<Vec<_>>();
+        after.push(FrameInstruction::Output {
+            src: Address::AbiValue,
+        });
+        let p = ContinuationProgram::new(
+            main,
+            vec![
+                FunctionDescriptor::new(main, vec![], 14, ValueType::Void, id(1)),
+                FunctionDescriptor::new(
+                    callee,
+                    vec![FrameSlot::new(0), FrameSlot::new(1), FrameSlot::new(2)],
+                    14,
+                    ValueType::Cell,
+                    id(10),
+                ),
+            ],
+            vec![
+                Continuation::new(
+                    id(1),
+                    main,
+                    body,
+                    Terminator::Call {
+                        callee,
+                        arguments: vec![
+                            ValueOperand::Cell(slot(0)),
+                            ValueOperand::Cell(slot(1)),
+                            ValueOperand::Cell(slot(2)),
+                        ],
+                        return_to: id(2),
+                    },
+                ),
+                Continuation::new(id(2), main, after, Terminator::Halt),
+                Continuation::new(
+                    id(10),
+                    callee,
+                    vec![],
+                    Terminator::Branch {
+                        condition: slot(0),
+                        then_target: id(11),
+                        else_target: id(12),
+                    },
+                ),
+                Continuation::new(
+                    id(11),
+                    callee,
+                    vec![
+                        FrameInstruction::Copy {
+                            src: slot(2),
+                            dst: slot(3),
+                        },
+                        FrameInstruction::Output { src: slot(3) },
+                    ],
+                    Terminator::Return {
+                        value: Some(ValueOperand::Cell(slot(1))),
+                    },
+                ),
+                Continuation::new(
+                    id(12),
+                    callee,
+                    vec![
+                        FrameInstruction::Copy {
+                            src: slot(1),
+                            dst: slot(3),
+                        },
+                        FrameInstruction::Output { src: slot(3) },
+                    ],
+                    Terminator::Return {
+                        value: Some(ValueOperand::Cell(slot(2))),
+                    },
+                ),
+            ],
+        )
+        .unwrap();
+        check(&p, b"");
+    }
+}
+
+#[test]
 fn mixed_byte_and_digit_origins_preserve_portal_heads() {
     for source in [
         "cell[256] g; cell h(cell i){g[i]=i+7;return g[i];} void f(cell n){cell i=input();cell[256] a;g[i]=i+1;output(g[i]);output(h(i));a[i]=g[i];output(a[i]);if(n){f(n-1);}output(g[i]);} void main(){f(1);}",

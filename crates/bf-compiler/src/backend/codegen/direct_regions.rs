@@ -404,7 +404,8 @@ impl<'a> AbiEmitter<'a> {
             return Ok(());
         };
         let destination = self.address_location(address, function)?;
-        let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
+        let restore =
+            Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
         self.with_profile_site(
             "abi",
             "abi.region.binding.materialize",
