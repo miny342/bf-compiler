@@ -103,6 +103,8 @@ impl Default for AbiConfig {
 #[repr(u8)]
 pub enum AbiField {
     Value = 0,
+    /// Byte-PC dispatch-loop guard. Bit contexts normally use their allocated
+    /// chunk head instead, allowing this ordinary-context field to hold a local.
     Active = 1,
     PcLow = 2,
     PcHigh = 3,
@@ -384,7 +386,12 @@ impl FrameLayout {
 
     /// Ordinary bit contexts no longer use five of the six old PC bytes.
     /// Condition is reserved zero; PcLow still selects region terminals.
-    pub(crate) fn pack_bit_context_locals(&mut self, bits: u8) -> Result<bool, FrameLayoutError> {
+    /// Reuse Active only when the context head is the dispatch-loop guard.
+    pub(crate) fn pack_bit_context_locals(
+        &mut self,
+        bits: u8,
+        reuse_active: bool,
+    ) -> Result<bool, FrameLayoutError> {
         let fields = [
             AbiField::Scratch0,
             AbiField::Scratch1,
@@ -396,11 +403,13 @@ impl FrameLayout {
             AbiField::ReturnPcLow,
             AbiField::ReturnPcHigh,
             AbiField::PcHigh,
+            AbiField::Active,
         ];
         // Preserve the existing five-lane placement whenever it already
         // removes a chunk. Extra PC lanes should pay for another shrink,
         // rather than merely moving additional live locals into the header.
-        for width in 5..=fields.len() {
+        let available = fields.len() - usize::from(!reuse_active);
+        for width in 5..=available {
             let mut candidate = self.clone();
             if candidate.pack_abi_fields(bits, &fields[..width])? {
                 *self = candidate;
@@ -1236,7 +1245,7 @@ mod tests {
     #[test]
     fn old_pc_fields_pack_locals_without_occupying_the_zero_or_region_selector() {
         let mut layout = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 10, 0).unwrap();
-        assert!(layout.pack_bit_context_locals(16).unwrap());
+        assert!(layout.pack_bit_context_locals(16, false).unwrap());
         assert_eq!(layout.value_chunks(), 0);
         let offsets = (0..10)
             .map(|i| layout.frame_offset(FrameSlot::new(i)))
@@ -1270,8 +1279,22 @@ mod tests {
         let mut previous = original.clone();
         assert!(previous.pack_abi_locals(16, true).unwrap());
         let mut extended = original;
-        assert!(extended.pack_bit_context_locals(16).unwrap());
+        assert!(extended.pack_bit_context_locals(16, false).unwrap());
         assert_eq!(extended, previous);
+    }
+
+    #[test]
+    fn active_local_requires_the_context_head_dispatch_guard() {
+        let original = FrameLayout::new(AbiConfig::default().with_bit_pc(true), 11, 0).unwrap();
+        let mut legacy = original.clone();
+        assert!(!legacy.pack_bit_context_locals(16, false).unwrap());
+        assert_eq!(legacy, original);
+        let mut packed = original;
+        assert!(packed.pack_bit_context_locals(16, true).unwrap());
+        assert_eq!(packed.value_chunks(), 0);
+        assert!(packed.context_local_field(AbiField::Active));
+        assert!(!packed.context_local_field(AbiField::Condition));
+        assert!(!packed.context_local_field(AbiField::PcLow));
     }
 
     #[test]

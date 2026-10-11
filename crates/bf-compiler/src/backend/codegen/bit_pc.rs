@@ -6,6 +6,9 @@
 //! above the destination context, then a shared tail restores the ABI origin.
 //! Dynamic contexts use free tape; fixed contexts reserve their frontier at
 //! compile time. Portal headers keep their original one-chunk layout.
+//! The outer loop normally tests the allocated context head. Calls and portal
+//! pushes already set that head, and return keeps it live through resume gates.
+//! Halt/abort clear it; no further stack navigation occurs after termination.
 
 use super::dispatch::DispatchEntry;
 use super::*;
@@ -83,7 +86,6 @@ impl<'a> AbiEmitter<'a> {
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
         let stride = self.config.stride() as isize;
-        let active = self.current_abi_offset(AbiField::Active)?;
         // The consumed caller packet becomes a saved resume chunk. A second
         // chunk supplies the accessor ABI/zero return-value cell, followed by
         // its disposable current PC packet on otherwise free tape.
@@ -92,8 +94,11 @@ impl<'a> AbiEmitter<'a> {
         self.set_bit_code_raw(stride, site.resume);
         self.move_to(2 * stride);
         self.adjust(1);
-        self.move_to(2 * stride + active);
-        self.adjust(1);
+        if !self.head_active {
+            let active = self.current_abi_offset(AbiField::Active)?;
+            self.move_to(2 * stride + active);
+            self.adjust(1);
+        }
         self.migrate_context(2 * stride);
         self.set_bit_code_raw(stride, site.accessor);
         self.move_to(0);
@@ -202,7 +207,9 @@ impl<'a> AbiEmitter<'a> {
             self.clear(value - 2 * stride);
             self.move_value(value, value - 2 * stride);
         }
-        self.clear(self.current_abi_offset(AbiField::Active)?);
+        if !self.head_active {
+            self.clear(self.current_abi_offset(AbiField::Active)?);
+        }
         self.clear(0);
         self.clear(-stride); // Saved PC head becomes the dispatch else flag.
         self.migrate_context(-2 * stride);
@@ -232,8 +239,12 @@ impl<'a> AbiEmitter<'a> {
             emitter.push_move(-((2 * emitter.config.stride()) as isize));
             emitter.position = 0;
             emitter.emit_shared_bit_portals()?;
-            let active = emitter.current_abi_offset(AbiField::Active)?;
-            emitter.move_to(active);
+            let guard = if emitter.head_active {
+                0
+            } else {
+                emitter.current_abi_offset(AbiField::Active)?
+            };
+            emitter.move_to(guard);
             Ok(())
         })?;
         self.emit_loop(body);

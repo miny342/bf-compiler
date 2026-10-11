@@ -205,15 +205,22 @@ impl<'a> AbiEmitter<'a> {
             self.set_raw((frame_bottom + chunk * stride) as isize, 1);
         }
         let context_base = frame_bottom + (frame.frame_chunks() - frame.context_chunks()) * stride;
-        self.set_raw(
-            (context_base as isize) + frame.abi_offset(AbiField::Active),
-            1,
-        );
+        if !self.head_active {
+            self.set_raw(
+                (context_base as isize) + frame.abi_offset(AbiField::Active),
+                1,
+            );
+        }
         self.set_pc_raw(context_base as isize, entry);
-        self.move_to(context_base as isize + frame.abi_offset(AbiField::Active));
+        let guard = if self.head_active {
+            0
+        } else {
+            frame.abi_offset(AbiField::Active)
+        };
+        self.move_to(context_base as isize + guard);
 
         // Rebase bookkeeping without moving the runtime pointer.
-        self.position = frame.abi_offset(AbiField::Active);
+        self.position = guard;
         Ok(())
     }
 

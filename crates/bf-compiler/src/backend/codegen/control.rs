@@ -180,7 +180,13 @@ impl<'a> AbiEmitter<'a> {
                     .get(&continuation.id())
                     .expect("every validated portal terminator has a portal site"),
             )?,
-            Terminator::Abort | Terminator::Halt => self.clear_abi_field(AbiField::Active)?,
+            Terminator::Abort | Terminator::Halt => {
+                if self.head_active {
+                    self.clear(0);
+                } else {
+                    self.clear_abi_field(AbiField::Active)?;
+                }
+            }
         }
         Ok(())
     }
@@ -319,10 +325,12 @@ impl<'a> AbiEmitter<'a> {
             }
             self.clear(callee_context_delta + callee_frame.abi_offset(field));
         }
-        self.set(
-            callee_context_delta + callee_frame.abi_offset(AbiField::Active),
-            1,
-        );
+        if !self.head_active {
+            self.set(
+                callee_context_delta + callee_frame.abi_offset(AbiField::Active),
+                1,
+            );
+        }
         if direct.is_none() {
             self.set_pc_at(
                 callee_context_delta,

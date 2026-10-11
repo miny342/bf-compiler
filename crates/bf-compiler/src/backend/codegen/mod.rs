@@ -397,7 +397,10 @@ fn lower_continuations_annotated_with_plans(
                         || (pc_locals == "auto"
                             && (!options.anchor_bank || fixed_functions.contains(function)));
                     if extra_pc_fields {
-                        layout.frame.pack_bit_context_locals(bits)?
+                        layout.frame.pack_bit_context_locals(
+                            bits,
+                            std::env::var("BFC_EVAL_HEAD_ACTIVE").as_deref() != Ok("0"),
+                        )?
                     } else {
                         layout.frame.pack_abi_locals(bits, true)?
                     }
@@ -618,6 +621,8 @@ struct AbiEmitter<'a> {
     /// Proven only at a consumed bit dispatch leaf. Any PC write invalidates
     /// this fact conservatively, including writes in captured alternate paths.
     bit_pc_packet_zero: bool,
+    /// The allocated context head doubles as the dispatch-loop guard.
+    head_active: bool,
     /// A bound bit accessor knows the size of its selected payload region.
     bit_portal_cells: Option<usize>,
     /// A shared bit accessor executes above two temporary chunks while its
@@ -681,6 +686,8 @@ impl<'a> AbiEmitter<'a> {
                 _ => 16,
             }),
             bit_pc_packet_zero: false,
+            head_active: config.bit_pc()
+                && std::env::var("BFC_EVAL_HEAD_ACTIVE").as_deref() != Ok("0"),
             bit_portal_cells: None,
             bit_route_bias: 0,
             // Retain offset digits only when request transport already splits

@@ -263,10 +263,17 @@ impl<'a> AbiEmitter<'a> {
         for chunk in 0..frame.frame_chunks() {
             self.set_raw((bottom + chunk * self.config.stride()) as isize, 1);
         }
-        self.set_raw(base as isize + frame.abi_offset(AbiField::Active), 1);
+        if !self.head_active {
+            self.set_raw(base as isize + frame.abi_offset(AbiField::Active), 1);
+        }
         self.set_pc_raw(base as isize, self.function(self.program.main())?.entry());
-        self.move_to(base as isize + frame.abi_offset(AbiField::Active));
-        self.position = frame.abi_offset(AbiField::Active);
+        let guard = if self.head_active {
+            0
+        } else {
+            frame.abi_offset(AbiField::Active)
+        };
+        self.move_to(base as isize + guard);
+        self.position = guard;
         Ok(())
     }
 
@@ -413,7 +420,9 @@ impl<'a> AbiEmitter<'a> {
             }
             self.clear(frame.abi_offset(field));
         }
-        self.set(frame.abi_offset(AbiField::Active), 1);
+        if !self.head_active {
+            self.set(frame.abi_offset(AbiField::Active), 1);
+        }
         if self.config.bit_pc() {
             if direct.is_none() {
                 self.set_bit_code_raw(self.config.stride() as isize, entry);

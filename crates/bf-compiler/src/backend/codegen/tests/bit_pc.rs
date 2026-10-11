@@ -61,6 +61,44 @@ fn check(program: &ContinuationProgram, input: &[u8]) {
 }
 
 #[test]
+fn live_active_local_and_abort_use_the_context_head_guard() {
+    let main = FunctionId::new(0);
+    let slot = |i| Address::Frame(FrameSlot::new(i));
+    let mut body = (0..27)
+        .map(|i| FrameInstruction::Set {
+            dst: slot(i),
+            value: 31 + i as u8,
+        })
+        .collect::<Vec<_>>();
+    body.extend((0..27).map(|i| FrameInstruction::Output { src: slot(i) }));
+    let p = ContinuationProgram::new(
+        main,
+        vec![FunctionDescriptor::new(
+            main,
+            vec![],
+            27,
+            ValueType::Void,
+            id(1),
+        )],
+        vec![Continuation::new(id(1), main, body, Terminator::Halt)],
+    )
+    .unwrap();
+    check(&p, b"");
+    let p = crate::lower_source_with_options(
+        "cell[256] g; void die(){output(g[5]);abort();}
+         void recurse(cell n){if(n){recurse(n-1);}die();output(99);}
+         void main(){g[5]=88;recurse(2);output(77);}",
+        crate::ContinuationOptimizationOptions {
+            inline_functions: false,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0;
+    check(&p, b"");
+}
+
+#[test]
 fn mixed_byte_and_digit_origins_preserve_portal_heads() {
     for source in [
         "cell[256] g; cell h(cell i){g[i]=i+7;return g[i];} void f(cell n){cell i=input();cell[256] a;g[i]=i+1;output(g[i]);output(h(i));a[i]=g[i];output(a[i]);if(n){f(n-1);}output(g[i]);} void main(){f(1);}",
