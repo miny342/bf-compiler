@@ -98,6 +98,9 @@ impl AbiEmitter<'_> {
 
     pub(super) fn emit_shared_bit_portals(&mut self) -> Result<(), AbiCodegenError> {
         let groups = self.shared_bit_portal_groups()?;
+        // This phase follows any main-dispatch leaf; its runtime origin is
+        // selected below rather than inherited from a particular emitted leaf.
+        self.fixed_context = None;
         if groups.is_empty() {
             return Ok(());
         }
@@ -159,6 +162,7 @@ impl AbiEmitter<'_> {
                     e.move_to(e.config.stride() as isize);
                     e.push_move(-e.current_abi_offset(AbiField::Active)?);
                     e.position = 0;
+                    e.fixed_context = None;
                     Ok(())
                 },
             )?;
@@ -174,7 +178,9 @@ impl AbiEmitter<'_> {
                     e.set_abi_field(AbiField::Branch, 1)?;
                     e.emit_bit_portal_return_level(&group.accessors, 0)?;
                     e.move_to(0);
-                    e.pop_bit_portal_frame(group.accessors[0].kind == PortalAccessKind::Load)
+                    e.pop_bit_portal_frame(group.accessors[0].kind == PortalAccessKind::Load)?;
+                    e.fixed_context = None;
+                    Ok(())
                 },
             )?;
             // Caller bit ABI leaves these PC byte fields zero.
@@ -208,6 +214,7 @@ impl AbiEmitter<'_> {
         if bits == 0 {
             if let Some(&(rank, accessor)) = entries.first() {
                 self.move_to(0);
+                self.fixed_context = self.bit_portal_fixed_context(accessor);
                 match self.shared_bit_portal_location(accessor)? {
                     Location::Global(base) => {
                         self.emit_context_to_global(base, self.config.context_chunks())
@@ -271,6 +278,7 @@ impl AbiEmitter<'_> {
             e.adjust(255);
             e.move_to(0);
             let accessor = accessors[level];
+            e.fixed_context = e.bit_portal_fixed_context(accessor);
             let load = accessor.kind == PortalAccessKind::Load;
             match e.shared_bit_portal_location(accessor)? {
                 Location::Global(base) => {

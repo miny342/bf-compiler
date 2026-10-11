@@ -4,7 +4,8 @@
 //! Bits live in one 16-cell chunk immediately above the ABI context. Its head
 //! is the reusable else flag. Old brackets unwind in a zero chunk three strides
 //! above the destination context, then a shared tail restores the ABI origin.
-//! This chunk is free tape; portal headers keep their original one-chunk layout.
+//! Dynamic contexts use free tape; fixed contexts reserve their frontier at
+//! compile time. Portal headers keep their original one-chunk layout.
 
 use super::dispatch::DispatchEntry;
 use super::*;
@@ -104,6 +105,7 @@ impl<'a> AbiEmitter<'a> {
         accessor: PortalAccessor,
     ) -> Result<(), AbiCodegenError> {
         let (region, function) = accessor.bit_context.expect("bit portal origin");
+        self.fixed_context = self.bit_portal_fixed_context(accessor);
         let stride = self.config.stride() as isize;
         if matches!(region, AggregateRegion::Global(_)) {
             let previous = self.bit_route_bias;
@@ -157,7 +159,13 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         let value = self.current_abi_offset(AbiField::Value)?;
         let chunks = self.config.context_chunks();
-        if self.nibble_transfer {
+        if let Some(target) = self.fixed_context {
+            // A fixed origin has no scan per unit. Use a constant-distance
+            // transfer instead of decomposing/recomposing the return byte.
+            let displacement = target as isize - base as isize;
+            self.move_value(value, displacement + value);
+            self.migrate_context(displacement);
+        } else if self.nibble_transfer {
             // The stack-top value cell was freshly allocated and is zero.
             // Avoid the old extra trip that established destination=0.
             self.global_to_relative_nibbles(base, value, value, false);
@@ -247,9 +255,22 @@ impl<'a> AbiEmitter<'a> {
                     .copied()
                     .map(DispatchEntry::PortalResume),
             )
+            .chain(self.fixed.into_iter().flat_map(|fixed| {
+                fixed
+                    .extra_resumes
+                    .iter()
+                    .copied()
+                    .map(DispatchEntry::StaticResume)
+            }))
             .collect::<Vec<_>>();
         entries.sort_unstable_by_key(|entry| self.dispatch_encoding.encode(entry.id()));
         entries
+    }
+
+    pub(super) fn bit_portal_fixed_context(&self, accessor: PortalAccessor) -> Option<usize> {
+        accessor
+            .bit_origin
+            .map(|function| self.fixed.unwrap().contexts[&function] + 2 * self.config.stride())
     }
 
     fn emit_bit_tree(

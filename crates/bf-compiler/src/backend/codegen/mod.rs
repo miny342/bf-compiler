@@ -93,7 +93,7 @@ pub struct AbiCodegenOptions {
     /// Off by default; also supported at fixed/dynamic boundaries.
     pub anchor_bank: bool,
     /// Experimental compile-time bit PCs with destructive binary selection.
-    /// Currently requires dynamic frames (static_frames = false).
+    /// Supports both dynamically allocated and fixed global contexts.
     pub bit_pc: bool,
 }
 
@@ -278,9 +278,6 @@ fn lower_continuations_annotated_with_plans(
     granularity: ProfileGranularity,
     options: AbiCodegenOptions,
 ) -> Result<AnnotatedBfProgram, AbiCodegenError> {
-    if options.bit_pc && options.static_frames {
-        return Err(AbiCodegenError::BitPcWithStaticFrames);
-    }
     let config = config.with_bit_pc(options.bit_pc);
     let check_capacity = !options.unlimited_tape;
     let mut regions = options.region_emission.then(|| RegionPlan::new(program));
@@ -340,7 +337,7 @@ fn lower_continuations_annotated_with_plans(
             PortalPlan::with_frame_returns(program, false)?
         };
         if options.bit_pc {
-            portal.specialize_bit_accessors(program)?;
+            portal.specialize_bit_accessors(program, &fixed_functions)?;
         }
         // Static planning reserves tape and may allocate caller return gates
         // after portal IDs. Retry from the original layout on ID exhaustion.
@@ -411,6 +408,7 @@ pub enum AbiCodegenError {
     ContinuationIdsExhausted,
     /// Legacy diagnostic retained for API compatibility; this combination is supported.
     AnchorBankWithStaticFrames,
+    /// Legacy diagnostic retained for API compatibility; this combination is supported.
     BitPcWithStaticFrames,
 }
 

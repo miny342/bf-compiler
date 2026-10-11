@@ -4,61 +4,71 @@ use super::*;
 fn experimental_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
     let root = test_root().with_file_name(format!("bit-pc-cli-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("main.bfc"), "void main(){output('A');}").unwrap();
+    fs::write(
+        root.join("main.bfc"),
+        "cell g; void main(){g='A';output(g);}",
+    )
+    .unwrap();
     fs::write(root.join("main.cir"), cir_fixture()).unwrap();
     for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
-        for compressed in [false, true] {
-            let mut args = vec![
-                "--experimental-bit-pc",
-                "--disable-static-frames",
-                "--profile-map-output",
-                "bits.map.json",
-                "--profile-granularity",
-                "abi",
-            ];
-            if compressed {
-                args.push("--compressed-bf");
-            }
-            args.extend_from_slice(&input);
-            let result = run_bfc(&root, &args);
-            assert!(result.status.success(), "{:?}", result.stderr);
-            let map = bf_profiling::ProfileMap::from_json(
-                &fs::read_to_string(root.join("bits.map.json")).unwrap(),
-            )
-            .unwrap();
-            map.validate_for_source(&result.stdout).unwrap();
-            assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
-            assert_eq!(
-                bf_interpreter::run_with_options(
-                    &result.stdout,
-                    b"",
-                    bf_interpreter::RunOptions {
-                        disable_clear: true,
-                        disable_scan: true,
-                        disable_transfer: true,
-                        disable_countdown: true,
-                        disable_remote_transfer: true,
-                        disable_compare: true,
-                        ..Default::default()
-                    }
+        for fixed in [false, true] {
+            for compressed in [false, true] {
+                let mut args = vec![
+                    "--experimental-bit-pc",
+                    "--profile-map-output",
+                    "bits.map.json",
+                    "--profile-granularity",
+                    "abi",
+                ];
+                if !fixed {
+                    args.push("--disable-static-frames");
+                }
+                if compressed {
+                    args.push("--compressed-bf");
+                }
+                args.extend_from_slice(&input);
+                let result = run_bfc(&root, &args);
+                assert!(result.status.success(), "{:?}", result.stderr);
+                let map = bf_profiling::ProfileMap::from_json(
+                    &fs::read_to_string(root.join("bits.map.json")).unwrap(),
                 )
-                .unwrap()
-                .output,
-                b"A"
-            );
+                .unwrap();
+                map.validate_for_source(&result.stdout).unwrap();
+                assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
+                assert_eq!(
+                    bf_interpreter::run_with_options(
+                        &result.stdout,
+                        b"",
+                        bf_interpreter::RunOptions {
+                            disable_clear: true,
+                            disable_scan: true,
+                            disable_transfer: true,
+                            disable_countdown: true,
+                            disable_remote_transfer: true,
+                            disable_compare: true,
+                            ..Default::default()
+                        }
+                    )
+                    .unwrap()
+                    .output,
+                    b"A"
+                );
+            }
         }
     }
-    for args in [
-        vec!["--experimental-bit-pc", "main.bfc"],
-        vec![
-            "--experimental-bit-pc",
-            "--disable-static-frames",
-            "--run-ir",
-            "main.bfc",
-        ],
-    ] {
-        assert!(!run_bfc(&root, &args).status.success());
-    }
+    assert!(
+        !run_bfc(
+            &root,
+            &[
+                "--experimental-bit-pc",
+                "--disable-static-frames",
+                "--run-ir",
+                "main.bfc",
+            ]
+        )
+        .status
+        .success()
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -182,7 +192,6 @@ fn transport_flags_are_opt_in_for_dynamic_source_cir_and_all_output_formats() {
             let mut args = input.clone();
             args.extend([
                 "--experimental-bit-pc",
-                "--disable-static-frames",
                 "--compressed-bf",
                 "--profile-map-output",
                 "bits-portal.json",

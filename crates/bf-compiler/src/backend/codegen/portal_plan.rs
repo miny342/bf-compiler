@@ -35,8 +35,10 @@ pub(super) struct PortalAccessor {
     pub(super) kind: PortalAccessKind,
     /// Return to the caller using its retained site PC, after a local global selector.
     pub(super) frame_return: bool,
-    /// Bit dispatch occurs on the stack before visiting this known portal.
+    /// Bit dispatch occurs at the caller frontier before visiting this known portal.
     pub(super) bit_context: Option<(AggregateRegion, FunctionId)>,
+    /// Fixed caller whose reserved temporary context runs this accessor.
+    pub(super) bit_origin: Option<FunctionId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -95,6 +97,7 @@ impl PortalPlan {
     pub(super) fn specialize_bit_accessors(
         &mut self,
         program: &ContinuationProgram,
+        fixed_functions: &HashSet<FunctionId>,
     ) -> Result<(), AbiCodegenError> {
         let mut used = program
             .continuations()
@@ -105,12 +108,16 @@ impl PortalPlan {
         let mut entries = HashMap::new();
         let mut accessors = Vec::new();
         for site in &mut self.ordered_sites {
-            let function = if matches!(site.region, AggregateRegion::Global(_)) {
+            let origin = fixed_functions
+                .contains(&site.function)
+                .then_some(site.function);
+            let function = if origin.is_none() && matches!(site.region, AggregateRegion::Global(_))
+            {
                 program.main()
             } else {
                 site.function
             };
-            let key = (site.region, function, site.operation.kind());
+            let key = (site.region, function, site.operation.kind(), origin);
             let id = if let Some(&id) = entries.get(&key) {
                 id
             } else {
@@ -121,6 +128,7 @@ impl PortalPlan {
                     kind: site.operation.kind(),
                     frame_return: false,
                     bit_context: Some((site.region, function)),
+                    bit_origin: origin,
                 });
                 id
             };
@@ -356,6 +364,7 @@ impl PortalPlan {
                     kind: key.0,
                     frame_return,
                     bit_context: None,
+                    bit_origin: None,
                 });
                 id
             };

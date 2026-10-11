@@ -10,49 +10,51 @@ fn check(program: &ContinuationProgram, input: &[u8]) {
         |_| {},
     )
     .unwrap();
-    for regions in [false, true] {
-        for extras in [false, true] {
-            let options = AbiCodegenOptions {
-                bit_pc: true,
-                static_frames: false,
-                region_emission: regions,
-                nibble_transfer: extras,
-                inplace_compare: extras,
-                anchor_bank: extras,
-                ..Default::default()
-            };
-            let annotated = lower_continuations_with_profile_and_codegen_options(
-                program,
-                ProfileGranularity::Continuation,
-                options,
-            )
-            .unwrap();
-            let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
-            artifact
-                .map
-                .validate_for_source(artifact.source.as_bytes())
-                .unwrap();
-            assert_eq!(
-                run(artifact.source.as_bytes(), input).unwrap(),
-                expected,
-                "regions={regions} extras={extras}"
-            );
-            if !regions && !extras {
-                let result = bf_interpreter::run_with_options(
-                    artifact.source.as_bytes(),
-                    input,
-                    bf_interpreter::RunOptions {
-                        disable_clear: true,
-                        disable_scan: true,
-                        disable_transfer: true,
-                        disable_countdown: true,
-                        disable_remote_transfer: true,
-                        disable_compare: true,
-                        ..Default::default()
-                    },
+    for fixed in [false, true] {
+        for regions in [false, true] {
+            for extras in [false, true] {
+                let options = AbiCodegenOptions {
+                    bit_pc: true,
+                    static_frames: fixed,
+                    region_emission: regions,
+                    nibble_transfer: extras,
+                    inplace_compare: extras,
+                    anchor_bank: extras,
+                    ..Default::default()
+                };
+                let annotated = lower_continuations_with_profile_and_codegen_options(
+                    program,
+                    ProfileGranularity::Continuation,
+                    options,
                 )
                 .unwrap();
-                assert_eq!(result.output, expected, "RLE-only");
+                let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
+                artifact
+                    .map
+                    .validate_for_source(artifact.source.as_bytes())
+                    .unwrap();
+                assert_eq!(
+                    run(artifact.source.as_bytes(), input).unwrap(),
+                    expected,
+                    "fixed={fixed} regions={regions} extras={extras}"
+                );
+                if !regions && !extras {
+                    let result = bf_interpreter::run_with_options(
+                        artifact.source.as_bytes(),
+                        input,
+                        bf_interpreter::RunOptions {
+                            disable_clear: true,
+                            disable_scan: true,
+                            disable_transfer: true,
+                            disable_countdown: true,
+                            disable_remote_transfer: true,
+                            disable_compare: true,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(result.output, expected, "RLE-only");
+                }
             }
         }
     }
@@ -146,19 +148,121 @@ fn bit_portals_keep_the_original_page_layout() {
 }
 
 #[test]
-fn bit_pc_requires_dynamic_frames_for_now() {
-    let program = crate::lower_source("void main() {}").unwrap();
-    assert_eq!(
-        lower_continuations_with_codegen_options(
-            &program,
-            AbiCodegenOptions {
-                bit_pc: true,
+fn fixed_bit_contexts_share_calls_and_deliver_results() {
+    for source in [
+        "cell g; cell f(cell x){g+=x;return g;} void main(){output(f(3));output(f(4));}",
+        "cell g; cell f(cell x){g+=x;return g;} cell h(cell x){return f(x)+f(x+1);} void main(){output(h(3));output(h(4));}",
+        "cell g; cell f(cell x){g+=x;return g;} void recurse(cell x){output(f(x));if(x){recurse(x-1);}output(f(x));} void main(){recurse(3);}",
+        "struct N{cell a;cell b;cell c;} N[256] g; N f(cell x){N n; n.a=x; n.b=x+1; n.c=x+2; g[x]=n;return g[x];} void main(){cell x=input();N n=f(x);output(n.a);output(n.b);output(n.c);n=f(x+1);output(n.a);output(n.b);output(n.c);}",
+        "cell[3] g; cell f(cell x){cell[3] a;a[x]=x+7;g[x]=a[x];return g[x];} cell h(cell x){return f(x);} void recurse(cell x){output(h(x));if(x){recurse(x-1);}} void main(){recurse(2);}",
+        "cell g; struct N{cell a;cell b;cell c;} N f(cell x){N[256] a; N n; n.a=x; n.b=x+1; n.c=x+2; a[85]=n; g+=1; return a[85];} void main(){N n=f(17);output(n.a);output(n.b);output(n.c);n=f(255);output(n.a);output(n.b);output(n.c);output(g);}",
+        "cell[3] g; cell h(cell n){g[n]=n+7;return g[n];} void f(cell n){g[n]=n;output(g[n]);output(h(n));if(n){f(n-1);}output(g[n]);} void main(){f(2);}",
+        "struct N{cell a;cell b;cell c;} cell g; N f(N n){g+=n.a;n.b+=g;return n;} void main(){N n;n.a=2;n.b=17;n.c=255;N r=f(n);output(n.a);output(n.b);output(n.c);output(r.a);output(r.b);output(r.c);r=f(r);output(r.b);}",
+    ] {
+        let program = crate::lower_source_with_options(
+            source,
+            crate::ContinuationOptimizationOptions {
+                inline_functions: false,
                 ..Default::default()
-            }
+            },
         )
-        .unwrap_err(),
-        AbiCodegenError::BitPcWithStaticFrames
-    );
+        .unwrap()
+        .0;
+        let fixed = crate::cir::analysis::call_graph::global_context_functions(&program);
+        assert!(!fixed.is_empty());
+        check(&program, b"\x02");
+    }
+}
+
+#[test]
+fn fixed_bit_returns_select_origin_specific_extra_gates() {
+    let main = FunctionId::new(0);
+    let a = FunctionId::new(1);
+    let b = FunctionId::new(2);
+    let slot = Address::Frame(FrameSlot::new(0));
+    let program = ContinuationProgram::new_with_globals(
+        main,
+        vec![crate::GlobalDescriptor::new(
+            GlobalId::new(0),
+            ValueType::Cell,
+        )],
+        vec![
+            FunctionDescriptor::new(main, vec![], 1, ValueType::Void, id(1)),
+            FunctionDescriptor::new(a, vec![], 1, ValueType::Cell, id(5)),
+            FunctionDescriptor::new(b, vec![], 1, ValueType::Cell, id(6)),
+        ],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![FrameInstruction::Input { dst: slot }],
+                Terminator::Branch {
+                    condition: slot,
+                    then_target: id(2),
+                    else_target: id(3),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                vec![],
+                Terminator::Call {
+                    callee: a,
+                    arguments: vec![],
+                    return_to: id(4),
+                },
+            ),
+            Continuation::new(
+                id(3),
+                main,
+                vec![],
+                Terminator::Call {
+                    callee: b,
+                    arguments: vec![],
+                    return_to: id(4),
+                },
+            ),
+            Continuation::new(
+                id(4),
+                main,
+                vec![
+                    FrameInstruction::Output {
+                        src: Address::AbiValue,
+                    },
+                    FrameInstruction::Output {
+                        src: Address::Global(GlobalId::new(0)),
+                    },
+                ],
+                Terminator::Halt,
+            ),
+            Continuation::new(
+                id(5),
+                a,
+                vec![FrameInstruction::Set {
+                    dst: slot,
+                    value: 41,
+                }],
+                Terminator::Return {
+                    value: Some(ValueOperand::Cell(slot)),
+                },
+            ),
+            Continuation::new(
+                id(6),
+                b,
+                vec![FrameInstruction::Set {
+                    dst: slot,
+                    value: 82,
+                }],
+                Terminator::Return {
+                    value: Some(ValueOperand::Cell(slot)),
+                },
+            ),
+        ],
+    )
+    .unwrap();
+    for input in [0, 1] {
+        check(&program, &[input]);
+    }
 }
 
 #[test]

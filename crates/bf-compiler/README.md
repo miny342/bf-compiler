@@ -84,7 +84,7 @@ nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。固
 | `--enable-inplace-compare` | `inplace_compare` | 比較に使うFrameSlotにzero/flagを予約し、ABI Scratchへのoperand搬送を省く。 |
 | `--enable-anchor-bank` | `anchor_bank` | 16 anchorsを使い、stackのglobal往復を272 cells刻みで走査する。 |
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
-| `--experimental-bit-pc` | `bit_pc`（既定false） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。現試作は`--disable-static-frames`が必要。 |
+| `--experimental-bit-pc` | `bit_pc`（既定false） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。 |
 
 ```sh
 cargo run --release -p bf-compiler -- \
@@ -127,10 +127,15 @@ bit PCの試作はソース・公開CIR・通常/圧縮BF・profile出力に対�
 hidden portal entryを含むdispatch先を1から詰めて符号化し、その最大値に必要なbitだけを読み書きする。
 PC用には16 data cellsとhead一個のchunkを使い、else flagはhead一個を全深さで再利用する。
 calleeの最下部にresume chunkを置き、returnではそのchunkをcallerの次PCとして露出させるため、
-resume PCの転送は不要。移動後の古い括弧は別の0領域で閉じる。
+動的frameではresume PCの転送は不要。移動後の古い括弧は別の0領域で閉じる。
+static frameでは関数ごとの固定contextにPC・括弧の着地点用の3 chunksを予約する。
+portalを使う関数は一時frame用にさらに2 chunksを予約する。
+return PCは最下部のchunkに保存し、return時にcalleeの次PCへ移す。
+既存のcaller別return gateを使い、関数本体のcontinuationは共有する。
 portal headerは通常ABIと同じ1 chunkのまま、PCはstack側だけに置く。
 要求時にはcallerの上にresume PCと返値用ABIの2 chunksを積み、その上の一時PCでaccessorへdispatchする。
-globalごと・load/storeごとのaccessorで要求搬送を共有し、nibble optionはoffsetとpayloadの搬送に適用する。
+globalごと・load/storeごとのaccessorで要求搬送を共有し、nibble optionは動的contextとのoffset・payload搬送に適用する。
+固定callerのaccessorは関数ごとに帰路を持ち、globalとの移動・搬送には定数offsetを使う。
 専用phaseはportalへ移動して処理し、返値をstack topへ戻して一時frameを解放する。
 保存resume PCをそのまま次のdispatchに使い、caller側のresumeで返値を受け取る。
 local accessorは関数・aggregateごとに持つ。移動・返値の帰路だけを領域ごとに持ち、
@@ -140,11 +145,12 @@ payload/page resolverはload/store × 256 cells以下/超の最大4本に共有�
 それを超えるgroupは従来の領域別resolverへ戻す。評価にはPC選択以外の経路変更も含まれる。
 
 ```sh
-target/release/bfc --experimental-bit-pc --disable-static-frames \
+target/release/bfc --experimental-bit-pc \
   --compressed-bf program.bfc > program.bf
 ```
 
 既定化していない実験であり、selfhost compiler側のABIは変更しない。
+[static frame併用の評価](../../optimize_logs/RUST_BIT_PC_STATIC_FRAMES_EVALUATION_20261011.md)を参照。
 [Rust bit PCの評価](../../optimize_logs/RUST_BIT_PC_EVALUATION_20261011.md)を参照。
 
 ## 名前の近い処理

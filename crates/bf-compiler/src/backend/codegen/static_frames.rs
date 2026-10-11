@@ -68,8 +68,27 @@ impl StaticFramePlan {
         // of its descendants; unrelated activation paths can reuse storage.
         // Include each function's private return payload in its interval.
         let mut ends = HashMap::<FunctionId, usize>::new();
+        // Bit dispatch unwinds at ABI+3 strides. Portal requests additionally
+        // use a saved PC and temporary ABI above the fixed caller. Reserve the
+        // free chunks needed above a dynamic ABI, before any result buffer or
+        // ancestor frame: three for dispatch, five if this function uses a
+        // portal. No runtime allocation or body cloning.
+        let portal_functions = portal
+            .ordered_sites
+            .iter()
+            .map(|s| s.function)
+            .collect::<HashSet<_>>();
         for function in functions {
             let frame = &layouts[&function.id()].frame;
+            let frontier_cells = if config.bit_pc() {
+                (if portal_functions.contains(&function.id()) {
+                    5
+                } else {
+                    3
+                }) * config.stride()
+            } else {
+                0
+            };
             let cells = frame
                 .frame_chunks()
                 .checked_mul(config.stride())
@@ -84,6 +103,7 @@ impl StaticFramePlan {
             let result = result_cells(function.return_type());
             let end = bottom
                 .checked_add(cells)
+                .and_then(|end| end.checked_add(frontier_cells))
                 .and_then(|end| end.checked_add(result))
                 .ok_or(FrameLayoutError::SizeOverflow)?;
             ends.insert(function.id(), end);
@@ -92,7 +112,7 @@ impl StaticFramePlan {
                 bottom + cells - frame.context_chunks() * config.stride(),
             );
             if result > 0 {
-                result_bases.insert(function.id(), bottom + cells);
+                result_bases.insert(function.id(), bottom + cells + frontier_cells);
             }
         }
         let static_cells = ends.values().copied().max().unwrap_or(0);
@@ -391,6 +411,16 @@ impl<'a> AbiEmitter<'a> {
             self.clear(frame.abi_offset(field));
         }
         self.set(frame.abi_offset(AbiField::Active), 1);
+        if self.config.bit_pc() {
+            if direct.is_none() {
+                self.set_bit_code_raw(self.config.stride() as isize, entry);
+            }
+            if direct.is_none_or(|p| p.preserve_return_pc) {
+                self.set_bit_code_raw(bottom, return_id);
+            }
+            self.fixed_context = original_context;
+            return Ok(());
+        }
         for (field, value) in [
             (
                 AbiField::NextPcLow,
@@ -497,13 +527,24 @@ impl<'a> AbiEmitter<'a> {
             let head = bottom + (chunk * self.config.stride()) as isize;
             self.clear(head);
             for data in 0..self.config.chunk_cells() {
+                if self.config.bit_pc() && chunk == 0 && !self.has_direct_return(callee) {
+                    continue; // Saved return bits must survive the local sweep.
+                }
                 self.clear(head + 1 + data as isize);
             }
         }
         // Retain this fixed origin until the caller-specific gate is selected.
         if !self.has_direct_return(callee) {
-            self.move_abi_field(AbiField::ReturnPcLow, AbiField::NextPcLow);
-            self.move_abi_field(AbiField::ReturnPcHigh, AbiField::NextPcHigh);
+            if self.config.bit_pc() {
+                for bit in 0..self.dispatch_encoding.bit_width {
+                    let data = 1 + isize::from(bit);
+                    self.move_value(bottom + data, self.config.stride() as isize + data);
+                }
+                self.bit_pc_packet_zero = false;
+            } else {
+                self.move_abi_field(AbiField::ReturnPcLow, AbiField::NextPcLow);
+                self.move_abi_field(AbiField::ReturnPcHigh, AbiField::NextPcHigh);
+            }
         }
         Ok(())
     }
@@ -1576,65 +1617,70 @@ mod tests {
             ],
         )
         .unwrap();
-        let options = AbiCodegenOptions::default();
-        assert!(options.static_frames);
-        assert!(matches!(
-            lower_continuations_annotated_with_plans(
+        for bits in [false, true] {
+            let options = AbiCodegenOptions {
+                bit_pc: bits,
+                ..Default::default()
+            };
+            assert!(options.static_frames);
+            assert!(matches!(
+                lower_continuations_annotated_with_plans(
+                    &p,
+                    AbiConfig::default(),
+                    ProfileGranularity::Abi,
+                    options
+                ),
+                Err(AbiCodegenError::StaticLayout(
+                    StaticLayoutError::StaticAreaTooLarge { .. }
+                )) | Err(AbiCodegenError::Layout(
+                    FrameLayoutError::MainFrameDoesNotFit { .. }
+                ))
+            ));
+            let automatic = lower_continuations_with_profile_and_codegen_options(
                 &p,
-                AbiConfig::default(),
                 ProfileGranularity::Abi,
-                options
-            ),
-            Err(AbiCodegenError::StaticLayout(
-                StaticLayoutError::StaticAreaTooLarge { .. }
-            )) | Err(AbiCodegenError::Layout(
-                FrameLayoutError::MainFrameDoesNotFit { .. }
-            ))
-        ));
-        let automatic = lower_continuations_with_profile_and_codegen_options(
-            &p,
-            ProfileGranularity::Abi,
-            options,
-        )
-        .unwrap();
-        let dynamic = lower_continuations_with_profile_and_codegen_options(
-            &p,
-            ProfileGranularity::Abi,
-            AbiCodegenOptions {
-                static_frames: false,
-                ..options
-            },
-        )
-        .unwrap();
-        let artifact = optimize_annotated_bf(&automatic).profile_artifact(true);
-        assert_eq!(
-            artifact,
-            optimize_annotated_bf(&dynamic).profile_artifact(true)
-        );
-        let result = bf_interpreter::run_with_options(
-            artifact.source.as_bytes(),
-            &[],
-            RunOptions::default(),
-        )
-        .unwrap();
-        assert_eq!(result.output, [42]);
-        let unbounded = lower_continuations_with_profile_and_codegen_options(
-            &p,
-            ProfileGranularity::Abi,
-            AbiCodegenOptions {
-                unlimited_tape: true,
-                ..options
-            },
-        )
-        .unwrap();
-        let init = unbounded
-            .profile_artifact(true)
-            .map
-            .sites
-            .into_iter()
-            .find(|s| s.stable_key == "abi.initialization")
+                options,
+            )
             .unwrap();
-        assert_eq!(init.attributes["static_functions"], "1");
+            let dynamic = lower_continuations_with_profile_and_codegen_options(
+                &p,
+                ProfileGranularity::Abi,
+                AbiCodegenOptions {
+                    static_frames: false,
+                    ..options
+                },
+            )
+            .unwrap();
+            let artifact = optimize_annotated_bf(&automatic).profile_artifact(true);
+            assert_eq!(
+                artifact,
+                optimize_annotated_bf(&dynamic).profile_artifact(true)
+            );
+            let result = bf_interpreter::run_with_options(
+                artifact.source.as_bytes(),
+                &[],
+                RunOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(result.output, [42]);
+            let unbounded = lower_continuations_with_profile_and_codegen_options(
+                &p,
+                ProfileGranularity::Abi,
+                AbiCodegenOptions {
+                    unlimited_tape: true,
+                    ..options
+                },
+            )
+            .unwrap();
+            let init = unbounded
+                .profile_artifact(true)
+                .map
+                .sites
+                .into_iter()
+                .find(|s| s.stable_key == "abi.initialization")
+                .unwrap();
+            assert_eq!(init.attributes["static_functions"], "1");
+        }
     }
 
     #[test]

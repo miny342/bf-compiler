@@ -140,6 +140,13 @@ fn page_selector_round_trips_cross_both_digits_and_reuse_portals() {
             ..Default::default()
         },
         AbiCodegenOptions {
+            bit_pc: true,
+            unlimited_tape: true,
+            nibble_transfer: true,
+            anchor_bank: true,
+            ..Default::default()
+        },
+        AbiCodegenOptions {
             unlimited_tape: true,
             ..Default::default()
         },
@@ -666,6 +673,12 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
     let expected: Vec<_> = (0..=255u8).flat_map(|n| [n, 173]).chain([113]).collect();
     for options in [
         AbiCodegenOptions {
+            bit_pc: true,
+            nibble_transfer: true,
+            anchor_bank: true,
+            ..Default::default()
+        },
+        AbiCodegenOptions {
             static_frames: false,
             ..Default::default()
         },
@@ -740,60 +753,62 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
     // Include a singleton, a non-power-of-two group, the seven-bit limit,
     // and its fallback. Each fixture also mixes a local portal with globals.
     for count in [0, 2, 127, 128] {
-        let program = fixture(count);
-        let annotated = lower_continuations_with_profile_and_codegen_options(
-            &program,
-            ProfileGranularity::Abi,
-            AbiCodegenOptions {
-                bit_pc: true,
-                static_frames: false,
-                nibble_transfer: true,
-                anchor_bank: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
-        artifact
-            .map
-            .validate_for_source(artifact.source.as_bytes())
-            .unwrap();
-        let bodies = artifact
-            .map
-            .sites
-            .iter()
-            .filter(|s| s.stable_key == "abi.portal.accessor")
-            .count();
-        assert_eq!(bodies, if count < 128 { 1 } else { 129 });
-        let expected: Vec<_> = (0..count)
-            .flat_map(|n| [n as u8, 173])
-            .chain([113])
-            .collect();
-        let mut counts = None;
-        for disabled in [false, true] {
-            let actual = bf_interpreter::run_with_options(
-                artifact.source.as_bytes(),
-                &[],
-                bf_interpreter::RunOptions {
-                    disable_clear: disabled,
-                    disable_scan: disabled,
-                    disable_transfer: disabled,
-                    disable_countdown: disabled,
-                    disable_remote_transfer: disabled,
-                    disable_compare: disabled,
+        for fixed in [false, true] {
+            let program = fixture(count);
+            let annotated = lower_continuations_with_profile_and_codegen_options(
+                &program,
+                ProfileGranularity::Abi,
+                AbiCodegenOptions {
+                    bit_pc: true,
+                    static_frames: fixed,
+                    nibble_transfer: true,
+                    anchor_bank: true,
                     ..Default::default()
                 },
             )
             .unwrap();
-            assert_eq!(actual.output, expected, "global count={count}");
-            let logical = (
-                actual.stats.executed_instructions,
-                actual.stats.executed_rle_instructions,
-            );
-            if let Some(previous) = counts {
-                assert_eq!(logical, previous);
+            let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
+            artifact
+                .map
+                .validate_for_source(artifact.source.as_bytes())
+                .unwrap();
+            let bodies = artifact
+                .map
+                .sites
+                .iter()
+                .filter(|s| s.stable_key == "abi.portal.accessor")
+                .count();
+            assert_eq!(bodies, if count < 128 { 1 } else { 129 });
+            let expected: Vec<_> = (0..count)
+                .flat_map(|n| [n as u8, 173])
+                .chain([113])
+                .collect();
+            let mut counts = None;
+            for disabled in [false, true] {
+                let actual = bf_interpreter::run_with_options(
+                    artifact.source.as_bytes(),
+                    &[],
+                    bf_interpreter::RunOptions {
+                        disable_clear: disabled,
+                        disable_scan: disabled,
+                        disable_transfer: disabled,
+                        disable_countdown: disabled,
+                        disable_remote_transfer: disabled,
+                        disable_compare: disabled,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(actual.output, expected, "global count={count}");
+                let logical = (
+                    actual.stats.executed_instructions,
+                    actual.stats.executed_rle_instructions,
+                );
+                if let Some(previous) = counts {
+                    assert_eq!(logical, previous);
+                }
+                counts = Some(logical);
             }
-            counts = Some(logical);
         }
     }
 }
