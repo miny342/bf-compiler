@@ -224,7 +224,7 @@ impl<'a> AbiEmitter<'a> {
     /// instead of expanding eight separate navigation templates.
     pub(super) fn copy_global_to_relative_bits(&mut self, source: usize, destination: isize) {
         self.clear(destination);
-        self.emit_context_to_global(source, self.config.portal_chunks());
+        self.emit_context_to_global(source, self.config.context_chunks());
         self.global_to_relative_nibbles(source, 0, destination, true);
     }
 
@@ -237,7 +237,7 @@ impl<'a> AbiEmitter<'a> {
         scratch: Option<usize>,
     ) {
         self.clear(destination);
-        self.emit_context_to_global(source, self.config.portal_chunks());
+        self.emit_context_to_global(source, self.config.context_chunks());
         let scratch =
             scratch.unwrap_or_else(|| self.static_layout.remote_copy_scratch_position(0).unwrap());
         self.global_to_relative_nibbles_at(source, 0, destination, false, scratch);
@@ -273,7 +273,7 @@ impl<'a> AbiEmitter<'a> {
         scratch: usize,
     ) {
         debug_assert!(self.config.chunk_cells() >= 9);
-        let context_chunks = self.config.portal_chunks();
+        let context_chunks = self.config.context_chunks();
         let zero = scratch as isize - base as isize;
         let bits = std::array::from_fn::<_, 8, _>(|index| {
             scratch as isize + 1 + index as isize - base as isize
@@ -388,7 +388,7 @@ impl<'a> AbiEmitter<'a> {
                 }
             },
         );
-        let context_chunks = self.config.portal_chunks();
+        let context_chunks = self.config.context_chunks();
         for (digit, contribution) in [(bits[0], 1_u8), (bits[4], 16_u8)] {
             self.with_profile_site_infallible(
                 "abi",
@@ -534,7 +534,7 @@ impl<'a> AbiEmitter<'a> {
                     return;
                 }
                 debug_assert_eq!(self.position, 0);
-                self.emit_context_to_global(position, self.config.portal_chunks());
+                self.emit_context_to_global(position, self.config.context_chunks());
             }
         }
     }
@@ -548,7 +548,7 @@ impl<'a> AbiEmitter<'a> {
                     return;
                 }
                 debug_assert_eq!(self.position, 0);
-                self.emit_global_to_context(position, self.config.portal_chunks());
+                self.emit_global_to_context(position, self.config.context_chunks());
             }
         }
     }

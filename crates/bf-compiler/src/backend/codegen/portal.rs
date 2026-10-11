@@ -111,13 +111,24 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
-        if let Some(router) = site.router {
+        if let Some(router) = site.router
+            && !self.config.bit_pc()
+        {
             return self.stage_global_portal(site, router);
         }
         let restore = Location::Relative(self.current_abi_offset(AbiField::Restore)?);
 
-        for field in AbiField::ALL {
-            self.clear_location(self.portal_field_location(site.region, field, site.function)?);
+        if self.config.bit_pc() {
+            let base = self.portal_base_location(site.region, site.function)?;
+            self.clear_bit_portal_context(base);
+        } else {
+            for field in AbiField::ALL {
+                self.clear_location(self.portal_field_location(
+                    site.region,
+                    field,
+                    site.function,
+                )?);
+            }
         }
         self.clear_location(restore);
         let offset_low = self.portal_field_location(site.region, AbiField::Index, site.function)?;
@@ -160,6 +171,11 @@ impl<'a> AbiEmitter<'a> {
             } else {
                 self.copy_locations_to_zeroed_destination(value_source, value_port, restore);
             }
+        }
+        if self.config.bit_pc() {
+            let base = self.portal_base_location(site.region, site.function)?;
+            self.set_bit_portal_codes(base, site.accessor, site.resume)?;
+            return self.enter_portal(site.region, site.function);
         }
         self.set_location(
             self.portal_field_location(site.region, AbiField::Active, site.function)?,
@@ -517,7 +533,7 @@ impl<'a> AbiEmitter<'a> {
                     let value = emitter.current_abi_offset(AbiField::Value)?;
                     emitter.move_global_portal_value_to_context(base, value)?;
                 } else {
-                    emitter.emit_global_to_context(base, emitter.config.portal_chunks());
+                    emitter.emit_global_to_context(base, emitter.config.context_chunks());
                 }
                 for (route, field) in [
                     (ROUTE_RESUME_LOW, AbiField::NextPcLow),
@@ -731,10 +747,8 @@ impl<'a> AbiEmitter<'a> {
         let body = self.capture(|emitter| {
             emitter.adjust(255);
             emitter.move_to(0);
-            let payload = emitter
-                .config
-                .logical_offset_from_head(PROTOCOL_CELLS + usize::from(element))
-                as isize;
+            let payload =
+                aggregate_element_physical_offset(usize::from(element), emitter.config)? as isize;
             let value = emitter.current_abi_offset(AbiField::Value)?;
             match kind {
                 PortalAccessKind::Load => {
@@ -861,6 +875,12 @@ impl<'a> AbiEmitter<'a> {
                 |emitter| {
                     match site.region {
                         AggregateRegion::Frame(aggregate) => {
+                            if emitter.config.bit_pc() {
+                                // These two heads were temporary gates/landing
+                                // cells while the local portal was executing.
+                                emitter.set(emitter.config.stride() as isize, 1);
+                                emitter.set((3 * emitter.config.stride()) as isize, 1);
+                            }
                             let context_delta = -frame.aggregate_base_offset(aggregate)?;
                             if is_load {
                                 let source = emitter.current_abi_offset(AbiField::Value)?;
@@ -1040,7 +1060,7 @@ impl<'a> AbiEmitter<'a> {
         base: usize,
         destination: isize,
     ) -> Result<(), AbiCodegenError> {
-        let context_chunks = self.config.portal_chunks();
+        let context_chunks = self.config.context_chunks();
         // The pointer currently uses the global portal base as its origin.
         self.emit_global_to_context(base, context_chunks);
         self.clear(destination);

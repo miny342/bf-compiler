@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn experimental_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
+    let root = test_root().with_file_name(format!("bit-pc-cli-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.bfc"), "void main(){output('A');}").unwrap();
+    fs::write(root.join("main.cir"), cir_fixture()).unwrap();
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        for compressed in [false, true] {
+            let mut args = vec![
+                "--experimental-bit-pc",
+                "--disable-static-frames",
+                "--profile-map-output",
+                "bits.map.json",
+                "--profile-granularity",
+                "abi",
+            ];
+            if compressed {
+                args.push("--compressed-bf");
+            }
+            args.extend_from_slice(&input);
+            let result = run_bfc(&root, &args);
+            assert!(result.status.success(), "{:?}", result.stderr);
+            let map = bf_profiling::ProfileMap::from_json(
+                &fs::read_to_string(root.join("bits.map.json")).unwrap(),
+            )
+            .unwrap();
+            map.validate_for_source(&result.stdout).unwrap();
+            assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
+            assert_eq!(
+                bf_interpreter::run_with_options(
+                    &result.stdout,
+                    b"",
+                    bf_interpreter::RunOptions {
+                        disable_clear: true,
+                        disable_scan: true,
+                        disable_transfer: true,
+                        disable_countdown: true,
+                        disable_remote_transfer: true,
+                        disable_compare: true,
+                        ..Default::default()
+                    }
+                )
+                .unwrap()
+                .output,
+                b"A"
+            );
+        }
+    }
+    for args in [
+        vec!["--experimental-bit-pc", "main.bfc"],
+        vec![
+            "--experimental-bit-pc",
+            "--disable-static-frames",
+            "--run-ir",
+            "main.bfc",
+        ],
+    ] {
+        assert!(!run_bfc(&root, &args).status.success());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn transport_flags_are_opt_in_for_dynamic_source_cir_and_all_output_formats() {
     use SelfhostCirInstruction as I;
     use bf_compiler::{
@@ -113,6 +175,55 @@ fn transport_flags_are_opt_in_for_dynamic_source_cir_and_all_output_formats() {
     )
     .unwrap();
     fs::write(root.join("main.cir"), cir.encode().unwrap()).unwrap();
+    // Public CIR has a flat aggregate frame. Exercise its portal path with
+    // bit PCs as well as source scalars, including byte/page edge values.
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        for extras in [false, true] {
+            let mut args = input.clone();
+            args.extend([
+                "--experimental-bit-pc",
+                "--disable-static-frames",
+                "--compressed-bf",
+                "--profile-map-output",
+                "bits-portal.json",
+            ]);
+            if extras {
+                args.extend([
+                    "--enable-nibble-transfer",
+                    "--enable-inplace-compare",
+                    "--enable-anchor-bank",
+                ]);
+            }
+            let bf = run_bfc(&root, &args);
+            assert!(bf.status.success(), "{:?}", bf.stderr);
+            let map = bf_profiling::ProfileMap::from_json(
+                &fs::read_to_string(root.join("bits-portal.json")).unwrap(),
+            )
+            .unwrap();
+            map.validate_for_source(&bf.stdout).unwrap();
+            for value in [0, 1, 15, 16, 127, 128, 254, 255] {
+                let result = run_with_options(
+                    &bf.stdout,
+                    &[value, value, 255 - value],
+                    RunOptions {
+                        disable_clear: true,
+                        disable_scan: true,
+                        disable_transfer: true,
+                        disable_countdown: true,
+                        disable_remote_transfer: true,
+                        disable_compare: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    result.output,
+                    [value, value, 255 - value, u8::from(value < 255 - value)],
+                    "{args:?}"
+                );
+            }
+        }
+    }
     for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
         for unbounded in [false, true] {
             let mut identities = Vec::new();

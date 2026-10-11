@@ -8,7 +8,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::backend::frame_layout::{
-    AbiConfig, AbiField, FrameLayoutError, PROTOCOL_CELLS, aggregate_element_physical_offset,
+    AbiConfig, AbiField, FrameLayoutError, aggregate_element_physical_offset,
     aggregate_page_portal_offset,
 };
 use crate::backend::regions::{Region, RegionFlow, RegionNode, RegionPlan};
@@ -23,6 +23,7 @@ use crate::{
     AnnotatedBfInstruction, AnnotatedBfOperation, AnnotatedBfProgram, BfProgram, ProfileSiteTable,
 };
 
+mod bit_pc;
 mod control;
 mod direct_regions;
 use direct_regions::{DirectCallSetup, DirectRegionState};
@@ -90,6 +91,9 @@ pub struct AbiCodegenOptions {
     /// Use 16 static anchors and 272-cell stack scans for global crossings.
     /// Off by default; also supported at fixed/dynamic boundaries.
     pub anchor_bank: bool,
+    /// Experimental compile-time bit PCs with destructive binary selection.
+    /// Currently requires dynamic frames (static_frames = false).
+    pub bit_pc: bool,
 }
 
 impl Default for AbiCodegenOptions {
@@ -101,6 +105,7 @@ impl Default for AbiCodegenOptions {
             nibble_transfer: false,
             inplace_compare: false,
             anchor_bank: false,
+            bit_pc: false,
         }
     }
 }
@@ -272,6 +277,10 @@ fn lower_continuations_annotated_with_plans(
     granularity: ProfileGranularity,
     options: AbiCodegenOptions,
 ) -> Result<AnnotatedBfProgram, AbiCodegenError> {
+    if options.bit_pc && options.static_frames {
+        return Err(AbiCodegenError::BitPcWithStaticFrames);
+    }
+    let config = config.with_bit_pc(options.bit_pc);
     let check_capacity = !options.unlimited_tape;
     let mut regions = options.region_emission.then(|| RegionPlan::new(program));
     let static_layout = if options.anchor_bank {
@@ -324,11 +333,16 @@ fn lower_continuations_annotated_with_plans(
         Err(error) => return Err(error),
     };
     let make_plans = |shared: bool| {
-        let portal = if shared {
+        let mut portal = if shared && !options.bit_pc {
             PortalPlan::with_fixed_contexts(program, true, &fixed_functions)?
         } else {
             PortalPlan::with_frame_returns(program, false)?
         };
+        if options.bit_pc {
+            // Direct requests keep the prototype independent of byte-valued
+            // shared router staging. The accessors remain shared.
+            portal.routers.clear();
+        }
         // Static planning reserves tape and may allocate caller return gates
         // after portal IDs. Retry from the original layout on ID exhaustion.
         let mut storage = static_layout.clone();
@@ -370,6 +384,9 @@ fn lower_continuations_annotated_with_plans(
     emitter.fixed = fixed.as_ref();
     emitter.dispatch_encoding =
         DispatchEncoding::with_fixed_frames(program, &portal, regions.as_ref(), fixed.as_ref());
+    if options.bit_pc {
+        emitter.dispatch_encoding.enable_bits();
+    }
     emitter.with_profile_attributes(
         "abi",
         "abi.initialization",
@@ -395,6 +412,7 @@ pub enum AbiCodegenError {
     ContinuationIdsExhausted,
     /// Legacy diagnostic retained for API compatibility; this combination is supported.
     AnchorBankWithStaticFrames,
+    BitPcWithStaticFrames,
 }
 
 impl fmt::Display for AbiCodegenError {
@@ -408,6 +426,10 @@ impl fmt::Display for AbiCodegenError {
             Self::ContinuationIdsExhausted => {
                 write!(f, "ABI helpers exhaust the 16-bit continuation ID space")
             }
+            Self::BitPcWithStaticFrames => write!(
+                f,
+                "experimental bit PC currently requires --disable-static-frames"
+            ),
             Self::AnchorBankWithStaticFrames => {
                 write!(
                     f,
@@ -425,7 +447,8 @@ impl Error for AbiCodegenError {
             Self::StaticLayout(error) => Some(error),
             Self::MissingFunctionLayout { .. }
             | Self::ContinuationIdsExhausted
-            | Self::AnchorBankWithStaticFrames => None,
+            | Self::AnchorBankWithStaticFrames
+            | Self::BitPcWithStaticFrames => None,
         }
     }
 }

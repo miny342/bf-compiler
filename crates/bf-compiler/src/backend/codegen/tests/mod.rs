@@ -6,6 +6,7 @@ use crate::{CellId, Instruction};
 use bf_interpreter::{run, run_with_stats};
 use support::*;
 
+mod bit_pc;
 mod calls;
 mod dispatch;
 mod inlining;

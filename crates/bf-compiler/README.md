@@ -84,6 +84,7 @@ nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。固
 | `--enable-inplace-compare` | `inplace_compare` | 比較に使うFrameSlotにzero/flagを予約し、ABI Scratchへのoperand搬送を省く。 |
 | `--enable-anchor-bank` | `anchor_bank` | 16 anchorsを使い、stackのglobal往復を272 cells刻みで走査する。 |
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
+| `--experimental-bit-pc` | `bit_pc`（既定false） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。現試作は`--disable-static-frames`が必要。 |
 
 ```sh
 cargo run --release -p bf-compiler -- \
@@ -121,6 +122,23 @@ CIR・inline判断・言語仕様は変更しない。nibble等の三option OFF�
 native実行中央値−9.42%、三option ONで−38.81%を確認し、既定ONにした。
 [既定化の評価](../../optimize_logs/GLOBAL_CONTEXT_DEFAULT_EVALUATION_20261009.md)、[仕様](../../ABI-rust.md#固定global-context)と
 [評価](../../optimize_logs/GLOBAL_CONTEXT_STATIC_FRAMES_EVALUATION_20261008.md)を参照。
+
+bit PCの試作はソース・公開CIR・通常/圧縮BF・profile出力に対応する。
+hidden portal entryを含むdispatch先を1から詰めて符号化し、その最大値に必要なbitだけを読み書きする。
+PC用には16 data cellsとhead一個のchunkを使い、else flagはhead一個を全深さで再利用する。
+calleeの最下部にresume chunkを置き、returnではそのchunkをcallerの次PCとして露出させるため、
+resume PCの転送は不要。移動後の古い括弧は別の0領域で閉じる。
+portalはABI・current PC・resume PC・zero landingの4 chunksに広げ、定数PCと初期化は局所的にまとめて書く。
+共有accessorは維持するが、通常ABIのcaller-PC保持／共有global router経路は現試作では使わない。
+したがって評価にはPC選択だけでなくportal経路の変更も含まれる。
+
+```sh
+target/release/bfc --experimental-bit-pc --disable-static-frames \
+  --compressed-bf program.bfc > program.bf
+```
+
+既定化していない実験であり、selfhost compiler側のABIは変更しない。
+[Rust bit PCの評価](../../optimize_logs/RUST_BIT_PC_EVALUATION_20261011.md)を参照。
 
 ## 名前の近い処理
 

@@ -29,13 +29,17 @@ pub const DEFAULT_CHUNK_CELLS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbiConfig {
     chunk_cells: usize,
+    bit_pc: bool,
 }
 
 impl AbiConfig {
     /// Creates the supported 16-data-cell ABI configuration.
     pub const fn new(chunk_cells: usize) -> Result<Self, FrameLayoutError> {
         match chunk_cells {
-            16 => Ok(Self { chunk_cells }),
+            16 => Ok(Self {
+                chunk_cells,
+                bit_pc: false,
+            }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
         }
     }
@@ -49,9 +53,28 @@ impl AbiConfig {
         self.chunk_cells + 1
     }
 
-    /// Chunks occupied by a 16-cell array portal or frame context.
+    /// Chunks occupied by array portal metadata. Bit-PC experiments add
+    /// current/resume packets and a zero landing chunk to the protocol chunk.
     pub const fn portal_chunks(self) -> usize {
-        PROTOCOL_CELLS.div_ceil(self.chunk_cells)
+        if self.bit_pc {
+            4
+        } else {
+            PROTOCOL_CELLS.div_ceil(self.chunk_cells)
+        }
+    }
+
+    pub(crate) const fn with_bit_pc(mut self, enabled: bool) -> Self {
+        self.bit_pc = enabled;
+        self
+    }
+
+    pub(crate) const fn bit_pc(self) -> bool {
+        self.bit_pc
+    }
+
+    /// The ordinary function ABI remains one chunk even with bit portals.
+    pub(crate) const fn context_chunks(self) -> usize {
+        if self.bit_pc { 1 } else { self.portal_chunks() }
     }
 
     /// Checked physical offset of a logical data cell from its region's first head.
@@ -75,6 +98,7 @@ impl Default for AbiConfig {
     fn default() -> Self {
         Self {
             chunk_cells: DEFAULT_CHUNK_CELLS,
+            bit_pc: false,
         }
     }
 }
@@ -232,12 +256,13 @@ impl FrameLayout {
         }
         let outbox_chunks = checked_chunks(outbox_cells, config)?;
         let route_chunks = checked_chunks(route_cells, config)?;
-        let context_chunks = config.portal_chunks();
+        let context_chunks = config.context_chunks();
         let frame_chunks = value_chunks
             .checked_add(aggregate_chunks)
             .and_then(|chunks| chunks.checked_add(outbox_chunks))
             .and_then(|chunks| chunks.checked_add(route_chunks))
             .and_then(|chunks| chunks.checked_add(context_chunks))
+            .and_then(|chunks| chunks.checked_add(usize::from(config.bit_pc())))
             .ok_or(FrameLayoutError::SizeOverflow)?;
 
         let layout = Self {
@@ -630,7 +655,7 @@ impl FrameLayout {
     pub fn minimum_main_tape_cells(&self, anchor_head: usize) -> Result<usize, FrameLayoutError> {
         let chunks_after_anchor = self
             .frame_chunks
-            .checked_add(1)
+            .checked_add(if self.config.bit_pc() { 4 } else { 1 })
             .ok_or(FrameLayoutError::SizeOverflow)?;
         anchor_head
             .checked_add(

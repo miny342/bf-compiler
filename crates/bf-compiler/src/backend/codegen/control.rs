@@ -328,7 +328,11 @@ impl<'a> AbiEmitter<'a> {
                 entry,
             );
         }
-        if direct.is_none_or(|p| p.preserve_return_pc) {
+        if self.config.bit_pc() && direct.is_none_or(|p| p.preserve_return_pc) {
+            // The consumed caller packet becomes the callee's bottom resume
+            // record. Return can expose it again without any PC transfer.
+            self.set_bit_code_to_zero(Location::Relative(caller_frontier), return_to);
+        } else if direct.is_none_or(|p| p.preserve_return_pc) {
             self.set_pc_at(
                 callee_context_delta,
                 AbiField::ReturnPcLow,
@@ -413,7 +417,7 @@ impl<'a> AbiEmitter<'a> {
             None => self.clear_location(caller_value),
         }
 
-        if !self.has_direct_return(callee) {
+        if !self.config.bit_pc() && !self.has_direct_return(callee) {
             self.move_value(
                 callee_frame.abi_offset(AbiField::ReturnPcLow),
                 caller_delta + callee_frame.abi_offset(AbiField::NextPcLow),
@@ -433,6 +437,9 @@ impl<'a> AbiEmitter<'a> {
             let head = frame_bottom + (chunk * stride) as isize;
             self.clear(head);
             for data in 0..self.config.chunk_cells() {
+                if self.config.bit_pc() && chunk == 0 && !self.has_direct_return(callee) {
+                    continue; // Leave the resume packet for the next dispatch.
+                }
                 self.clear(head + 1 + data as isize);
             }
         }
@@ -442,6 +449,10 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn set_next_pc(&mut self, id: ContinuationId) -> Result<(), AbiCodegenError> {
+        if self.config.bit_pc() {
+            self.set_bit_code(self.config.stride() as isize, id);
+            return Ok(());
+        }
         let id = self.dispatch_encoding.encode(id);
         self.set_abi_field(AbiField::NextPcLow, id as u8)?;
         self.set_abi_field(AbiField::NextPcHigh, (id >> 8) as u8)
@@ -449,6 +460,10 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn set_pc_raw(&mut self, context_base: isize, id: ContinuationId) {
         let config = self.config;
+        if config.bit_pc() {
+            self.set_bit_code_raw(context_base + config.stride() as isize, id);
+            return;
+        }
         let id = self.dispatch_encoding.encode(id);
         self.set_raw(
             context_base + config.logical_offset_from_head(AbiField::PcLow.index()) as isize,
@@ -467,6 +482,13 @@ impl<'a> AbiEmitter<'a> {
         high: AbiField,
         id: ContinuationId,
     ) {
+        if self.config.bit_pc() && low == AbiField::NextPcLow {
+            self.set_bit_code_to_zero(
+                Location::Relative(context_base + self.config.stride() as isize),
+                id,
+            );
+            return;
+        }
         let id = self.dispatch_encoding.encode(id);
         let low = context_base + self.config.logical_offset_from_head(low.index()) as isize;
         let high = context_base + self.config.logical_offset_from_head(high.index()) as isize;

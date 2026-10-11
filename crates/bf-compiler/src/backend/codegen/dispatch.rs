@@ -35,6 +35,8 @@ pub(super) struct DispatchEncoding {
     pub(super) reversed_low_pages: HashMap<u8, (u8, u8)>,
     pub(super) page_width: u16,
     pub(super) dense_ranks: Vec<u16>,
+    pub(super) bit_width: u8,
+    ranks_for_bits: Vec<u16>,
 }
 
 impl DispatchEncoding {
@@ -84,6 +86,11 @@ impl DispatchEncoding {
             )
             .collect::<Vec<_>>();
         let count = entries.len();
+        let mut ranks_for_bits =
+            vec![0; usize::from(entries.iter().map(|(id, _)| id.get()).max().unwrap_or(0)) + 1];
+        for (rank, &(id, _)) in entries.iter().enumerate() {
+            ranks_for_bits[usize::from(id.get())] = (rank + 1) as u16;
+        }
         let maximum = entries.iter().map(|(id, _)| id.get()).max().unwrap_or(1);
         // IDs are nonzero and unique, including hidden portal IDs. Equality
         // therefore proves that 1..=maximum is dense. Balancing p + n/p
@@ -148,10 +155,20 @@ impl DispatchEncoding {
             reversed_low_pages,
             page_width,
             dense_ranks,
+            bit_width: 0,
+            ranks_for_bits,
         }
     }
 
+    pub(super) fn enable_bits(&mut self) {
+        let maximum = self.ranks_for_bits.iter().copied().max().unwrap_or(1);
+        self.bit_width = (u16::BITS - maximum.leading_zeros()).max(1) as u8;
+    }
+
     pub(super) fn encode(&self, id: ContinuationId) -> u16 {
+        if self.bit_width != 0 {
+            return self.ranks_for_bits[usize::from(id.get())];
+        }
         let rank = self
             .dense_ranks
             .get(usize::from(id.get()))
@@ -217,6 +234,9 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn emit_dispatcher(&mut self) -> Result<(), AbiCodegenError> {
+        if self.config.bit_pc() {
+            return self.emit_bit_dispatcher();
+        }
         let body = self.capture(|emitter| {
             emitter.move_to(0);
             let mut pages = BTreeMap::<u8, Vec<DispatchEntry<'_>>>::new();
@@ -648,6 +668,8 @@ impl<'a> AbiEmitter<'a> {
                 self.emit_aggregate_accessor(accessor)?;
                 if accessor.frame_return {
                     self.emit_global_return_selector(accessor.kind)?;
+                } else if self.config.bit_pc() {
+                    self.move_bit_portal_resume();
                 } else {
                     self.move_abi_field(AbiField::ReturnPcLow, AbiField::NextPcLow);
                     self.move_abi_field(AbiField::ReturnPcHigh, AbiField::NextPcHigh);

@@ -355,7 +355,7 @@ impl<'a> AbiEmitter<'a> {
                 // scratch, avoiding a scan per unit through the caller's Restore.
                 let scratch =
                     Location::Global(self.static_layout.remote_copy_scratch_position(0).unwrap());
-                self.emit_context_to_global(source, self.config.portal_chunks());
+                self.emit_context_to_global(source, self.config.context_chunks());
                 self.fixed_context = Some(source);
                 self.clear_location(scratch);
                 self.copy_locations_to_zeroed_destination(
@@ -365,7 +365,7 @@ impl<'a> AbiEmitter<'a> {
                 );
                 self.move_to(0);
                 self.fixed_context = None;
-                self.emit_global_to_context(source, self.config.portal_chunks());
+                self.emit_global_to_context(source, self.config.context_chunks());
             } else if consume {
                 self.move_location_to_zero(source, target);
             } else {
