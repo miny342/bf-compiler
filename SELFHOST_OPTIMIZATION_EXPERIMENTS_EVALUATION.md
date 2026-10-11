@@ -568,3 +568,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-12: Rust bit-PC実験でACTIVEをallocated context headへ統合し、普通の関数のActive cellもscalarへ再利用（header候補11 cells）。Halt/Abortはheadをclear。81525d3比8条件RLE−0.023〜−0.429%、native operation−0.152〜−0.472%、展開BFも減少。selfhost未変更。評価: optimize_logs/RUST_BIT_PC_CONTEXT_ROLES_EVALUATION_20261012.md。
 
 2026-10-12: Rust bit-PC実験の通常関数Restore/PcLow/Branch固定予約を撤去しconsume済みPC packetへ一時化、portal protocolは別helperで維持。最大14 local lanes。b920c9f比8条件RLE−0.038〜−1.038%、native op減、展開BF＋0.004〜＋0.400%。selfhost未変更。評価: optimize_logs/RUST_BIT_PC_FUNCTION_SCRATCH_EVALUATION_20261012.md。
+
+2026-10-12: Rust bit-PC実験で通常関数Value/outboxを右詰め共有bufferへ統合、local余りを優先し固定関数private payloadも撤去。void返却幅0、最終CIRで受取幅を再計算、公開CIRの独立Valueはbuffer内互換laneで維持。ebc08b0比8条件すべてRLE/native op/BF減、compiler RLE最大−5.919%、3 options ON/fixed−0.384%。selfhost未変更。評価: optimize_logs/RUST_BIT_PC_UNIFIED_OUTBOX_EVALUATION_20261012.md。

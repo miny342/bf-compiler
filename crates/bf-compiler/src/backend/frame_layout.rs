@@ -187,6 +187,9 @@ pub struct FrameLayout {
     compare_slots: BTreeSet<usize>,
     reserved_value_cells: usize,
     outbox_cells: usize,
+    /// Ordinary bit functions share scalar/aggregate transport, right aligned.
+    return_buffer: Option<(usize, usize)>, // (physical cells, aggregate prefix)
+    portal_value: bool,
     route_cells: usize,
     value_chunks: usize,
     frame_aggregates: Vec<FrameAggregateLayout>,
@@ -300,6 +303,8 @@ impl FrameLayout {
             compare_slots: BTreeSet::new(),
             reserved_value_cells: value_cells,
             outbox_cells,
+            return_buffer: None,
+            portal_value: true,
             route_cells,
             value_chunks,
             frame_aggregates: aggregate_layouts,
@@ -323,6 +328,68 @@ impl FrameLayout {
 
         debug_assert!(layout.regions_do_not_overlap());
         Ok(layout)
+    }
+
+    /// Put result transport in scalar padding before allocating extra chunks.
+    /// Index zero is nearest the route/context, independent of caller width.
+    pub(crate) fn unify_return_buffer(
+        &mut self,
+        outbox_cells: usize,
+        scalar: bool,
+        outgoing: usize,
+        aggregate_prefix: usize,
+        portal_value: bool,
+    ) -> Result<(), FrameLayoutError> {
+        self.outbox_cells = outbox_cells;
+        let cells = if self.outbox_cells == 0 {
+            usize::from(scalar)
+        } else {
+            self.outbox_cells
+                .checked_add(aggregate_prefix)
+                .ok_or(FrameLayoutError::SizeOverflow)?
+        };
+        self.return_buffer = Some((cells.max(outgoing), aggregate_prefix));
+        self.portal_value = portal_value;
+        self.repack_result_chunks()
+    }
+
+    fn local_chunk_count(&self, values: usize) -> Result<usize, FrameLayoutError> {
+        if let Some((cells, _)) = self.return_buffer {
+            checked_chunks(
+                values
+                    .checked_add(cells)
+                    .ok_or(FrameLayoutError::SizeOverflow)?,
+                self.config,
+            )
+        } else {
+            Ok(checked_chunks(values, self.config)? + self.outbox_chunks)
+        }
+    }
+
+    fn repack_result_chunks(&mut self) -> Result<(), FrameLayoutError> {
+        let chunks = self.local_chunk_count(self.reserved_value_cells)?;
+        self.frame_chunks = self.frame_chunks - self.value_chunks - self.outbox_chunks + chunks;
+        self.outbox_chunks = chunks - self.value_chunks;
+        debug_assert!(self.regions_do_not_overlap());
+        Ok(())
+    }
+
+    pub(crate) fn unified_returns(&self) -> bool {
+        self.return_buffer.is_some()
+    }
+
+    /// The scalar result lane shares aggregate[0] unless CIR observes both.
+    pub(crate) fn scalar_result_offset(&self) -> isize {
+        if self.return_buffer.is_some() {
+            self.return_lane_offset(0)
+        } else {
+            self.abi_offset(AbiField::Value)
+        }
+    }
+
+    fn return_lane_offset(&self, index: usize) -> isize {
+        -(self.route_chunks as isize * self.config.stride() as isize)
+            - self.config.logical_offset_from_head(index) as isize
     }
 
     /// Reserve [zero, value, flag, zero] for selected comparison/truth operands. Keep
@@ -354,12 +421,11 @@ impl FrameLayout {
             }
         }
         let new_chunks = checked_chunks(next, self.config)?;
-        self.frame_chunks = self
-            .frame_chunks
-            .checked_sub(self.value_chunks)
-            .and_then(|chunks| chunks.checked_add(new_chunks))
-            .ok_or(FrameLayoutError::SizeOverflow)?;
+        let old_chunks = self.value_chunks + self.outbox_chunks;
+        let local_chunks = self.local_chunk_count(next)?;
+        self.frame_chunks = self.frame_chunks - old_chunks + local_chunks;
         self.value_chunks = new_chunks;
+        self.outbox_chunks = local_chunks - new_chunks;
         self.reserved_value_cells = next;
         self.scalar_offsets = Some(offsets);
         self.compare_slots = slots.clone();
@@ -431,6 +497,9 @@ impl FrameLayout {
         if !reuse_active {
             fields.pop();
         }
+        if self.unified_returns() && !self.portal_value {
+            fields.push(AbiField::Value);
+        }
         for field in [AbiField::Restore, AbiField::PcLow, AbiField::Branch] {
             if self.function_field_relocated(field) {
                 fields.push(field);
@@ -494,11 +563,14 @@ impl FrameLayout {
             }
         }
         let chunks = checked_chunks(next, self.config)?;
-        if chunks >= self.value_chunks {
+        let old_chunks = self.value_chunks + self.outbox_chunks;
+        let local_chunks = self.local_chunk_count(next)?;
+        if local_chunks >= old_chunks {
             return Ok(false);
         }
-        self.frame_chunks -= self.value_chunks - chunks;
+        self.frame_chunks -= old_chunks - local_chunks;
         self.value_chunks = chunks;
+        self.outbox_chunks = local_chunks - chunks;
         self.reserved_value_cells = next;
         self.scalar_offsets = Some(offsets);
         self.resume_slots = slots;
@@ -602,12 +674,23 @@ impl FrameLayout {
 
     /// Number of unused value cells before the outbox/context region.
     pub const fn value_padding_cells(&self) -> usize {
-        self.value_chunks * self.config.chunk_cells - self.reserved_value_cells
+        (self.value_chunks * self.config.chunk_cells - self.reserved_value_cells).saturating_sub(
+            match self.return_buffer {
+                Some((cells, _)) => cells,
+                None => 0,
+            },
+        )
     }
 
     /// Number of unused cells at the high end of the outbox allocation.
     pub const fn outbox_padding_cells(&self) -> usize {
-        self.outbox_chunks * self.config.chunk_cells - self.outbox_cells
+        if let Some((cells, _)) = self.return_buffer {
+            (self.value_chunks + self.outbox_chunks) * self.config.chunk_cells
+                - self.reserved_value_cells
+                - cells
+        } else {
+            self.outbox_chunks * self.config.chunk_cells - self.outbox_cells
+        }
     }
 
     /// Physical size from the frame-bottom head up to, but not including, the
@@ -795,13 +878,19 @@ impl FrameLayout {
             });
         }
 
+        Ok(self.outbox_transport_offset(index))
+    }
+
+    /// Callee transport cannot depend on the caller's logical result width.
+    pub(crate) fn outbox_transport_offset(&self, index: usize) -> isize {
+        if let Some((_, prefix)) = self.return_buffer {
+            return self.return_lane_offset(index + prefix);
+        }
         let chunk = index / self.config.chunk_cells;
         let within = index % self.config.chunk_cells;
-        Ok(
-            -((self.route_chunks + chunk + 1) as isize * self.config.stride() as isize)
-                + 1
-                + within as isize,
-        )
+        -((self.route_chunks + chunk + 1) as isize * self.config.stride() as isize)
+            + 1
+            + within as isize
     }
 
     /// Offset of an ABI field from the dispatch-context base head.
@@ -888,6 +977,17 @@ impl FrameLayout {
     }
 
     fn regions_do_not_overlap(&self) -> bool {
+        if let Some((cells, _)) = self.return_buffer {
+            return self.reserved_value_cells + cells
+                <= (self.value_chunks + self.outbox_chunks) * self.config.chunk_cells
+                && self.frame_chunks
+                    == self.value_chunks
+                        + self.aggregate_chunks
+                        + self.outbox_chunks
+                        + self.route_chunks
+                        + self.context_chunks
+                        + usize::from(self.config.bit_pc());
+        }
         let context_start =
             (self.value_chunks + self.aggregate_chunks + self.outbox_chunks + self.route_chunks)
                 * self.config.stride();
@@ -1361,6 +1461,66 @@ mod tests {
         }
         assert!(!layout.context_local_field(AbiField::Condition));
         assert!(!layout.context_local_field(AbiField::Value));
+    }
+
+    #[test]
+    fn right_aligned_results_use_local_padding_before_new_chunks() {
+        for values in [0, 1, 8, 15, 16, 17, 31] {
+            for cells in [0, 1, 8, 16, 17, 32] {
+                let config = AbiConfig::default().with_bit_pc(true);
+                let mut layout = FrameLayout::new(config, values, cells).unwrap();
+                layout
+                    .unify_return_buffer(cells, false, 0, 0, false)
+                    .unwrap();
+                assert_eq!(layout.frame_chunks(), (values + cells).div_ceil(16) + 2);
+                let scalar = (0..values)
+                    .map(|i| layout.frame_offset(FrameSlot::new(i)))
+                    .collect::<BTreeSet<_>>();
+                for i in 0..cells {
+                    let offset = layout.outbox_offset(i).unwrap();
+                    assert_eq!(offset, -1 - (i / 16 * 17 + i % 16) as isize);
+                    assert!(!scalar.contains(&offset));
+                    assert_ne!(offset.rem_euclid(17), 0);
+                }
+                if cells > 0 {
+                    assert_eq!(
+                        layout.scalar_result_offset(),
+                        layout.outbox_offset(0).unwrap()
+                    );
+                }
+                layout
+                    .reserve_compare_slots(&(0..values.min(3)).collect())
+                    .unwrap();
+                layout.set_function_scratch(FunctionScratchLayout::Packet);
+                layout.pack_bit_context_locals(16, true).unwrap();
+                let scalar = (0..values)
+                    .map(|i| layout.frame_offset(FrameSlot::new(i)))
+                    .collect::<BTreeSet<_>>();
+                for i in 0..cells {
+                    assert!(!scalar.contains(&layout.outbox_offset(i).unwrap()));
+                }
+                for i in 0..values.min(3) {
+                    let value = layout.frame_offset(FrameSlot::new(i));
+                    for j in 0..cells {
+                        assert!(
+                            !(value - 1..=value + 2).contains(&layout.outbox_offset(j).unwrap())
+                        );
+                    }
+                }
+            }
+        }
+        let config = AbiConfig::default().with_bit_pc(true);
+        let mut void = FrameLayout::new(config, 8, 0).unwrap();
+        void.unify_return_buffer(0, false, 0, 0, false).unwrap();
+        assert_eq!(void.outbox_chunks(), 0);
+        assert_eq!(void.value_padding_cells(), 8);
+        let mut aggregate = FrameLayout::new(config, 8, 8).unwrap();
+        aggregate
+            .unify_return_buffer(8, false, 0, 0, false)
+            .unwrap();
+        assert_eq!(aggregate.frame_chunks(), void.frame_chunks());
+        assert_eq!(aggregate.outbox_chunks(), 0);
+        assert_eq!(aggregate.value_padding_cells(), 0);
     }
 
     #[test]

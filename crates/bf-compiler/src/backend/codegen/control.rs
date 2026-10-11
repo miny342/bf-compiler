@@ -393,8 +393,7 @@ impl<'a> AbiEmitter<'a> {
         let callee_frame = self.layout(callee)?.frame.clone();
         let stride = self.config.stride();
         let caller_delta = -((callee_frame.frame_chunks() * stride) as isize);
-        let caller_value =
-            Location::Relative(caller_delta + callee_frame.abi_offset(AbiField::Value));
+        let caller_value = Location::Relative(caller_delta + callee_frame.scalar_result_offset());
         let restore = Location::Relative(callee_frame.function_scratch_offset(AbiField::Restore));
 
         match value {
@@ -405,6 +404,8 @@ impl<'a> AbiEmitter<'a> {
                 // or staging through its ABI Value. Globals remain preserved.
                 if matches!(value, Location::Relative(_)) {
                     self.move_location(value, caller_value);
+                } else if callee_frame.unified_returns() {
+                    self.copy_locations(value, caller_value, restore);
                 } else {
                     self.copy_locations(value, callee_value, restore);
                     self.move_location(callee_value, caller_value);
@@ -425,9 +426,15 @@ impl<'a> AbiEmitter<'a> {
                         self.copy_locations_with_zeroed_restore(src, dst, restore);
                     }
                 }
-                self.clear_location(caller_value);
+                if self.clear_return_scalar(callee) {
+                    self.clear_location(caller_value);
+                }
             }
-            None => self.clear_location(caller_value),
+            None => {
+                if self.clear_return_scalar(callee) {
+                    self.clear_location(caller_value);
+                }
+            }
         }
 
         if !self.config.bit_pc() && !self.has_direct_return(callee) {

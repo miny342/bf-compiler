@@ -37,6 +37,7 @@ mod portal_page;
 mod portal_plan;
 mod provenance;
 mod region_emission;
+mod return_buffer;
 mod selection;
 mod static_frames;
 mod transport;
@@ -306,8 +307,11 @@ fn lower_continuations_annotated_with_plans(
                     .callee()
                     .is_some_and(|callee| fixed_functions.contains(&callee))
         });
+    let return_buffers = (options.bit_pc
+        && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"))
+    .then(|| return_buffer::ReturnBufferPlan::new(program));
     let make_layouts = |regions: Option<&RegionPlan>| {
-        let layouts = build_layouts_for_codegen(
+        let mut layouts = build_layouts_for_codegen(
             program,
             config,
             regions,
@@ -315,6 +319,29 @@ fn lower_continuations_annotated_with_plans(
             boundary_nibbles,
             options.static_frames,
         )?;
+        if let Some(plan) = &return_buffers {
+            for (function, layout) in &mut layouts {
+                layout.frame.unify_return_buffer(
+                    plan.outbox_cells.get(function).copied().unwrap_or(0),
+                    plan.scalar_functions.contains(function),
+                    if fixed_functions.contains(function) {
+                        match program.function(*function).unwrap().return_type() {
+                            ValueType::Cell => 1,
+                            ValueType::Array(cells) | ValueType::Aggregate { cells }
+                                if cells > 0 =>
+                            {
+                                cells + plan.aggregate_prefix
+                            }
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    },
+                    plan.aggregate_prefix,
+                    plan.portal_functions.contains(function),
+                )?;
+            }
+        }
         if check_capacity {
             layouts[&program.main()]
                 .frame
@@ -453,6 +480,7 @@ fn lower_continuations_annotated_with_plans(
         config,
         granularity,
     );
+    emitter.return_buffers = return_buffers;
     emitter.nibble_transfer = options.nibble_transfer;
     emitter.inplace_compare = options.inplace_compare;
     emitter.regions = regions.as_ref();
@@ -605,6 +633,7 @@ enum Location {
 struct AbiEmitter<'a> {
     program: &'a ContinuationProgram,
     lifetime: lifetime::Plan<'a>,
+    return_buffers: Option<return_buffer::ReturnBufferPlan>,
     layouts: &'a HashMap<FunctionId, FunctionLayout>,
     static_layout: &'a StaticLayout,
     portal: &'a PortalPlan,
@@ -676,6 +705,7 @@ impl<'a> AbiEmitter<'a> {
         Self {
             program,
             lifetime: lifetime::Plan::new(program),
+            return_buffers: None,
             layouts,
             static_layout,
             portal,

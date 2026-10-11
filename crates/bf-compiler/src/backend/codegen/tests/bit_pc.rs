@@ -655,3 +655,317 @@ fn all_sixteen_bits_and_maximum_continuation_code_execute() {
         b"Z"
     );
 }
+
+#[test]
+fn unified_results_preserve_independent_public_cir_value_and_outbox() {
+    let main = FunctionId::new(0);
+    let scalar = FunctionId::new(1);
+    let pair = FunctionId::new(2);
+    let void = FunctionId::new(3);
+    let slot = Address::Frame(FrameSlot::new(0));
+    let element = |index| Address::ArrayElement {
+        array: AggregateRegion::Outbox,
+        index,
+    };
+    let output = || {
+        vec![
+            FrameInstruction::Output {
+                src: Address::AbiValue,
+            },
+            FrameInstruction::Output { src: element(0) },
+            FrameInstruction::Output { src: element(1) },
+        ]
+    };
+    let p = ContinuationProgram::new_with_globals(
+        main,
+        vec![crate::GlobalDescriptor::cell(GlobalId::new(0))],
+        vec![
+            FunctionDescriptor::new_aggregates(main, vec![], 1, vec![], 2, ValueType::Void, id(1)),
+            FunctionDescriptor::new(scalar, vec![], 1, ValueType::Cell, id(10)),
+            FunctionDescriptor::new_aggregates(
+                pair,
+                vec![],
+                1,
+                vec![],
+                2,
+                ValueType::Aggregate { cells: 2 },
+                id(11),
+            ),
+            FunctionDescriptor::new(void, vec![], 0, ValueType::Void, id(12)),
+        ],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![
+                    FrameInstruction::Set {
+                        dst: element(0),
+                        value: 80,
+                    },
+                    FrameInstruction::Set {
+                        dst: element(1),
+                        value: 81,
+                    },
+                ],
+                Terminator::Call {
+                    callee: scalar,
+                    arguments: vec![],
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                output(),
+                Terminator::Call {
+                    callee: pair,
+                    arguments: vec![],
+                    return_to: id(3),
+                },
+            ),
+            Continuation::new(
+                id(3),
+                main,
+                output(),
+                Terminator::Call {
+                    callee: void,
+                    arguments: vec![],
+                    return_to: id(4),
+                },
+            ),
+            Continuation::new(id(4), main, output(), Terminator::Halt),
+            Continuation::new(
+                id(10),
+                scalar,
+                vec![
+                    FrameInstruction::Copy {
+                        src: Address::Global(GlobalId::new(0)),
+                        dst: slot,
+                    },
+                    FrameInstruction::Set {
+                        dst: slot,
+                        value: 42,
+                    },
+                ],
+                Terminator::Return {
+                    value: Some(ValueOperand::Cell(slot)),
+                },
+            ),
+            Continuation::new(
+                id(11),
+                pair,
+                vec![
+                    FrameInstruction::Copy {
+                        src: Address::Global(GlobalId::new(0)),
+                        dst: slot,
+                    },
+                    FrameInstruction::Set {
+                        dst: element(0),
+                        value: 65,
+                    },
+                    FrameInstruction::Set {
+                        dst: element(1),
+                        value: 66,
+                    },
+                ],
+                Terminator::Return {
+                    value: Some(ValueOperand::Aggregate {
+                        region: AggregateRegion::Outbox,
+                        offset: 0,
+                        cells: 2,
+                    }),
+                },
+            ),
+            Continuation::new(
+                id(12),
+                void,
+                vec![FrameInstruction::Output {
+                    src: Address::Global(GlobalId::new(0)),
+                }],
+                Terminator::Return { value: None },
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(return_buffer::ReturnBufferPlan::new(&p).aggregate_prefix, 1);
+    check(&p, b"");
+}
+
+#[test]
+fn unified_results_share_normal_source_scalar_and_aggregate_inbox() {
+    let p = crate::lower_source_with_options(
+        "struct P { cell a; cell b; cell c; } cell[32] g;\n         P pair(cell n){P p;p.a=n;p.b=g[n];p.c=255;return p;}\n         cell scalar(cell n){return g[n];} void empty(){g[1]=17;}\n         void recurse(cell n){P p=pair(n);output(p.a);output(p.b);output(p.c);\n           output(scalar(n));empty();if(n){recurse(n-1);}output(p.a);}\n         void main(){g[0]=1;g[1]=255;recurse(1);}",
+        crate::ContinuationOptimizationOptions { inline_functions: false, ..Default::default() },
+    ).unwrap().0;
+    let plan = return_buffer::ReturnBufferPlan::new(&p);
+    assert_eq!(plan.aggregate_prefix, 0);
+    assert!(plan.zero_callees.is_empty());
+    check(&p, b"");
+    // Return forwarding spans multiple chunks of reversed result lanes.
+    let p = crate::lower_source_with_options(
+        "cell g; cell[33] make(cell x){cell[33] v;v[0]=x;v[15]=255;v[16]=17;v[32]=x+1;g=x;return v;}
+         cell[33] recurse(cell n){if(n){return recurse(n-1);}return make(255);}
+         void main(){cell[33] v=recurse(2);output(v[0]);output(v[15]);output(v[16]);output(v[32]);}",
+        crate::ContinuationOptimizationOptions { inline_functions: false, ..Default::default() },
+    ).unwrap().0;
+    check(&p, b"");
+}
+
+#[test]
+fn portal_staging_preserves_value_and_shared_void_returns_preserve_other_callers_outbox() {
+    let main = FunctionId::new(0);
+    let helper = FunctionId::new(1);
+    let void = FunctionId::new(2);
+    let slot = Address::Frame(FrameSlot::new(0));
+    let element = Address::ArrayElement {
+        array: AggregateRegion::Outbox,
+        index: 0,
+    };
+    let global = AggregateRegion::Global(GlobalId::new(0));
+    let p = ContinuationProgram::new_with_globals(
+        main,
+        vec![crate::GlobalDescriptor::array(GlobalId::new(0), 32)],
+        vec![
+            FunctionDescriptor::new(main, vec![], 1, ValueType::Void, id(1)),
+            FunctionDescriptor::new_aggregates(
+                helper,
+                vec![],
+                0,
+                vec![],
+                1,
+                ValueType::Void,
+                id(10),
+            ),
+            FunctionDescriptor::new_aggregates(void, vec![], 0, vec![], 2, ValueType::Void, id(12)),
+        ],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![
+                    FrameInstruction::Set {
+                        dst: Address::AbiValue,
+                        value: 77,
+                    },
+                    FrameInstruction::Set {
+                        dst: slot,
+                        value: 3,
+                    },
+                    FrameInstruction::Set {
+                        dst: Address::ArrayElement {
+                            array: global,
+                            index: 3,
+                        },
+                        value: 255,
+                    },
+                ],
+                Terminator::ArrayLoad {
+                    array: global,
+                    index: slot,
+                    destination: slot,
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                vec![
+                    FrameInstruction::Output {
+                        src: Address::AbiValue,
+                    },
+                    FrameInstruction::Output { src: slot },
+                ],
+                Terminator::Call {
+                    callee: void,
+                    arguments: vec![],
+                    return_to: id(3),
+                },
+            ),
+            Continuation::new(
+                id(3),
+                main,
+                vec![FrameInstruction::Output {
+                    src: Address::AbiValue,
+                }],
+                Terminator::Call {
+                    callee: helper,
+                    arguments: vec![],
+                    return_to: id(4),
+                },
+            ),
+            Continuation::new(id(4), main, vec![], Terminator::Halt),
+            Continuation::new(
+                id(10),
+                helper,
+                vec![FrameInstruction::Set {
+                    dst: element,
+                    value: 55,
+                }],
+                Terminator::Call {
+                    callee: void,
+                    arguments: vec![],
+                    return_to: id(11),
+                },
+            ),
+            Continuation::new(
+                id(11),
+                helper,
+                vec![FrameInstruction::Output { src: element }],
+                Terminator::Return { value: None },
+            ),
+            Continuation::new(id(12), void, vec![], Terminator::Return { value: None }),
+        ],
+    )
+    .unwrap();
+    let plan = return_buffer::ReturnBufferPlan::new(&p);
+    assert_eq!(plan.aggregate_prefix, 1);
+    assert!(plan.scalar_functions.contains(&helper));
+    assert_eq!(plan.outbox_cells.get(&void).copied().unwrap_or(0), 0);
+    check(&p, b"");
+}
+
+#[test]
+fn retired_value_header_lane_holds_a_local_across_store_only_portals() {
+    let main = FunctionId::new(0);
+    let slot = |i| Address::Frame(FrameSlot::new(i));
+    let global = AggregateRegion::Global(GlobalId::new(0));
+    let p = ContinuationProgram::new_with_globals(
+        main,
+        vec![crate::GlobalDescriptor::array(GlobalId::new(0), 32)],
+        vec![FunctionDescriptor::new(
+            main,
+            vec![],
+            15,
+            ValueType::Void,
+            id(1),
+        )],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                (0..15)
+                    .map(|i| FrameInstruction::Set {
+                        dst: slot(i),
+                        value: i as u8 + 1,
+                    })
+                    .collect(),
+                Terminator::ArrayStore {
+                    array: global,
+                    index: slot(0),
+                    value: slot(14),
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                (0..15)
+                    .map(|i| FrameInstruction::Output { src: slot(i) })
+                    .collect(),
+                Terminator::Halt,
+            ),
+        ],
+    )
+    .unwrap();
+    check(&p, b"");
+}

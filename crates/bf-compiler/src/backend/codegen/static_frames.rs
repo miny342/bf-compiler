@@ -19,8 +19,8 @@ pub(super) struct StaticFramePlan {
     pub resumes: HashMap<ContinuationId, StaticResume>,
     pub extra_resumes: Vec<StaticResume>,
     return_ids: HashMap<(ContinuationId, FunctionId), ContinuationId>,
-    /// Compact, private return payloads. A leaf's CIR outbox may have zero
-    /// cells when aggregate returns were forwarded from its local storage.
+    /// Legacy byte ABI's private contiguous aggregate results. Bit functions
+    /// stage scalar and aggregate results in their ordinary right-aligned inbox.
     result_bases: HashMap<FunctionId, usize>,
     static_cells: usize,
     dynamic_functions: usize,
@@ -100,7 +100,11 @@ impl StaticFramePlan {
                 .map(|callee| ends[callee])
                 .max()
                 .unwrap_or(0);
-            let result = result_cells(function.return_type());
+            let result = if frame.unified_returns() {
+                0
+            } else {
+                result_cells(function.return_type())
+            };
             let end = bottom
                 .checked_add(cells)
                 .and_then(|end| end.checked_add(frontier_cells))
@@ -463,6 +467,30 @@ impl<'a> AbiEmitter<'a> {
         Ok(())
     }
 
+    /// Ordinary bit frames use one inbox for receiving and staging returns.
+    /// Byte frames retain their private contiguous aggregate payloads.
+    fn fixed_result_position(
+        &self,
+        function: FunctionId,
+        index: usize,
+        scalar: bool,
+    ) -> Result<usize, AbiCodegenError> {
+        let frame = &self.layout(function)?.frame;
+        let fixed = self.fixed.unwrap();
+        if frame.unified_returns() {
+            let offset = if scalar {
+                frame.scalar_result_offset()
+            } else {
+                frame.outbox_transport_offset(index)
+            };
+            Ok(fixed.contexts[&function]
+                .checked_add_signed(offset)
+                .unwrap())
+        } else {
+            Ok(fixed.result_bases[&function] + index)
+        }
+    }
+
     pub(super) fn emit_fixed_return(
         &mut self,
         callee: FunctionId,
@@ -476,7 +504,7 @@ impl<'a> AbiEmitter<'a> {
         let restore = Location::Relative(frame.function_scratch_offset(AbiField::Restore));
         // A known return into another fixed frame can materialize directly
         // into the caller's ABI inbox. Shared-dispatch returns still stage
-        // through the callee Value/private aggregate result buffer.
+        // through the callee inbox (legacy byte ABI: Value/private payload).
         let direct = deliver_directly
             .then(|| self.direct_fixed_result(callee).unwrap())
             .map(|resume| {
@@ -485,9 +513,10 @@ impl<'a> AbiEmitter<'a> {
             });
         let scalar_destination = match direct {
             Some((base, caller)) => Location::Global(
-                base.checked_add_signed(self.layout(caller)?.frame.abi_offset(AbiField::Value))
+                base.checked_add_signed(self.layout(caller)?.frame.scalar_result_offset())
                     .unwrap(),
             ),
+            None if frame.unified_returns() => Location::Relative(frame.scalar_result_offset()),
             None => Location::Relative(frame.abi_offset(AbiField::Value)),
         };
         match value {
@@ -506,26 +535,36 @@ impl<'a> AbiEmitter<'a> {
                 self.clear_location(restore);
                 for index in 0..result_cells(self.function(callee)?.return_type()) {
                     let src = self.value_operand_element_location(operand, index, callee)?;
-                    let dst = Location::Global(match direct {
-                        Some((base, caller)) => base
-                            .checked_add_signed(self.layout(caller)?.frame.outbox_offset(index)?)
+                    let dst = match direct {
+                        Some((base, caller)) => Location::Global(
+                            base.checked_add_signed(
+                                self.layout(caller)?.frame.outbox_offset(index)?,
+                            )
                             .unwrap(),
-                        None => self.fixed.unwrap().result_bases[&callee] + index,
-                    });
+                        ),
+                        None if frame.unified_returns() => {
+                            Location::Relative(frame.outbox_transport_offset(index))
+                        }
+                        None => Location::Global(self.fixed_result_position(callee, index, false)?),
+                    };
                     if matches!(src, Location::Relative(_)) {
                         self.move_location(src, dst);
                     } else {
                         self.copy_locations_with_zeroed_restore(src, dst, restore);
                     }
                 }
-                self.clear_location(Location::Relative(frame.abi_offset(AbiField::Value)));
-                if direct.is_some() {
+                if !frame.unified_returns() {
+                    self.clear_location(Location::Relative(frame.abi_offset(AbiField::Value)));
+                }
+                if direct.is_some() && self.clear_return_scalar(callee) {
                     self.clear_location(scalar_destination);
                 }
             }
             None => {
-                self.clear_location(Location::Relative(frame.abi_offset(AbiField::Value)));
-                if direct.is_some() {
+                if !frame.unified_returns() {
+                    self.clear_location(Location::Relative(frame.abi_offset(AbiField::Value)));
+                }
+                if direct.is_some() && self.clear_return_scalar(callee) {
                     self.clear_location(scalar_destination);
                 }
             }
@@ -533,6 +572,17 @@ impl<'a> AbiEmitter<'a> {
         // Locals are dead after materializing the outgoing result. Clear them
         // once per return body, instead of replicating this frame-sized sweep
         // at every caller's resume gate. Keep the context alive for dispatch.
+        let retained_results = if frame.unified_returns() && !deliver_directly {
+            if self.function(callee)?.return_type() == ValueType::Cell {
+                HashSet::from([frame.scalar_result_offset()])
+            } else {
+                (0..result_cells(self.function(callee)?.return_type()))
+                    .map(|index| frame.outbox_transport_offset(index))
+                    .collect()
+            }
+        } else {
+            HashSet::new()
+        };
         let local_chunks = frame.frame_chunks() - frame.context_chunks();
         let bottom = -((local_chunks * self.config.stride()) as isize);
         for chunk in 0..local_chunks {
@@ -545,6 +595,10 @@ impl<'a> AbiEmitter<'a> {
                     && !frame.resume_local_data(data)
                 {
                     continue; // Keep saved bits; unused padding is already zero.
+                }
+                let offset = head + 1 + data as isize;
+                if retained_results.contains(&offset) {
+                    continue; // Resume consumes the retained outgoing payload.
                 }
                 self.clear(head + 1 + data as isize);
             }
@@ -586,13 +640,17 @@ impl<'a> AbiEmitter<'a> {
         let base = fixed.contexts[&resume.callee];
         self.fixed_context = Some(base);
         // Return already cleared every chunk below the context. The context
-        // stayed live through the dispatch to this gate; retain only Value.
+        // stayed live through dispatch. Only legacy byte Value remains here;
+        // bit results were retained in the shared inbox below the context.
         for chunk in 0..callee_frame.context_chunks() {
             let head = (chunk * self.config.stride()) as isize;
             self.clear(head);
             for data in 0..self.config.chunk_cells() {
                 let offset = head + 1 + data as isize;
-                if delivered || offset != callee_frame.abi_offset(AbiField::Value) {
+                if delivered
+                    || callee_frame.unified_returns()
+                    || offset != callee_frame.abi_offset(AbiField::Value)
+                {
                     self.clear(offset);
                 }
             }
@@ -626,12 +684,18 @@ impl<'a> AbiEmitter<'a> {
                 // Aggregate/void returns establish Value=0 at the callee.
                 // Set that known value locally instead of emitting transport
                 // and decomposition templates for a byte that is always zero.
-                if !scalar_return {
-                    emitter.clear(frame.abi_offset(AbiField::Value));
+                if !scalar_return && emitter.clear_return_scalar(resume.callee) {
+                    emitter.clear(frame.scalar_result_offset());
                 }
-                let scalar_source = base
-                    .checked_add_signed(callee_frame.abi_offset(AbiField::Value))
-                    .unwrap();
+                let scalar_source = if callee_frame.unified_returns() {
+                    emitter.fixed_result_position(resume.callee, 0, true)?
+                } else {
+                    base.checked_add_signed(callee_frame.abi_offset(AbiField::Value))
+                        .unwrap()
+                };
+                let result_sources = (0..resume.cells)
+                    .map(|index| emitter.fixed_result_position(resume.callee, index, false))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let mut deliver = |source, destination| {
                     if emitter.nibble_transfer
                         && caller_base.is_none()
@@ -650,13 +714,10 @@ impl<'a> AbiEmitter<'a> {
                     }
                 };
                 if scalar_return {
-                    deliver(scalar_source, frame.abi_offset(AbiField::Value));
+                    deliver(scalar_source, frame.scalar_result_offset());
                 }
-                for index in 0..resume.cells {
-                    deliver(
-                        fixed.result_bases[&resume.callee] + index,
-                        frame.outbox_offset(index)?,
-                    );
+                for (index, source) in result_sources.into_iter().enumerate() {
+                    deliver(source, frame.outbox_offset(index)?);
                 }
                 Ok(())
             },

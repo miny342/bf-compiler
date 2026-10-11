@@ -46,14 +46,16 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn common_outbox_offset(&self, index: usize) -> isize {
-        let chunk = index / self.config.chunk_cells();
-        let within = index % self.config.chunk_cells();
-        let route_chunks = self
-            .layout(self.program.main())
+        self.layout(self.program.main())
             .expect("main layout")
             .frame
-            .route_chunks();
-        -((route_chunks + chunk + 1) as isize * self.config.stride() as isize) + 1 + within as isize
+            .outbox_transport_offset(index)
+    }
+
+    pub(super) fn clear_return_scalar(&self, callee: FunctionId) -> bool {
+        self.return_buffers
+            .as_ref()
+            .is_none_or(|plan| plan.zero_callees.contains(&callee))
     }
 
     pub(super) fn acquire_branch_temporary(
@@ -85,7 +87,7 @@ impl<'a> AbiEmitter<'a> {
             Address::ArrayElement { array, index } => {
                 self.array_element_location(array, index, function)?
             }
-            Address::AbiValue => Location::Relative(layout.frame.abi_offset(AbiField::Value)),
+            Address::AbiValue => Location::Relative(layout.frame.scalar_result_offset()),
         })
     }
 
