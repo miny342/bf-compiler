@@ -595,11 +595,15 @@ impl<'a> AbiEmitter<'a> {
             // Allocated stack heads are one. A coarse scan reaches the zero
             // bank head on this phase lane without adding headers to frames.
             self.navigation_scan(-(group as isize * stride));
-            self.push_move(ANCHOR_BREADCRUMB);
-            self.adjust(255);
-            self.push_move(ANCHOR_GUIDE - ANCHOR_BREADCRUMB);
-            self.navigation_scan(-stride);
-            self.push_move(-ANCHOR_GUIDE);
+            let mut offset = 0;
+            for level in self.anchor_levels.clone() {
+                self.push_move(level.breadcrumb - offset);
+                self.adjust(255);
+                self.push_move(level.guide - level.breadcrumb);
+                self.navigation_scan(-(level.step as isize * stride));
+                offset = level.guide;
+            }
+            self.push_move(-offset);
         }
         self.push_move(position as isize - canonical as isize);
         self.position = 0;
@@ -637,12 +641,16 @@ impl<'a> AbiEmitter<'a> {
             self.navigation_scan(stride);
             self.push_move(-(context_chunks as isize * stride));
         } else {
-            // Find and consume the phase breadcrumb, then scan to the first
-            // free stack head on that lane and step back to this context.
-            self.push_move(ANCHOR_BREADCRUMB);
-            self.navigation_scan(stride);
-            self.adjust(1);
-            self.push_move(-ANCHOR_BREADCRUMB);
+            // Recover the phase from high digits to low digits. Each short
+            // scan consumes the breadcrumb left before that digit was erased.
+            let mut offset = 0;
+            for level in self.anchor_levels.clone().into_iter().rev() {
+                self.push_move(level.breadcrumb - offset);
+                self.navigation_scan(level.step as isize * stride);
+                self.adjust(1);
+                offset = level.breadcrumb;
+            }
+            self.push_move(-offset);
             let coarse = group as isize * stride;
             self.push_move(coarse);
             self.navigation_scan(coarse);

@@ -381,7 +381,7 @@ fn lower_continuations_annotated_with_plans(
             let mut changed = false;
             let header = std::env::var("BFC_EVAL_HEADER_LOCALS").as_deref() != Ok("0")
                 && std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() != Ok("0");
-            let pc_locals = std::env::var("BFC_EVAL_PC_LOCALS").unwrap_or_default();
+            let pc_locals = std::env::var("BFC_EVAL_PC_LOCALS").unwrap_or_else(|_| "1".into());
             for (function, layout) in &mut layouts {
                 changed |= if header {
                     let bits = if packing == "header" {
@@ -389,13 +389,12 @@ fn lower_continuations_annotated_with_plans(
                     } else {
                         dispatch_encoding.bit_width
                     };
-                    // Shrinking a dynamic activation changes its Anchor16
-                    // phase. A wrap from phase zero to fifteen can increase
-                    // fine scan iterations despite a shorter stack. Keep the
-                    // previous placement on that route unless explicitly
-                    // evaluating it; fixed contexts use direct navigation.
+                    // Reuse retired PC fields even on dynamic Anchor16 routes.
+                    // Phase wraps can cost short scans, but smaller frames
+                    // reduce coarse scans at every recursive depth. "auto"
+                    // retains the former conservative policy for evaluation.
                     let extra_pc_fields = pc_locals == "1"
-                        || (pc_locals != "0"
+                        || (pc_locals == "auto"
                             && (!options.anchor_bank || fixed_functions.contains(function)));
                     if extra_pc_fields {
                         layout.frame.pack_bit_context_locals(bits)?
@@ -540,6 +539,34 @@ const ROUTE_OFFSET_LOW: usize = 0;
 // Separate lanes distinguish the canonical anchor from the return phase.
 const ANCHOR_BREADCRUMB: isize = 1;
 const ANCHOR_GUIDE: isize = 2;
+
+/// Resolve one digit of the phase within the sixteen-anchor bank. Each level
+/// has immutable guide flags and a private return breadcrumb; the coarse
+/// stack heads remain untouched. The legacy sixteen-way scan is one level.
+#[derive(Clone, Copy)]
+struct AnchorLevel {
+    step: usize,
+    radix: usize,
+    breadcrumb: isize,
+    guide: isize,
+}
+
+fn anchor_levels(radix: usize) -> Vec<AnchorLevel> {
+    assert!(matches!(radix, 2 | 4 | 16));
+    let mut levels = Vec::new();
+    let mut step = 1;
+    while step < 16 {
+        let breadcrumb = ANCHOR_BREADCRUMB + 2 * levels.len() as isize;
+        levels.push(AnchorLevel {
+            step,
+            radix,
+            breadcrumb,
+            guide: breadcrumb + ANCHOR_GUIDE - ANCHOR_BREADCRUMB,
+        });
+        step *= radix;
+    }
+    levels
+}
 const ROUTE_OFFSET_HIGH: usize = 1;
 const ROUTE_VALUE: usize = 2;
 const ROUTE_ACCESSOR_LOW: usize = 3;
@@ -587,6 +614,7 @@ struct AbiEmitter<'a> {
     region_loops: Vec<(ContinuationId, Location)>,
     direct_regions: DirectRegionState,
     nibble_transfer: bool,
+    anchor_levels: Vec<AnchorLevel>,
     /// Proven only at a consumed bit dispatch leaf. Any PC write invalidates
     /// this fact conservatively, including writes in captured alternate paths.
     bit_pc_packet_zero: bool,
@@ -645,6 +673,13 @@ impl<'a> AbiEmitter<'a> {
             region_loops: Vec::new(),
             direct_regions: DirectRegionState::default(),
             nibble_transfer: false,
+            anchor_levels: anchor_levels(match std::env::var("BFC_EVAL_ANCHOR_RADIX").as_deref() {
+                Ok("2") => 2,
+                Ok("4") => 4,
+                Ok("16" | "0") => 16,
+                _ if config.bit_pc() => 4,
+                _ => 16,
+            }),
             bit_pc_packet_zero: false,
             bit_portal_cells: None,
             bit_route_bias: 0,

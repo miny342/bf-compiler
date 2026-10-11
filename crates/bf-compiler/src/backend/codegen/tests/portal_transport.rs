@@ -2,6 +2,110 @@
 use super::*;
 
 #[test]
+fn hierarchical_anchor_round_trips_preserve_every_phase_and_breadcrumb() {
+    let program = crate::lower_source("cell g; void main() {}").unwrap();
+    let config = AbiConfig::default();
+    let layouts = build_layouts(&program, config).unwrap();
+    let storage = StaticLayout::new_with_anchor_bank(config, program.globals(), true).unwrap();
+    let portal = PortalPlan::new(&program).unwrap();
+    let (bank, group) = storage.anchor_bank();
+    let global = storage.scalar_position(GlobalId::new(0)).unwrap();
+    for radix in [16, 4, 2] {
+        for depth in (2..=17).chain([31, 32, 127, 128, 255, 256]) {
+            for context_chunks in [1, 2] {
+                let mut e = AbiEmitter::new(
+                    &program,
+                    &layouts,
+                    &storage,
+                    &portal,
+                    config,
+                    ProfileGranularity::Abi,
+                );
+                e.anchor_levels = anchor_levels(radix);
+                e.initialize_anchor_bank();
+                for chunk in 0..depth {
+                    e.set((bank + (group + chunk) * config.stride()) as isize, 1);
+                }
+                let context = bank + (group + depth - context_chunks) * config.stride();
+                e.set(context as isize + 1, 173);
+                e.move_to(context as isize);
+                e.position = 0;
+                let mut expected = Vec::new();
+                for value in 1..=3 {
+                    e.emit_context_to_global(global, context_chunks);
+                    e.adjust(1);
+                    e.emit_operation(AnnotatedBfOperation::Output);
+                    e.emit_global_to_context(global, context_chunks);
+                    e.move_to(1);
+                    e.emit_operation(AnnotatedBfOperation::Output);
+                    e.move_to(0);
+                    expected.extend([value, 173]);
+                }
+                // Check immutable guides, restored breadcrumbs, and bank heads
+                // after several crossings, including a second context geometry.
+                for phase in 0..group {
+                    let head = (bank + phase * config.stride()) as isize - context as isize;
+                    e.move_to(head);
+                    e.emit_operation(AnnotatedBfOperation::Output);
+                    expected.push(0);
+                    for level in e.anchor_levels.clone() {
+                        e.move_to(head + level.breadcrumb);
+                        e.emit_operation(AnnotatedBfOperation::Output);
+                        expected.push(1);
+                        e.move_to(head + level.guide);
+                        e.emit_operation(AnnotatedBfOperation::Output);
+                        expected.push(u8::from(phase / level.step % level.radix != 0));
+                    }
+                }
+                let source = optimize_annotated_bf(&AnnotatedBfProgram::new(e.output, e.sites))
+                    .profile_artifact(true)
+                    .source;
+                let mut counters = None;
+                for disabled in [false, true] {
+                    let result = bf_interpreter::run_with_options(
+                        source.as_bytes(),
+                        &[],
+                        bf_interpreter::RunOptions {
+                            collect_stats: true,
+                            disable_clear: disabled,
+                            disable_scan: disabled,
+                            disable_transfer: disabled,
+                            disable_countdown: disabled,
+                            disable_remote_transfer: disabled,
+                            disable_compare: disabled,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(result.output, expected, "radix={radix} depth={depth}");
+                    let counts = (
+                        result.stats.executed_instructions,
+                        result.stats.executed_rle_instructions,
+                        result.stats.max_pointer,
+                    );
+                    if let Some(previous) = counters {
+                        assert_eq!(counts, previous);
+                    }
+                    counters = Some(counts);
+                    if !disabled {
+                        let phase = (group + depth - 1) % group;
+                        let digits: usize = anchor_levels(radix)
+                            .iter()
+                            .map(|level| phase / level.step % level.radix)
+                            .sum();
+                        let coarse = (group + depth - 1) / group;
+                        assert_eq!(
+                            result.stats.optimization.scan_steps,
+                            (3 * 2 * (coarse + digits)) as u64
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn page_selectors_materialize_outward_and_return_digits_for_every_byte() {
     let program = crate::lower_source("void main() {}").unwrap();
     let config = AbiConfig::default();

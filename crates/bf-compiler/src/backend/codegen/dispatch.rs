@@ -221,14 +221,17 @@ impl<'a> AbiEmitter<'a> {
         let stride = self.config.stride();
         let (bank, group) = self.static_layout.anchor_bank();
         if group > 1 {
-            // All heads stay zero. Only the canonical guide is zero; all
-            // breadcrumbs start at one and one becomes zero during a crossing.
+            // Each guide is zero when its phase digit is zero. Every
+            // breadcrumb starts at one; one per level marks the return path.
+            let levels = self.anchor_levels.clone();
             for phase in 0..group {
                 let anchor = (bank + phase * stride) as isize;
-                if phase != 0 {
-                    self.set_raw(anchor + ANCHOR_GUIDE, 1);
+                for level in &levels {
+                    if phase / level.step % level.radix != 0 {
+                        self.set_raw(anchor + level.guide, 1);
+                    }
+                    self.set_raw(anchor + level.breadcrumb, 1);
                 }
-                self.set_raw(anchor + ANCHOR_BREADCRUMB, 1);
             }
         }
     }
