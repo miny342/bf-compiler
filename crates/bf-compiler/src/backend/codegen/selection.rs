@@ -16,6 +16,14 @@ pub(super) enum EmptyBitBranches {
     PreserveDepth,
 }
 
+/// A selector normally creates its else flag. Dispatch can consume the
+/// already-live packet head instead, avoiding a clear/reinitialize pair.
+#[derive(Clone, Copy)]
+pub(super) struct BitTreeFlag {
+    pub(super) offset: isize,
+    pub(super) live: bool,
+}
+
 impl AbiEmitter<'_> {
     /// Select sorted codes using Boolean cells (0/1), with `first_bit` naming
     /// the least significant bit. The leaf owns clearing a pruned suffix and
@@ -25,25 +33,41 @@ impl AbiEmitter<'_> {
         entries: &[(u16, T)],
         remaining: u8,
         first_bit: isize,
-        flag: isize,
+        flag: BitTreeFlag,
         empty: EmptyBitBranches,
         leaf: &mut impl FnMut(&mut Self, Option<(u16, T)>, u8) -> Result<(), AbiCodegenError>,
     ) -> Result<(), AbiCodegenError> {
         if (matches!(empty, EmptyBitBranches::Prune) && entries.is_empty()) || remaining == 0 {
             return leaf(self, entries.first().copied(), remaining);
         }
+        let BitTreeFlag {
+            offset: flag,
+            live: flag_live,
+        } = flag;
         let bit = remaining - 1;
         let split = entries.partition_point(|&(code, _)| code & (1_u16 << bit) == 0);
         let (zero, one) = entries.split_at(split);
         let counter = first_bit + isize::from(bit);
         self.move_to(flag);
-        self.adjust(1);
+        if !flag_live {
+            self.adjust(1);
+        }
         self.move_to(counter);
         let yes = self.capture(|e| {
             e.adjust(255);
             e.move_to(flag);
             e.adjust(255);
-            e.emit_consuming_bit_tree(one, bit, first_bit, flag, empty, leaf)?;
+            e.emit_consuming_bit_tree(
+                one,
+                bit,
+                first_bit,
+                BitTreeFlag {
+                    offset: flag,
+                    live: false,
+                },
+                empty,
+                leaf,
+            )?;
             e.move_to(counter);
             Ok(())
         })?;
@@ -51,7 +75,17 @@ impl AbiEmitter<'_> {
         self.move_to(flag);
         let no = self.capture(|e| {
             e.adjust(255);
-            e.emit_consuming_bit_tree(zero, bit, first_bit, flag, empty, leaf)?;
+            e.emit_consuming_bit_tree(
+                zero,
+                bit,
+                first_bit,
+                BitTreeFlag {
+                    offset: flag,
+                    live: false,
+                },
+                empty,
+                leaf,
+            )?;
             e.move_to(flag);
             Ok(())
         })?;

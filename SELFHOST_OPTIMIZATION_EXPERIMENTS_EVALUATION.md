@@ -570,3 +570,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-12: Rust bit-PC実験の通常関数Restore/PcLow/Branch固定予約を撤去しconsume済みPC packetへ一時化、portal protocolは別helperで維持。最大14 local lanes。b920c9f比8条件RLE−0.038〜−1.038%、native op減、展開BF＋0.004〜＋0.400%。selfhost未変更。評価: optimize_logs/RUST_BIT_PC_FUNCTION_SCRATCH_EVALUATION_20261012.md。
 
 2026-10-12: Rust bit-PC実験で通常関数Value/outboxを右詰め共有bufferへ統合、local余りを優先し固定関数private payloadも撤去。void返却幅0、最終CIRで受取幅を再計算、公開CIRの独立Valueはbuffer内互換laneで維持。ebc08b0比8条件すべてRLE/native op/BF減、compiler RLE最大−5.919%、3 options ON/fixed−0.384%。selfhost未変更。評価: optimize_logs/RUST_BIT_PC_UNIFIED_OUTBOX_EVALUATION_20261012.md。
+
+2026-10-12: Rust bit-PC実験の通常context chunkを撤去し、必要幅resume PC（最大16bit）＋zero＋余りlocalへ統合、frontier dispatcherのhead/else共用・zero unwindを採用。715efe0比compiler通常RLE−8.27%/−8.21%、3 options ON−0.68%/−0.61%、native op全8条件減、arena dynamic/ONだけRLE＋0.11%。portal protocolは別配置、selfhost未変更。評価: optimize_logs/RUST_BIT_PC_FRONTIER_ABI_EVALUATION_20261012.md。

@@ -35,12 +35,14 @@ pub(super) struct DirectCall {
     pub setup: DirectCallSetup,
     pub body: Vec<AnnotatedBfInstruction>,
     pub position: isize,
+    pub frontier_origin: bool,
 }
 
 pub(super) struct DirectResume {
     pub delivered: bool,
     pub body: Vec<AnnotatedBfInstruction>,
     pub position: isize,
+    pub frontier_origin: bool,
 }
 
 fn limits() -> (usize, usize, usize) {
@@ -153,11 +155,13 @@ impl<'a> AbiEmitter<'a> {
         let previous_bindings = std::mem::replace(&mut self.direct_regions.bindings, bindings);
         let previous = self.fixed_context;
         let previous_position = self.position;
+        let previous_frontier = self.frontier_origin;
         let previous_depth = self.branch_temporary_depth;
         let previous_loops = std::mem::take(&mut self.region_loops);
         self.fixed_context = base;
         // This detached body runs after the prologue migrates to the callee.
         self.position = 0;
+        self.frontier_origin = self.config.frontier();
         self.branch_temporary_depth = 0;
         self.direct_regions.depth += 1;
         self.direct_regions.returns.push(known);
@@ -167,10 +171,12 @@ impl<'a> AbiEmitter<'a> {
             })
         });
         let position = self.position;
+        let frontier_origin = self.frontier_origin;
         let return_state = self.direct_regions.returns.pop().unwrap();
         self.direct_regions.depth -= 1;
         self.fixed_context = previous;
         self.position = previous_position;
+        self.frontier_origin = previous_frontier;
         self.branch_temporary_depth = previous_depth;
         self.region_loops = previous_loops;
         self.direct_regions.bindings = previous_bindings;
@@ -189,6 +195,7 @@ impl<'a> AbiEmitter<'a> {
                 },
                 body,
                 position,
+                frontier_origin,
             }))
         } else {
             // No prologue has been emitted yet. The caller will generate the
@@ -469,10 +476,12 @@ impl<'a> AbiEmitter<'a> {
         let known = self.direct_regions.returns.pop().unwrap();
         let previous = self.fixed_context;
         let previous_position = self.position;
+        let previous_frontier = self.frontier_origin;
         let previous_depth = self.branch_temporary_depth;
         let previous_loops = std::mem::take(&mut self.region_loops);
         let previous_bindings = std::mem::take(&mut self.direct_regions.bindings);
         self.position = 0;
+        self.frontier_origin = self.config.frontier();
         self.branch_temporary_depth = 0;
         let body = self.capture(|e| {
             e.with_profile_site("abi", "abi.region.return", "direct caller resume", |e| {
@@ -488,9 +497,11 @@ impl<'a> AbiEmitter<'a> {
             })
         });
         let position = self.position;
+        let frontier_origin = self.frontier_origin;
         // Alternate region terminal cases still begin in the callee context.
         self.fixed_context = previous;
         self.position = previous_position;
+        self.frontier_origin = previous_frontier;
         self.branch_temporary_depth = previous_depth;
         self.region_loops = previous_loops;
         self.direct_regions.bindings = previous_bindings;
@@ -515,6 +526,7 @@ impl<'a> AbiEmitter<'a> {
             delivered,
             body,
             position,
+            frontier_origin,
         }))
     }
 

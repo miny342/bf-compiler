@@ -214,6 +214,7 @@ impl<'a> AbiEmitter<'a> {
             if let Some(direct) = direct {
                 emitter.output.extend(direct.body);
                 emitter.position = direct.position;
+                emitter.frontier_origin = direct.frontier_origin;
             }
             Ok(())
         })
@@ -259,7 +260,13 @@ impl<'a> AbiEmitter<'a> {
         // anchor-to-frontier normalization must still return to the caller.
         // Returned frame data is zero, so writing the future parameter region
         // before allocation is safe.
-        let restore = Location::Relative(self.function_scratch_offset(caller, AbiField::Restore)?);
+        let restore = Location::Relative(if self.config.frontier() {
+            // Arguments may occupy padding in the consumed caller packet.
+            // Borrow the future callee's free packet instead, beyond all params.
+            callee_context_delta + 5
+        } else {
+            self.function_scratch_offset(caller, AbiField::Restore)?
+        });
         if !arguments.is_empty() {
             self.clear_location(restore);
         }
@@ -319,7 +326,8 @@ impl<'a> AbiEmitter<'a> {
 
         // Initialize protocol fields without erasing parameters transported
         // into the ordinary context's newly packed scalar lanes.
-        for field in AbiField::ALL {
+        let frontier = self.config.frontier();
+        for field in AbiField::ALL.into_iter().filter(|_| !frontier) {
             if callee_frame.context_local_field(field)
                 || callee_frame.function_field_relocated(field)
             {
@@ -378,6 +386,7 @@ impl<'a> AbiEmitter<'a> {
                 emitter.move_to(0);
                 emitter.output.extend(direct.body);
                 emitter.position = direct.position;
+                emitter.frontier_origin = direct.frontier_origin;
             } else {
                 emitter.set_known_return_pc(callee)?;
             }
@@ -455,8 +464,18 @@ impl<'a> AbiEmitter<'a> {
             -(((callee_frame.frame_chunks() - callee_frame.context_chunks()) * stride) as isize);
         for chunk in 0..callee_frame.frame_chunks() {
             let head = frame_bottom + (chunk * stride) as isize;
-            self.clear(head);
+            if !(self.config.frontier() && chunk == 0 && !self.has_direct_return(callee)) {
+                self.clear(head);
+            }
             for data in 0..self.config.chunk_cells() {
+                if self.config.frontier() && chunk < callee_frame.resume_chunks() {
+                    let logical = chunk * self.config.chunk_cells() + data;
+                    if logical >= usize::from(self.dispatch_encoding.bit_width)
+                        && !callee_frame.resume_local_data(logical)
+                    {
+                        continue; // Reserved zero and unused padding are always zero.
+                    }
+                }
                 if self.config.bit_pc()
                     && chunk == 0
                     && data >= usize::from(self.dispatch_encoding.bit_width)
@@ -481,12 +500,25 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn set_next_pc(&mut self, id: ContinuationId) -> Result<(), AbiCodegenError> {
         if self.config.bit_pc() {
-            let head = self.config.stride() as isize;
+            let packet_zero = self.bit_pc_packet_zero;
+            let head = if self.config.frontier() {
+                0
+            } else {
+                self.config.stride() as isize
+            };
             if self.bit_pc_packet_zero {
                 self.set_bit_code_raw(head, id);
                 self.move_to(0);
             } else {
                 self.set_bit_code(head, id);
+            }
+            if self.config.frontier() {
+                if packet_zero {
+                    self.move_to(0);
+                    self.adjust(1);
+                } else {
+                    self.set(0, 1);
+                }
             }
             return Ok(());
         }
@@ -498,7 +530,16 @@ impl<'a> AbiEmitter<'a> {
     pub(super) fn set_pc_raw(&mut self, context_base: isize, id: ContinuationId) {
         let config = self.config;
         if config.bit_pc() {
-            self.set_bit_code_raw(context_base + config.stride() as isize, id);
+            let head = context_base
+                + if config.frontier() {
+                    0
+                } else {
+                    config.stride() as isize
+                };
+            self.set_bit_code_raw(head, id);
+            if config.frontier() {
+                self.set_raw(head, 1);
+            }
             return;
         }
         let id = self.dispatch_encoding.encode(id);
@@ -521,9 +562,21 @@ impl<'a> AbiEmitter<'a> {
     ) {
         if self.config.bit_pc() && low == AbiField::NextPcLow {
             self.set_bit_code_to_zero(
-                Location::Relative(context_base + self.config.stride() as isize),
+                Location::Relative(
+                    context_base
+                        + if self.config.frontier() {
+                            0
+                        } else {
+                            self.config.stride() as isize
+                        },
+                ),
                 id,
             );
+            if self.config.frontier() {
+                self.move_to(context_base);
+                self.adjust(1);
+                self.move_to(0);
+            }
             return;
         }
         let id = self.dispatch_encoding.encode(id);

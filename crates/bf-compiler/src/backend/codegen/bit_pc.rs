@@ -1,14 +1,16 @@
-//! Experimental bit PCs. Dynamic calls reuse the consumed frontier packet as
-//! the callee's bottom resume record; return exposes that record without copying.
+//! Experimental bit PCs. Ordinary bodies execute at the first free chunk
+//! head F, with no persistent context chunk. A goto writes an allocated PC
+//! packet at F; dispatch consumes its bits and allocation head, restoring F.
+//! Calls reuse F as the callee's saved resume record. Return clears callee
+//! locals and exposes that record without copying its PC.
 //!
-//! Bits live in one 16-cell chunk immediately above the ABI context. Its head
-//! is the reusable else flag. Old brackets unwind in a zero chunk three strides
-//! above the destination context, then a shared tail restores the ABI origin.
-//! Dynamic contexts use free tape; fixed contexts reserve their frontier at
-//! compile time. Portal headers keep their original one-chunk layout.
-//! The outer loop normally tests the allocated context head. Calls and portal
-//! pushes already set that head, and return keeps it live through resume gates.
-//! Halt/abort clear it; no further stack navigation occurs after termination.
+//! The selector uses q = packet head + stride as its bookkeeping origin.
+//! Leaves rebase onto packet head + 2 * stride so old bit/else brackets close
+//! in the free chunk following the outgoing packet. The shared tail restores
+//! its head. Fixed activations reserve this free window at compile time.
+//! Portal requests retain an independent allocated metadata header, one
+//! chunk above their saved resume record. Their current PC follows that header.
+//! BFC_EVAL_FRONTIER_ABI=0 retains the older context-based experiment.
 
 use super::dispatch::DispatchEntry;
 use super::*;
@@ -89,18 +91,25 @@ impl<'a> AbiEmitter<'a> {
         // The consumed caller packet becomes a saved resume chunk. A second
         // chunk supplies the accessor ABI/zero return-value cell, followed by
         // its disposable current PC packet on otherwise free tape.
-        self.move_to(stride);
+        let resume_head = if self.config.frontier() { 0 } else { stride };
+        self.move_to(resume_head);
         self.adjust(1);
-        self.set_bit_code_raw(stride, site.resume);
-        self.move_to(2 * stride);
+        self.set_bit_code_raw(resume_head, site.resume);
+        let portal_head = resume_head + stride;
+        self.move_to(portal_head);
         self.adjust(1);
         if !self.head_active {
             let active = self.current_abi_offset(AbiField::Active)?;
-            self.move_to(2 * stride + active);
+            self.move_to(portal_head + active);
             self.adjust(1);
         }
-        self.migrate_context(2 * stride);
+        self.migrate_context(portal_head);
+        self.frontier_origin = false;
         self.set_bit_code_raw(stride, site.accessor);
+        if self.config.frontier() {
+            self.move_to(stride);
+            self.adjust(1);
+        }
         self.move_to(0);
         Ok(())
     }
@@ -111,10 +120,9 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         let (region, function) = accessor.bit_context.expect("bit portal origin");
         self.fixed_context = self.bit_portal_fixed_context(accessor);
-        let stride = self.config.stride() as isize;
         if matches!(region, AggregateRegion::Global(_)) {
             let previous = self.bit_route_bias;
-            self.bit_route_bias = -2 * stride;
+            self.bit_route_bias = -self.bit_portal_context_delta();
             let digits = self.use_bit_portal_digits(accessor);
             let result = self.move_global_portal_request_fields_with_digits(region, false, digits);
             self.bit_route_bias = previous;
@@ -125,7 +133,9 @@ impl<'a> AbiEmitter<'a> {
         }
         let location = self.portal_base_location(region, function)?;
         let portal = match location {
-            Location::Relative(offset) => Location::Relative(offset - 2 * stride),
+            Location::Relative(offset) => {
+                Location::Relative(offset - self.bit_portal_context_delta())
+            }
             global => global,
         };
         match portal {
@@ -161,7 +171,10 @@ impl<'a> AbiEmitter<'a> {
                 self.migrate_context(-offset);
             }
         }
-        self.pop_bit_portal_frame(load)
+        if load && self.config.frontier() {
+            self.deliver_bit_portal_response(accessor)?;
+        }
+        self.pop_bit_portal_frame(load && !self.config.frontier())
     }
 
     pub(super) fn move_bit_portal_value_to_stack(
@@ -211,8 +224,11 @@ impl<'a> AbiEmitter<'a> {
             self.clear(self.current_abi_offset(AbiField::Active)?);
         }
         self.clear(0);
-        self.clear(-stride); // Saved PC head becomes the dispatch else flag.
-        self.migrate_context(-2 * stride);
+        if !self.config.frontier() {
+            self.clear(-stride);
+        }
+        self.migrate_context(-self.bit_portal_context_delta());
+        self.frontier_origin = self.config.frontier();
         Ok(())
     }
 
@@ -220,6 +236,12 @@ impl<'a> AbiEmitter<'a> {
         let entries = self.bit_dispatch_entries();
         let body = self.capture(|emitter| {
             emitter.move_to(0);
+            if emitter.config.frontier() {
+                // Its live allocation head supplies the first else flag.
+                // Both selected branches consume it before entering a body.
+                emitter.move_to(emitter.config.stride() as isize);
+                emitter.position = 0;
+            }
             emitter.with_profile_attributes(
                 "abi",
                 "abi.dispatch.bits",
@@ -285,10 +307,33 @@ impl<'a> AbiEmitter<'a> {
         entries
     }
 
+    pub(super) fn bit_portal_context_delta(&self) -> isize {
+        (if self.config.frontier() { 1 } else { 2 } * self.config.stride()) as isize
+    }
+
+    pub(super) fn deliver_bit_portal_response(
+        &mut self,
+        accessor: PortalAccessor,
+    ) -> Result<(), AbiCodegenError> {
+        let (region, function) = accessor.bit_context.expect("bound portal");
+        let layout = self.layout(function)?;
+        let response = if matches!(region, AggregateRegion::Global(_)) {
+            layout.frame.route_offset(ROUTE_VALUE)?
+        } else {
+            layout
+                .frame
+                .frame_offset(layout.portal_response.expect("load response slot"))
+        };
+        let destination = response - self.bit_portal_context_delta();
+        let value = self.current_abi_offset(AbiField::Value)?;
+        self.move_value(value, destination);
+        Ok(())
+    }
+
     pub(super) fn bit_portal_fixed_context(&self, accessor: PortalAccessor) -> Option<usize> {
-        accessor
-            .bit_origin
-            .map(|function| self.fixed.unwrap().contexts[&function] + 2 * self.config.stride())
+        accessor.bit_origin.map(|function| {
+            self.fixed.unwrap().contexts[&function] + self.bit_portal_context_delta() as usize
+        })
     }
 
     fn emit_bit_tree(
@@ -300,12 +345,30 @@ impl<'a> AbiEmitter<'a> {
         self.emit_consuming_bit_tree(
             entries,
             remaining,
-            stride + 1,
-            stride,
+            if self.config.frontier() {
+                1 - stride
+            } else {
+                stride + 1
+            },
+            selection::BitTreeFlag {
+                offset: if self.config.frontier() {
+                    -stride
+                } else {
+                    stride
+                },
+                live: self.config.frontier(),
+            },
             selection::EmptyBitBranches::Prune,
             &mut |e, entry, remaining| {
                 if let Some((_, entry)) = entry {
-                    e.move_to(0);
+                    if e.config.frontier() {
+                        let portal = matches!(entry, DispatchEntry::PortalAccessor(_));
+                        e.move_to(if portal { -2 * stride } else { -stride });
+                        e.position = 0;
+                        e.frontier_origin = !portal;
+                    } else {
+                        e.move_to(0);
+                    }
                     e.bit_pc_packet_zero = true;
                     e.with_profile_site(
                         "abi",
@@ -317,10 +380,25 @@ impl<'a> AbiEmitter<'a> {
                     // Consume invalid codes too: every leaf must satisfy the same
                     // zero landing contract before closing the old bit brackets.
                     for bit in 0..remaining {
-                        e.clear(stride + 1 + isize::from(bit));
+                        e.clear(if e.config.frontier() {
+                            1 - stride + isize::from(bit)
+                        } else {
+                            stride + 1 + isize::from(bit)
+                        });
                     }
                 }
-                e.move_to(2 * stride);
+                let landing = if e.config.frontier() {
+                    if entry.is_none() {
+                        stride
+                    } else if e.frontier_origin {
+                        2 * stride
+                    } else {
+                        3 * stride
+                    }
+                } else {
+                    2 * stride
+                };
+                e.move_to(landing);
                 e.position = 0;
                 Ok(())
             },

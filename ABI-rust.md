@@ -1308,3 +1308,29 @@ request/returnの共有とdispatch追加費用は[共有portal評価](optimize_l
 配置の基本回帰は`frame_layout.rs`と`static_layout.rs`のunit test、call/returnとglobal routerを
 含む生成BFの回帰は`backend/codegen/tests.rs`にある。上の数式の対象はlayoutに残ったstorageであり、
 IR上でscalar化・inline化・slot再利用されたsource変数に独立の領域が必ず残るという意味ではない。
+
+
+## Rust bit-PC実験のfrontier規約（2026-10-12）
+
+`--experimental-bit-pc`では通常関数の独立ABI context chunkを確保しない。
+本体の原点はfirst free head `F`。bottomにはprivate dispatch entry数に必要なresume bits
+（最大16bit）、直後に常時zero 1 cell、残りdata lanesにはlocal/internal temporaryを置く。
+13bitなら`head | resume[13] | zero | local[2]`が1 chunk、16bitなら次chunkへzeroとlocalを置く。
+chunk幅はflag＋16 data cellsのままで、headはlogical cellとして使わない。
+
+next PCは`F`に書いてhead=1にし、dispatcherはそのheadとbitsをconsumeして本体を実行する。
+headは最初のelse flagにも共用する。論理的な受渡flagはpacket直後のfree headで、
+古いtree/regionの括弧はoutgoing packet右のzero windowで閉じ、共通tailでpacket headへ合わせる。
+callはcallerの`F`をcallee saved resumeとして使い、returnはlocalsをclearしてそのpacketを露出する。
+動的returnにresume PC copyは不要。固定calleeはcaller別gateへ向けfree packetへPCを搬送する。
+Halt/Abortはfree head=0で終了する。返値は前段で統合した右詰め共通outboxを使う。
+
+通常の比較・Restore・region selectorはconsume済みcurrent packetの短命セルを使う。
+引数copyのRestoreだけはfuture callee packetへ置き、resume paddingのparameterと重ねない。
+portal metadata/page/payloadのlayoutは別protocolとして維持し、temporary headerを積む。
+global portalの応答は消費済みroute Value lane、local portalの応答は関数のtemporaryへ渡す。
+Anchor navigationはordinary `F`とtemporary portal headerの原点を区別する。
+
+byte-PC既定経路とselfhost ABIはこの実験の対象外。
+`BFC_EVAL_FRONTIER_ABI=0`で旧context版を比較できる。
+[必要幅resume packing・frontier実装の評価](optimize_logs/RUST_BIT_PC_FRONTIER_ABI_EVALUATION_20261012.md)。

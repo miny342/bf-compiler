@@ -945,7 +945,20 @@ impl<'a> AbiEmitter<'a> {
             "abi.portal.resume.deliver",
             |emitter| {
                 if let PortalOperation::Load { destination } = site.operation {
-                    let source = Location::Relative(frame.abi_offset(AbiField::Value));
+                    let source = Location::Relative(if emitter.config.frontier() {
+                        if matches!(site.region, AggregateRegion::Global(_)) {
+                            frame.route_offset(ROUTE_VALUE)?
+                        } else {
+                            frame.frame_offset(
+                                emitter
+                                    .layout(site.function)?
+                                    .portal_response
+                                    .expect("load response slot"),
+                            )
+                        }
+                    } else {
+                        frame.abi_offset(AbiField::Value)
+                    });
                     let destination = if site.cells > 1 {
                         emitter.portal_temporary_location(site.function, site.leaf)?
                     } else {
@@ -1048,7 +1061,11 @@ impl<'a> AbiEmitter<'a> {
         };
         let low = self.address_location(offset.low, function)?;
         let high = self.address_location(offset.high, function)?;
-        let condition = Location::Relative(self.current_abi_offset(AbiField::Condition)?);
+        let condition = Location::Relative(if self.config.frontier() {
+            8
+        } else {
+            self.current_abi_offset(AbiField::Condition)?
+        });
         let restore =
             Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
         let branch = Location::Relative(self.function_scratch_offset(function, AbiField::Branch)?);

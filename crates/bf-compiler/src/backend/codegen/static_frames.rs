@@ -386,7 +386,7 @@ impl<'a> AbiEmitter<'a> {
                 // scratch, avoiding a scan per unit through the caller's Restore.
                 let scratch =
                     Location::Global(self.static_layout.remote_copy_scratch_position(0).unwrap());
-                self.emit_context_to_global(source, self.config.context_chunks());
+                self.emit_context_to_global(source, self.navigation_context_chunks());
                 self.fixed_context = Some(source);
                 self.clear_location(scratch);
                 self.copy_locations_to_zeroed_destination(
@@ -396,7 +396,7 @@ impl<'a> AbiEmitter<'a> {
                 );
                 self.move_to(0);
                 self.fixed_context = None;
-                self.emit_global_to_context(source, self.config.context_chunks());
+                self.emit_global_to_context(source, self.navigation_context_chunks());
             } else if consume {
                 self.move_location_to_zero(source, target);
             } else {
@@ -418,7 +418,8 @@ impl<'a> AbiEmitter<'a> {
         for chunk in 0..frame.frame_chunks() {
             self.set(bottom + (chunk * self.config.stride()) as isize, 1);
         }
-        for field in AbiField::ALL {
+        let frontier = self.config.frontier();
+        for field in AbiField::ALL.into_iter().filter(|_| !frontier) {
             if frame.context_local_field(field) || frame.function_field_relocated(field) {
                 continue; // Preserve parameters packed into ordinary ABI fields.
             }
@@ -429,7 +430,7 @@ impl<'a> AbiEmitter<'a> {
         }
         if self.config.bit_pc() {
             if direct.is_none() {
-                self.set_bit_code_raw(self.config.stride() as isize, entry);
+                self.set_pc_raw(0, entry);
             }
             if direct.is_none_or(|p| p.preserve_return_pc) {
                 self.set_bit_code_raw(bottom, return_id);
@@ -589,6 +590,14 @@ impl<'a> AbiEmitter<'a> {
             let head = bottom + (chunk * self.config.stride()) as isize;
             self.clear(head);
             for data in 0..self.config.chunk_cells() {
+                if self.config.frontier() && chunk < frame.resume_chunks() {
+                    let logical = chunk * self.config.chunk_cells() + data;
+                    if logical >= usize::from(self.dispatch_encoding.bit_width)
+                        && !frame.resume_local_data(logical)
+                    {
+                        continue; // Reserved zero and unused padding are always zero.
+                    }
+                }
                 if self.config.bit_pc()
                     && chunk == 0
                     && !self.has_direct_return(callee)
@@ -608,9 +617,20 @@ impl<'a> AbiEmitter<'a> {
             if self.config.bit_pc() {
                 for bit in 0..self.dispatch_encoding.bit_width {
                     let data = 1 + isize::from(bit);
-                    self.move_value(bottom + data, self.config.stride() as isize + data);
+                    self.move_value(
+                        bottom + data,
+                        if self.config.frontier() {
+                            data
+                        } else {
+                            self.config.stride() as isize + data
+                        },
+                    );
                 }
                 self.bit_pc_packet_zero = false;
+                if self.config.frontier() {
+                    self.move_to(0);
+                    self.adjust(1);
+                }
             } else {
                 self.move_abi_field(AbiField::ReturnPcLow, AbiField::NextPcLow);
                 self.move_abi_field(AbiField::ReturnPcHigh, AbiField::NextPcHigh);

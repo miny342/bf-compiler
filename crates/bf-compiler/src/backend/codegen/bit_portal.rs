@@ -99,6 +99,10 @@ impl AbiEmitter<'_> {
                 AbiField::Condition,
                 if mixed && group.digits { 2 } else { 1 },
             )?;
+            if self.config.frontier() {
+                // Pending is outside both the consumed PC and its zero unwind window.
+                self.set(3 * stride, 1);
+            }
             self.move_to(0);
             return Ok(true);
         }
@@ -106,6 +110,34 @@ impl AbiEmitter<'_> {
     }
 
     pub(super) fn emit_shared_bit_portals(&mut self) -> Result<(), AbiCodegenError> {
+        if !self.config.frontier() {
+            return self.emit_shared_bit_portals_inner();
+        }
+        self.fixed_context = None;
+        if self.shared_bit_portal_groups()?.is_empty() {
+            self.frontier_origin = true;
+            return Ok(());
+        }
+        let stride = self.config.stride() as isize;
+        self.move_to(2 * stride);
+        let body = self.capture(|e| {
+            e.adjust(255);
+            // The generic origin is the portal selector packet, one chunk
+            // above its header. Ordinary packets have no pending flag.
+            e.move_to(-stride);
+            e.position = 0;
+            e.frontier_origin = false;
+            e.emit_shared_bit_portals_inner()?;
+            e.move_to(2 * stride);
+            Ok(())
+        })?;
+        self.emit_loop(body);
+        self.move_to(0);
+        self.frontier_origin = true;
+        Ok(())
+    }
+
+    fn emit_shared_bit_portals_inner(&mut self) -> Result<(), AbiCodegenError> {
         let groups = self.shared_bit_portal_groups()?;
         // This phase follows any main-dispatch leaf; its runtime origin is
         // selected below rather than inherited from a particular emitted leaf.
@@ -113,8 +145,8 @@ impl AbiEmitter<'_> {
         if groups.is_empty() {
             return Ok(());
         }
-        // Condition is the reserved zero lane in ordinary function contexts;
-        // temporary accessor contexts use it as the pending representation.
+        // Legacy functions reserve Condition=0. Frontier functions reach this
+        // phase only through the pending wrapper, at the temporary header.
         // Inspect the selected representation's resolver classes only after
         // a portal request.
         let (digit_groups, byte_groups): (Vec<_>, Vec<_>) =
@@ -143,16 +175,24 @@ impl AbiEmitter<'_> {
                 e.emit_shared_bit_portal_groups(&byte_groups)?;
             }
             // Keep every inner group/mode bracket on the temporary ABI. Only
-            // this outer bracket closes at the caller's reserved zero lane.
+            // this outer bracket closes on zero tape (legacy: caller Condition).
             e.with_profile_site("abi", "abi.portal.shared.pop", "shared portal pop", |e| {
                 e.pop_bit_portal_frame(false)
             })?;
             e.fixed_context = None;
+            if e.config.frontier() {
+                e.move_to(e.config.stride() as isize);
+                e.position = 0;
+            }
             e.move_to(gate);
             Ok(())
         })?;
         self.emit_loop(body);
         self.move_to(0);
+        if self.config.frontier() {
+            self.push_move(-(self.config.stride() as isize));
+            self.position = 0;
+        }
         Ok(())
     }
 
@@ -221,7 +261,7 @@ impl AbiEmitter<'_> {
                     e.set_abi_field(AbiField::Branch, 1)?;
                     e.emit_bit_portal_return_level(&group.accessors, 0)?;
                     e.move_to(0);
-                    if group.accessors[0].kind == PortalAccessKind::Load {
+                    if group.accessors[0].kind == PortalAccessKind::Load && !e.config.frontier() {
                         let value = e.current_abi_offset(AbiField::Value)?;
                         let caller_value = value - 2 * e.config.stride() as isize;
                         e.clear(caller_value);
@@ -247,7 +287,7 @@ impl AbiEmitter<'_> {
         let (region, function) = accessor.bit_context.expect("bound bit accessor");
         Ok(match self.portal_base_location(region, function)? {
             Location::Relative(offset) => {
-                Location::Relative(offset - 2 * self.config.stride() as isize)
+                Location::Relative(offset - self.bit_portal_context_delta())
             }
             global => global,
         })
@@ -263,7 +303,10 @@ impl AbiEmitter<'_> {
             entries,
             bits,
             stride + 1,
-            stride,
+            selection::BitTreeFlag {
+                offset: stride,
+                live: false,
+            },
             selection::EmptyBitBranches::PreserveDepth,
             &mut |e, entry, _| {
                 if let Some((rank, accessor)) = entry {
@@ -321,6 +364,9 @@ impl AbiEmitter<'_> {
                             }
                             e.migrate_context(-offset);
                         }
+                    }
+                    if load && e.config.frontier() {
+                        e.deliver_bit_portal_response(accessor)?;
                     }
                     // The temporary stack ABI has zero selector/gate fields;
                     // all old brackets close there before it can be freed.

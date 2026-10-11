@@ -463,13 +463,18 @@ impl<'a> AbiEmitter<'a> {
             // and return all four cells to zero before setting any next PC.
             // The saved resume PC lives below the frame and is not touched.
             let right_cell = if self.config.bit_pc()
-                && (self
-                    .layout(function)?
-                    .frame
-                    .context_local_field(AbiField::Scratch0)
+                && (self.config.frontier()
+                    || self
+                        .layout(function)?
+                        .frame
+                        .context_local_field(AbiField::Scratch0)
                     || std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() == Ok("1"))
             {
-                self.config.stride() as isize + 1
+                if self.config.frontier() {
+                    1
+                } else {
+                    self.config.stride() as isize + 1
+                }
             } else {
                 self.current_abi_offset(AbiField::Scratch0)?
             };

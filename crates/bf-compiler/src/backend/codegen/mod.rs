@@ -281,7 +281,11 @@ fn lower_continuations_annotated_with_plans(
     granularity: ProfileGranularity,
     options: AbiCodegenOptions,
 ) -> Result<AnnotatedBfProgram, AbiCodegenError> {
-    let config = config.with_bit_pc(options.bit_pc);
+    let config = config.with_bit_pc(options.bit_pc).with_frontier(
+        options.bit_pc
+            && std::env::var("BFC_EVAL_FRONTIER_ABI").as_deref() != Ok("0")
+            && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"),
+    );
     let check_capacity = !options.unlimited_tape;
     let mut regions = options.region_emission.then(|| RegionPlan::new(program));
     let static_layout = if options.anchor_bank {
@@ -359,19 +363,20 @@ fn lower_continuations_annotated_with_plans(
         }
         Err(error) => return Err(error),
     };
-    let function_scratch =
-        if !options.bit_pc || std::env::var("BFC_EVAL_RESUME_LOCALS").as_deref() == Ok("1") {
-            // Resume-padding locals may occupy the future callee's bottom PC
-            // packet during argument transport. Keep this older layout ablation
-            // separate from borrowing that packet for ordinary scratch.
-            FunctionScratchLayout::Fixed
-        } else {
-            match std::env::var("BFC_EVAL_FUNCTION_SCRATCH").as_deref() {
-                Ok("0") => FunctionScratchLayout::Fixed,
-                Ok("restore") => FunctionScratchLayout::PacketRestore,
-                _ => FunctionScratchLayout::Packet,
-            }
-        };
+    let function_scratch = if config.frontier() {
+        FunctionScratchLayout::Packet
+    } else if !options.bit_pc || std::env::var("BFC_EVAL_RESUME_LOCALS").as_deref() == Ok("1") {
+        // Resume-padding locals may occupy the future callee's bottom PC
+        // packet during argument transport. Keep this older layout ablation
+        // separate from borrowing that packet for ordinary scratch.
+        FunctionScratchLayout::Fixed
+    } else {
+        match std::env::var("BFC_EVAL_FUNCTION_SCRATCH").as_deref() {
+            Ok("0") => FunctionScratchLayout::Fixed,
+            Ok("restore") => FunctionScratchLayout::PacketRestore,
+            _ => FunctionScratchLayout::Packet,
+        }
+    };
     for layout in layouts.values_mut() {
         layout.frame.set_function_scratch(function_scratch);
     }
@@ -416,11 +421,27 @@ fn lower_continuations_annotated_with_plans(
         DispatchEncoding::with_fixed_frames(program, &portal, regions.as_ref(), fixed.as_ref());
     if options.bit_pc {
         dispatch_encoding.enable_bits();
-        // Ordinary ABI scratch packing is enabled within the bit-PC experiment.
-        // Resume padding remains an ablation: moving locals there can increase
-        // RLE work even when it shrinks the activation.
+        // Resolve the private bit width after portal and fixed-resume IDs exist.
+        // Frontier functions reserve those bits plus one zero and pack the
+        // remaining lanes. The older context layout remains an ablation.
         let packing = std::env::var("BFC_EVAL_RESUME_LOCALS").unwrap_or_else(|_| "header".into());
-        if matches!(packing.as_str(), "1" | "header") {
+        if config.frontier() {
+            for layout in layouts.values_mut() {
+                layout
+                    .frame
+                    .pack_frontier_locals(dispatch_encoding.bit_width)?;
+            }
+            (portal, fixed, planned_storage) = make_plans(false, &layouts)?;
+            let mut encoding = DispatchEncoding::with_fixed_frames(
+                program,
+                &portal,
+                regions.as_ref(),
+                fixed.as_ref(),
+            );
+            encoding.enable_bits();
+            assert_eq!(encoding.bit_width, dispatch_encoding.bit_width);
+            dispatch_encoding = encoding;
+        } else if matches!(packing.as_str(), "1" | "header") {
             let mut changed = false;
             let header = std::env::var("BFC_EVAL_HEADER_LOCALS").as_deref() != Ok("0")
                 && std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() != Ok("0");
@@ -668,6 +689,8 @@ struct AbiEmitter<'a> {
     bit_pc_packet_zero: bool,
     /// The allocated context head doubles as the dispatch-loop guard.
     head_active: bool,
+    /// Ordinary frontier versus the separate temporary portal header.
+    frontier_origin: bool,
     /// A bound bit accessor knows the size of its selected payload region.
     bit_portal_cells: Option<usize>,
     /// A shared bit accessor executes above two temporary chunks while its
@@ -733,7 +756,9 @@ impl<'a> AbiEmitter<'a> {
             }),
             bit_pc_packet_zero: false,
             head_active: config.bit_pc()
-                && std::env::var("BFC_EVAL_HEAD_ACTIVE").as_deref() != Ok("0"),
+                && (config.frontier()
+                    || std::env::var("BFC_EVAL_HEAD_ACTIVE").as_deref() != Ok("0")),
+            frontier_origin: config.frontier(),
             bit_portal_cells: None,
             bit_route_bias: 0,
             // Retain offset digits only when request transport already splits

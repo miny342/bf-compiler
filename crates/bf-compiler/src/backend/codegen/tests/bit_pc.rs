@@ -588,12 +588,14 @@ fn fixed_bit_returns_select_origin_specific_extra_gates() {
 #[test]
 fn all_sixteen_bits_and_maximum_continuation_code_execute() {
     let main = FunctionId::new(0);
+    let callee = FunctionId::new(1);
+    let slot = |i| Address::Frame(FrameSlot::new(i));
     let function = FunctionDescriptor::new(main, vec![], 1, ValueType::Void, id(1));
     let cs = (1..=u16::MAX)
         .map(|value| {
             Continuation::new(
                 id(value),
-                main,
+                if value == 2 { callee } else { main },
                 if value == u16::MAX {
                     vec![
                         FrameInstruction::Set {
@@ -604,10 +606,37 @@ fn all_sixteen_bits_and_maximum_continuation_code_execute() {
                             src: Address::Frame(FrameSlot::new(0)),
                         },
                     ]
+                } else if value == 1 {
+                    vec![FrameInstruction::Set {
+                        dst: slot(0),
+                        value: 255,
+                    }]
+                } else if value == 2 {
+                    vec![
+                        FrameInstruction::Copy {
+                            src: slot(0),
+                            dst: slot(14),
+                        },
+                        FrameInstruction::Output { src: slot(14) },
+                    ]
+                } else if value == 3 {
+                    vec![FrameInstruction::Output {
+                        src: Address::AbiValue,
+                    }]
                 } else {
                     vec![]
                 },
                 if value == 1 {
+                    Terminator::Call {
+                        callee,
+                        arguments: vec![ValueOperand::Cell(slot(0))],
+                        return_to: id(3),
+                    }
+                } else if value == 2 {
+                    Terminator::Return {
+                        value: Some(ValueOperand::Cell(slot(14))),
+                    }
+                } else if value == 3 {
                     Terminator::Goto {
                         target: id(u16::MAX),
                     }
@@ -617,7 +646,15 @@ fn all_sixteen_bits_and_maximum_continuation_code_execute() {
             )
         })
         .collect();
-    let program = ContinuationProgram::new(main, vec![function], cs).unwrap();
+    let program = ContinuationProgram::new(
+        main,
+        vec![
+            function,
+            FunctionDescriptor::new(callee, vec![FrameSlot::new(0)], 15, ValueType::Cell, id(2)),
+        ],
+        cs,
+    )
+    .unwrap();
     let portal = PortalPlan::new(&program).unwrap();
     let mut encoding = DispatchEncoding::new(&program, &portal);
     encoding.enable_bits();
@@ -635,7 +672,7 @@ fn all_sixteen_bits_and_maximum_continuation_code_execute() {
     .unwrap();
     let mut compressed = Vec::new();
     bf.write_compressed_source(&mut compressed).unwrap();
-    assert_eq!(run(&compressed, b"").unwrap(), b"Z");
+    assert_eq!(run(&compressed, b"").unwrap(), b"\xff\xffZ");
     assert_eq!(
         bf_interpreter::run_with_options(
             &compressed,
@@ -652,7 +689,7 @@ fn all_sixteen_bits_and_maximum_continuation_code_execute() {
         )
         .unwrap()
         .output,
-        b"Z"
+        b"\xff\xffZ"
     );
 }
 
@@ -968,4 +1005,60 @@ fn retired_value_header_lane_holds_a_local_across_store_only_portals() {
     )
     .unwrap();
     check(&p, b"");
+}
+
+#[test]
+fn frontier_padding_parameters_do_not_alias_argument_copy_scratch() {
+    let main = FunctionId::new(0);
+    let callee = FunctionId::new(1);
+    let slot = |i| Address::Frame(FrameSlot::new(i));
+    let program = ContinuationProgram::new(
+        main,
+        vec![
+            FunctionDescriptor::new(main, vec![], 12, ValueType::Void, id(1)),
+            FunctionDescriptor::new(
+                callee,
+                vec![FrameSlot::new(10), FrameSlot::new(11)],
+                12,
+                ValueType::Cell,
+                id(3),
+            ),
+        ],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![FrameInstruction::Set {
+                    dst: slot(11),
+                    value: 255,
+                }],
+                Terminator::Call {
+                    callee,
+                    arguments: vec![ValueOperand::Cell(slot(11)); 2],
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                vec![
+                    FrameInstruction::Output { src: slot(11) },
+                    FrameInstruction::Output {
+                        src: Address::AbiValue,
+                    },
+                ],
+                Terminator::Halt,
+            ),
+            Continuation::new(
+                id(3),
+                callee,
+                vec![FrameInstruction::Output { src: slot(10) }],
+                Terminator::Return {
+                    value: Some(ValueOperand::Cell(slot(11))),
+                },
+            ),
+        ],
+    )
+    .unwrap();
+    check(&program, b"");
 }

@@ -17,6 +17,7 @@ pub(crate) struct FunctionLayout {
     pub(crate) region_selector: Option<FrameSlot>,
     pub(crate) portal_temporary_start: usize,
     pub(crate) portal_temporary_cells: usize,
+    pub(crate) portal_response: Option<FrameSlot>,
 }
 
 #[cfg(test)]
@@ -196,6 +197,22 @@ pub(crate) fn build_layouts_with_route(
         }
         .ok_or(FrameLayoutError::SizeOverflow)?;
         let portal_temporary_cells = value_cells - portal_temporary_start;
+        let portal_response = (config.frontier()
+            && program.continuations().iter().any(|c| {
+                c.function() == function.id()
+                    && matches!(
+                        c.terminator(),
+                        Terminator::ArrayLoad {
+                            array: AggregateRegion::Frame(_),
+                            ..
+                        } | Terminator::AggregateLoad {
+                            source: AggregateRegion::Frame(_),
+                            ..
+                        }
+                    )
+            }))
+        .then(|| FrameSlot::new(value_cells));
+        let value_cells = value_cells + usize::from(portal_response.is_some());
         let frame = FrameLayout::with_aggregates_and_route(
             config,
             value_cells,
@@ -211,6 +228,7 @@ pub(crate) fn build_layouts_with_route(
                 region_selector,
                 portal_temporary_start,
                 portal_temporary_cells,
+                portal_response,
             },
         );
     }

@@ -30,6 +30,7 @@ pub const DEFAULT_CHUNK_CELLS: usize = 16;
 pub struct AbiConfig {
     chunk_cells: usize,
     bit_pc: bool,
+    frontier: bool,
 }
 
 impl AbiConfig {
@@ -39,6 +40,7 @@ impl AbiConfig {
             16 => Ok(Self {
                 chunk_cells,
                 bit_pc: false,
+                frontier: false,
             }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
         }
@@ -63,11 +65,20 @@ impl AbiConfig {
         self
     }
 
+    pub(crate) const fn with_frontier(mut self, enabled: bool) -> Self {
+        self.frontier = enabled && self.bit_pc;
+        self
+    }
+
+    pub(crate) const fn frontier(self) -> bool {
+        self.frontier
+    }
+
     pub(crate) const fn bit_pc(self) -> bool {
         self.bit_pc
     }
 
-    /// The ordinary function ABI remains one chunk even with bit portals.
+    /// Portal/legacy context geometry; frontier function layouts omit it.
     pub(crate) const fn context_chunks(self) -> usize {
         if self.bit_pc { 1 } else { self.portal_chunks() }
     }
@@ -94,6 +105,7 @@ impl Default for AbiConfig {
         Self {
             chunk_cells: DEFAULT_CHUNK_CELLS,
             bit_pc: false,
+            frontier: false,
         }
     }
 }
@@ -197,6 +209,8 @@ pub struct FrameLayout {
     outbox_chunks: usize,
     route_chunks: usize,
     context_chunks: usize,
+    resume_chunks: usize,
+    resume_bits: u8,
     frame_chunks: usize,
 }
 
@@ -284,7 +298,11 @@ impl FrameLayout {
         }
         let outbox_chunks = checked_chunks(outbox_cells, config)?;
         let route_chunks = checked_chunks(route_cells, config)?;
-        let context_chunks = config.context_chunks();
+        let context_chunks = if config.frontier() {
+            0
+        } else {
+            config.context_chunks()
+        };
         let frame_chunks = value_chunks
             .checked_add(aggregate_chunks)
             .and_then(|chunks| chunks.checked_add(outbox_chunks))
@@ -312,6 +330,8 @@ impl FrameLayout {
             outbox_chunks,
             route_chunks,
             context_chunks,
+            resume_chunks: usize::from(config.bit_pc()),
+            resume_bits: 16,
             frame_chunks,
         };
 
@@ -441,7 +461,66 @@ impl FrameLayout {
         Ok(())
     }
 
-    /// Resume-padding ablation; the normal bit ABI packs only context fields.
+    /// Ordinary functions execute at the free frontier. Only live resume bits
+    /// and their following zero are reserved; remaining data lanes hold locals.
+    pub(crate) fn pack_frontier_locals(&mut self, bits: u8) -> Result<(), FrameLayoutError> {
+        assert!(self.config.frontier() && (1..=16).contains(&bits));
+        self.resume_bits = bits;
+        let chunks = checked_chunks(usize::from(bits) + 1, self.config)?;
+        self.frame_chunks = self.frame_chunks - self.resume_chunks + chunks;
+        self.resume_chunks = chunks;
+        let padding = chunks * self.config.chunk_cells() - usize::from(bits) - 1;
+        let slots = (0..self.value_cells)
+            .rev()
+            .filter(|slot| !self.compare_slots.contains(slot))
+            .take(padding)
+            .enumerate()
+            .map(|(i, slot)| (slot, usize::from(bits) + 1 + i))
+            .collect::<BTreeMap<_, _>>();
+        let mut offsets = Vec::with_capacity(self.value_cells);
+        let mut next = 0;
+        for slot in 0..self.value_cells {
+            if slots.contains_key(&slot) {
+                offsets.push(0);
+                continue;
+            }
+            if self.compare_slots.contains(&slot) {
+                let within = next % self.config.chunk_cells();
+                if within + 4 > self.config.chunk_cells() {
+                    next += self.config.chunk_cells() - within;
+                }
+                offsets.push(next + 1);
+                next += 4;
+            } else {
+                offsets.push(next);
+                next += 1;
+            }
+        }
+        let old = self.value_chunks + self.outbox_chunks;
+        let local_chunks = self.local_chunk_count(next)?;
+        self.frame_chunks = self.frame_chunks - old + local_chunks;
+        self.value_chunks = checked_chunks(next, self.config)?;
+        self.outbox_chunks = local_chunks - self.value_chunks;
+        self.reserved_value_cells = next;
+        self.scalar_offsets = Some(offsets);
+        self.resume_slots = slots;
+        debug_assert!(self.context_slots.is_empty());
+        debug_assert!(
+            (0..self.value_cells)
+                .all(|i| self.frame_offset(FrameSlot::new(i)) != self.resume_zero_offset())
+        );
+        debug_assert!(self.regions_do_not_overlap());
+        Ok(())
+    }
+
+    pub(crate) fn resume_zero_offset(&self) -> isize {
+        -(self.frame_chunks as isize * self.config.stride() as isize)
+            + self
+                .config
+                .logical_offset_from_head(usize::from(self.resume_bits)) as isize
+    }
+
+    /// Legacy context ABI resume-padding ablation.
     pub(crate) fn pack_resume_locals(&mut self, bits: u8) -> Result<bool, FrameLayoutError> {
         self.pack_abi_locals(bits, false)
     }
@@ -579,6 +658,10 @@ impl FrameLayout {
         Ok(true)
     }
 
+    pub(crate) const fn resume_chunks(&self) -> usize {
+        self.resume_chunks
+    }
+
     pub(crate) fn resume_local_data(&self, data: usize) -> bool {
         self.resume_slots.values().any(|&offset| offset == data)
     }
@@ -699,7 +782,7 @@ impl FrameLayout {
         self.frame_chunks * self.config.stride()
     }
 
-    /// Offset of a value slot from the dispatch-context base head.
+    /// Offset of a value slot from the body origin (frontier or legacy context).
     ///
     /// This convenience accessor is intended for already validated IR.
     pub fn frame_offset(&self, slot: FrameSlot) -> isize {
@@ -720,7 +803,7 @@ impl FrameLayout {
         if let Some(&data) = self.resume_slots.get(&index) {
             let bottom =
                 -(((self.frame_chunks - self.context_chunks) * self.config.stride()) as isize);
-            return Ok(bottom + 1 + data as isize);
+            return Ok(bottom + self.config.logical_offset_from_head(data) as isize);
         }
         if let Some(&field) = self.context_slots.get(&index) {
             return Ok(self.abi_offset(field));
@@ -907,7 +990,13 @@ impl FrameLayout {
     pub(crate) fn function_scratch_offset(&self, field: AbiField) -> isize {
         self.function_scratch.packet_cell(field).map_or_else(
             || self.abi_offset(field),
-            |cell| (self.config.stride() + cell) as isize,
+            |cell| {
+                (if self.config.frontier() {
+                    cell
+                } else {
+                    self.config.stride() + cell
+                }) as isize
+            },
         )
     }
 
@@ -986,7 +1075,7 @@ impl FrameLayout {
                         + self.outbox_chunks
                         + self.route_chunks
                         + self.context_chunks
-                        + usize::from(self.config.bit_pc());
+                        + self.resume_chunks;
         }
         let context_start =
             (self.value_chunks + self.aggregate_chunks + self.outbox_chunks + self.route_chunks)
@@ -1775,5 +1864,66 @@ mod tests {
             ),
             Err(FrameLayoutError::DuplicateFrameAggregate { aggregate })
         );
+    }
+}
+
+#[cfg(test)]
+mod frontier_tests {
+    use super::*;
+
+    #[test]
+    fn resume_bits_zero_and_locals_share_chunks_without_a_context() {
+        let config = AbiConfig::default().with_bit_pc(true).with_frontier(true);
+        for bits in 1..=16 {
+            for locals in [0, 1, 2, 15, 16, 17, 31, 33] {
+                for result in [0, 1, 3, 16, 33] {
+                    let mut frame = FrameLayout::new(config, locals, result).unwrap();
+                    frame
+                        .unify_return_buffer(result, result == 1, 0, 0, false)
+                        .unwrap();
+                    let guards = if locals >= 2 {
+                        BTreeSet::from([0, locals - 1])
+                    } else {
+                        BTreeSet::new()
+                    };
+                    frame.reserve_compare_slots(&guards).unwrap();
+                    frame.set_function_scratch(FunctionScratchLayout::Packet);
+                    frame.pack_frontier_locals(bits).unwrap();
+                    assert_eq!(frame.context_chunks(), 0);
+                    let bottom = -(frame.physical_cells() as isize);
+                    let mut occupied = (0..usize::from(bits))
+                        .map(|i| bottom + config.logical_offset_from_head(i) as isize)
+                        .collect::<BTreeSet<_>>();
+                    assert!(occupied.insert(frame.resume_zero_offset()));
+                    for i in 0..locals {
+                        let offset = frame.frame_offset(FrameSlot::new(i));
+                        assert!(offset < 0 && offset.rem_euclid(config.stride() as isize) != 0);
+                        assert!(
+                            occupied.insert(offset),
+                            "bits={bits} locals={locals} result={result}"
+                        );
+                        if guards.contains(&i) {
+                            for guard in [offset - 1, offset + 1, offset + 2] {
+                                assert!(occupied.insert(guard));
+                            }
+                        }
+                    }
+                    for i in 0..result {
+                        assert!(occupied.insert(frame.outbox_offset(i).unwrap()));
+                    }
+                    assert_eq!(frame.function_scratch_offset(AbiField::Restore), 5);
+                }
+            }
+        }
+        let mut frame = FrameLayout::new(config, 2, 0).unwrap();
+        frame.pack_frontier_locals(13).unwrap();
+        assert_eq!(frame.frame_chunks(), 1);
+        assert_eq!(frame.resume_zero_offset(), -3);
+        assert_eq!(frame.frame_offset(FrameSlot::new(0)), -1);
+        assert_eq!(frame.frame_offset(FrameSlot::new(1)), -2);
+        let mut frame = FrameLayout::new(config, 15, 0).unwrap();
+        frame.pack_frontier_locals(16).unwrap();
+        assert_eq!(frame.frame_chunks(), 2);
+        assert_eq!(frame.resume_zero_offset(), -16);
     }
 }
