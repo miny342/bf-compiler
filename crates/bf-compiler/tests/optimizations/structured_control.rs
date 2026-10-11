@@ -131,6 +131,7 @@ fn selfhost_hex_serializer_keeps_frame_control_and_exact_output() {
         "const cell COMPRESSED_BF_OUTPUT=1;
          struct WideValue{{cell low;cell mid;cell high;}}
          macro compiler_output(value){{output(value);}}
+         macro compiler_output_str(value){{output_str(value);}}
          {}
          void main(){{while(input()){{
              WideValue n;n.low=input();n.mid=input();n.high=input();

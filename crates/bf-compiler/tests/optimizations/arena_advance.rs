@@ -5,7 +5,7 @@ fn arena_source() -> String {
     // Exercise the production function without allocating the million-cell
     // arena: arithmetic only needs the type and constant declarations.
     let declarations = source.split_once("WideValue wide_from_cell(").unwrap().0;
-    let start = source.find("NodeId arena_advance(").unwrap();
+    let start = source.find("macro arena_advance_in_place(").unwrap();
     let end = source[start..].find("\ncell arena_read(").unwrap() + start;
     format!(
         "{declarations}
