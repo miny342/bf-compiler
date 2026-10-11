@@ -752,7 +752,7 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
 
     // Include a singleton, a non-power-of-two group, the seven-bit limit,
     // and its fallback. Each fixture also mixes a local portal with globals.
-    for count in [0, 2, 127, 128] {
+    for count in [0, 2, 127, 128, 129] {
         for fixed in [false, true] {
             let program = fixture(count);
             let annotated = lower_continuations_with_profile_and_codegen_options(
@@ -778,7 +778,19 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
                 .iter()
                 .filter(|s| s.stable_key == "abi.portal.accessor")
                 .count();
-            assert_eq!(bodies, if count < 128 { 1 } else { 129 });
+            let digits = artifact
+                .map
+                .sites
+                .iter()
+                .any(|s| s.stable_key == "abi.portal.payload.nibbles");
+            let expected_bodies = if digits && count > 0 {
+                if count <= 128 { 2 } else { count + 1 }
+            } else if count < 128 {
+                1
+            } else {
+                count + 1
+            };
+            assert_eq!(bodies, expected_bodies);
             let expected: Vec<_> = (0..count)
                 .flat_map(|n| [n as u8, 173])
                 .chain([113])

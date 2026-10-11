@@ -7,6 +7,7 @@ struct Group {
     gate: AbiField,
     accessors: Vec<PortalAccessor>,
     cells: usize,
+    digits: bool,
 }
 
 impl AbiEmitter<'_> {
@@ -44,27 +45,30 @@ impl AbiEmitter<'_> {
             (PortalAccessKind::Load, false, AbiField::ReturnPcLow),
             (PortalAccessKind::Store, false, AbiField::ReturnPcHigh),
         ] {
-            let mut accessors = Vec::new();
-            let mut cells = 0;
-            for &accessor in &self.portal.accessors {
-                if accessor.kind != kind {
-                    continue;
+            for digits in [false, true] {
+                let mut accessors = Vec::new();
+                let mut cells = 0;
+                for &accessor in &self.portal.accessors {
+                    if accessor.kind != kind || self.use_bit_portal_digits(accessor) != digits {
+                        continue;
+                    }
+                    let size = self.bit_portal_region_cells(accessor)?;
+                    if (size <= 256) == small {
+                        accessors.push(accessor);
+                        cells = cells.max(size);
+                    }
                 }
-                let size = self.bit_portal_region_cells(accessor)?;
-                if (size <= 256) == small {
-                    accessors.push(accessor);
-                    cells = cells.max(size);
+                // Seven selector bits can close in the portal's zero fields
+                // Active..Branch without touching Index/Value/high offset.
+                // Larger groups retain the verified bound-accessor fallback.
+                if !accessors.is_empty() && accessors.len() <= 128 {
+                    groups.push(Group {
+                        gate,
+                        accessors,
+                        cells,
+                        digits,
+                    });
                 }
-            }
-            // Seven selector bits can close in the portal's zero fields
-            // Active..Branch without touching Index/Value/high offset.
-            // Larger groups retain the verified bound-accessor fallback.
-            if !accessors.is_empty() && accessors.len() <= 128 {
-                groups.push(Group {
-                    gate,
-                    accessors,
-                    cells,
-                });
             }
         }
         Ok(groups)
@@ -74,7 +78,9 @@ impl AbiEmitter<'_> {
         &mut self,
         accessor: PortalAccessor,
     ) -> Result<bool, AbiCodegenError> {
-        for group in self.shared_bit_portal_groups()? {
+        let groups = self.shared_bit_portal_groups()?;
+        let mixed = groups.iter().any(|g| g.digits) && groups.iter().any(|g| !g.digits);
+        for group in groups {
             let Some(rank) = group.accessors.iter().position(|a| a.id == accessor.id) else {
                 continue;
             };
@@ -89,7 +95,7 @@ impl AbiEmitter<'_> {
                 }
             }
             self.add_abi_field(group.gate, 1)?;
-            self.add_abi_field(AbiField::PcHigh, 1)?;
+            self.add_abi_field(AbiField::PcHigh, if mixed && group.digits { 2 } else { 1 })?;
             self.move_to(0);
             return Ok(true);
         }
@@ -105,12 +111,33 @@ impl AbiEmitter<'_> {
             return Ok(());
         }
         // Ordinary continuations only check this one unused byte-PC field.
-        // Inspect the four resolver classes only after a portal request.
+        // Inspect the selected representation's resolver classes only after
+        // a portal request.
+        let (digit_groups, byte_groups): (Vec<_>, Vec<_>) =
+            groups.into_iter().partition(|g| g.digits);
         let gate = self.current_abi_offset(AbiField::PcHigh)?;
         self.move_to(gate);
         let body = self.capture(|e| {
             e.adjust(255);
-            e.emit_shared_bit_portal_groups(&groups)?;
+            if digit_groups.is_empty() {
+                e.emit_shared_bit_portal_groups(&byte_groups)?;
+            } else if byte_groups.is_empty() {
+                e.emit_shared_bit_portal_groups(&digit_groups)?;
+            } else {
+                // Pending=1 selects bytes; pending=2 selects digits. After
+                // a digit resolver returns, the caller's byte-PC fields are
+                // zero, so the byte group guards can safely fall through.
+                // No additional mode or else flag is needed.
+                e.move_to(gate);
+                let digits = e.capture(|e| {
+                    e.adjust(255);
+                    e.emit_shared_bit_portal_groups(&digit_groups)?;
+                    e.move_to(gate);
+                    Ok(())
+                })?;
+                e.emit_loop(digits);
+                e.emit_shared_bit_portal_groups(&byte_groups)?;
+            }
             e.move_to(gate);
             Ok(())
         })?;
@@ -127,9 +154,10 @@ impl AbiEmitter<'_> {
                 "store"
             };
             let class = if group.cells <= 256 { "direct" } else { "page" };
+            let suffix = if group.digits { ".nibbles" } else { "" };
             self.with_profile_site(
                 "abi",
-                format!("abi.portal.shared.group.{kind}.{class}"),
+                format!("abi.portal.shared.group.{kind}.{class}{suffix}"),
                 "shared portal resolver group",
                 |e| e.emit_shared_bit_portal_group(group),
             )?;
@@ -167,7 +195,11 @@ impl AbiEmitter<'_> {
                 },
             )?;
             let previous = emitter.bit_portal_cells.replace(group.cells);
-            let result = emitter.emit_aggregate_accessor(group.accessors[0]);
+            let result = if group.digits {
+                emitter.emit_aggregate_digit_accessor(group.accessors[0])
+            } else {
+                emitter.emit_aggregate_accessor(group.accessors[0])
+            };
             emitter.bit_portal_cells = previous;
             result?;
             emitter.with_profile_site(
@@ -220,6 +252,10 @@ impl AbiEmitter<'_> {
                         self.emit_context_to_global(base, self.config.context_chunks())
                     }
                     Location::Relative(offset) => self.migrate_context(offset),
+                }
+                let digits = self.use_bit_portal_digits(accessor);
+                if digits {
+                    self.prepare_bit_portal_digits()?;
                 }
                 self.add_abi_field(AbiField::ReturnPcLow, rank as u8)?;
                 // The selector head and at most seven bits map to the zero

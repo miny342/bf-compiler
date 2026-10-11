@@ -7,6 +7,14 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         kind: PortalAccessKind,
     ) -> Result<(), AbiCodegenError> {
+        self.emit_page_portal_accessor_with_digits(kind, false)
+    }
+
+    pub(super) fn emit_page_portal_accessor_with_digits(
+        &mut self,
+        kind: PortalAccessKind,
+        digits: bool,
+    ) -> Result<(), AbiCodegenError> {
         self.with_profile_site(
             "abi",
             "abi.portal.page",
@@ -19,17 +27,21 @@ impl<'a> AbiEmitter<'a> {
                 // selector is consumed before moving the request directly to
                 // its chosen portal, rather than carrying Index/Value once per
                 // digit unit. Restore and Scratch3 hold the return selectors.
-                emitter.split_page_selectors()?;
+                if digits {
+                    emitter.clear_abi_field(AbiField::Scratch0)?;
+                } else {
+                    emitter.split_page_selectors()?;
+                }
 
-                let high_fields: &[AbiField] = match kind {
-                    PortalAccessKind::Load => &[
+                let mut high_fields = match kind {
+                    PortalAccessKind::Load => vec![
                         AbiField::Index,
                         AbiField::Restore,
                         AbiField::Scratch1,
                         AbiField::Scratch2,
                         AbiField::Scratch3,
                     ],
-                    PortalAccessKind::Store => &[
+                    PortalAccessKind::Store => vec![
                         AbiField::Index,
                         AbiField::Value,
                         AbiField::Restore,
@@ -38,19 +50,22 @@ impl<'a> AbiEmitter<'a> {
                         AbiField::Scratch3,
                     ],
                 };
+                if digits {
+                    high_fields.push(AbiField::PcLow);
+                }
                 emitter.emit_page_portal_digit(
                     AbiField::Scratch2,
                     sixteen_page_span,
-                    high_fields,
+                    &high_fields,
                 )?;
-                let low_fields: &[AbiField] = match kind {
-                    PortalAccessKind::Load => &[
+                let mut low_fields = match kind {
+                    PortalAccessKind::Load => vec![
                         AbiField::Index,
                         AbiField::Restore,
                         AbiField::Scratch1,
                         AbiField::Scratch3,
                     ],
-                    PortalAccessKind::Store => &[
+                    PortalAccessKind::Store => vec![
                         AbiField::Index,
                         AbiField::Value,
                         AbiField::Restore,
@@ -58,10 +73,17 @@ impl<'a> AbiEmitter<'a> {
                         AbiField::Scratch3,
                     ],
                 };
-                emitter.emit_page_portal_digit(AbiField::Scratch1, page_span, low_fields)?;
+                if digits {
+                    low_fields.push(AbiField::PcLow);
+                }
+                emitter.emit_page_portal_digit(AbiField::Scratch1, page_span, &low_fields)?;
 
                 // One shared payload resolver suffices for all selected pages.
-                emitter.emit_direct_payload_countdown(kind)?;
+                if digits {
+                    emitter.emit_direct_payload_nibbles(kind)?;
+                } else {
+                    emitter.emit_direct_payload_countdown(kind)?;
+                }
 
                 let low_return_fields: &[AbiField] = match kind {
                     PortalAccessKind::Load => &[AbiField::Scratch3, AbiField::Value],

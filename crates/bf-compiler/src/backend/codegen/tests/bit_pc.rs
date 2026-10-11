@@ -38,7 +38,7 @@ fn check(program: &ContinuationProgram, input: &[u8]) {
                     expected,
                     "fixed={fixed} regions={regions} extras={extras}"
                 );
-                if !regions && !extras {
+                if !regions {
                     let result = bf_interpreter::run_with_options(
                         artifact.source.as_bytes(),
                         input,
@@ -56,6 +56,27 @@ fn check(program: &ContinuationProgram, input: &[u8]) {
                     assert_eq!(result.output, expected, "RLE-only");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn mixed_byte_and_digit_origins_preserve_portal_heads() {
+    for source in [
+        "cell[256] g; cell h(cell i){g[i]=i+7;return g[i];} void f(cell n){cell i=input();cell[256] a;g[i]=i+1;output(g[i]);output(h(i));a[i]=g[i];output(a[i]);if(n){f(n-1);}output(g[i]);} void main(){f(1);}",
+        "struct N{cell a;cell b;cell c;} N[256] g; N h(cell i){N n;n.a=i;n.b=i+7;n.c=255;g[i]=n;return g[i];} void f(cell n){cell i=input();N[256] a;N v;v.a=i+1;v.b=17;v.c=77;g[i]=v;v=g[i];output(v.a);v=h(i);a[i]=v;v=a[i];output(v.a);output(v.b);output(v.c);if(n){f(n-1);}v=g[i];output(v.b);} void main(){f(1);}",
+    ] {
+        let program = crate::lower_source_with_options(
+            source,
+            crate::ContinuationOptimizationOptions {
+                inline_functions: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .0;
+        for value in [0, 1, 15, 16, 85, 127, 128, 254, 255] {
+            check(&program, &[value, 255 - value]);
         }
     }
 }

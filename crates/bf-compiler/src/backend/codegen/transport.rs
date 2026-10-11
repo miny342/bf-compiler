@@ -350,6 +350,20 @@ impl<'a> AbiEmitter<'a> {
         restore_source: bool,
         profile_prefix: &str,
     ) -> Result<(), AbiCodegenError> {
+        self.relative_to_global_digits(source, destination, None, restore_source, profile_prefix)
+    }
+
+    /// With a separate high destination, preserve the two digits instead of
+    /// recomposing the byte. Both destinations must be zero and disjoint from
+    /// the route scratch; source restoration still rebuilds the original byte.
+    pub(super) fn relative_to_global_digits(
+        &mut self,
+        source: isize,
+        destination: usize,
+        high_destination: Option<usize>,
+        restore_source: bool,
+        profile_prefix: &str,
+    ) -> Result<(), AbiCodegenError> {
         debug_assert!(self.config.chunk_cells() >= GLOBAL_ROUTE_NIBBLE_CELLS);
         let Location::Relative(zero) = self.route_location(ROUTE_SCRATCH_START)? else {
             unreachable!("route scratch is frame-relative")
@@ -390,6 +404,16 @@ impl<'a> AbiEmitter<'a> {
         );
         let context_chunks = self.config.context_chunks();
         for (digit, contribution) in [(bits[0], 1_u8), (bits[4], 16_u8)] {
+            let target = if contribution == 16 {
+                high_destination.unwrap_or(destination)
+            } else {
+                destination
+            };
+            let amount = if high_destination.is_some() {
+                1
+            } else {
+                contribution
+            };
             self.with_profile_site_infallible(
                 "abi",
                 format!("{profile_prefix}.transport.nibble.{contribution}"),
@@ -403,9 +427,9 @@ impl<'a> AbiEmitter<'a> {
                             emitter.adjust(contribution);
                         }
                         emitter.move_to(0);
-                        emitter.emit_context_to_global(destination, context_chunks);
-                        emitter.adjust(contribution);
-                        emitter.emit_global_to_context(destination, context_chunks);
+                        emitter.emit_context_to_global(target, context_chunks);
+                        emitter.adjust(amount);
+                        emitter.emit_global_to_context(target, context_chunks);
                         emitter.move_to(digit);
                     });
                     emitter.emit_loop(transport);

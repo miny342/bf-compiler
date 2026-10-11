@@ -139,9 +139,14 @@ globalごと・load/storeごとのaccessorで要求搬送を共有し、nibble o
 専用phaseはportalへ移動して処理し、返値をstack topへ戻して一時frameを解放する。
 保存resume PCをそのまま次のdispatchに使い、caller側のresumeで返値を受け取る。
 local accessorは関数・aggregateごとに持つ。移動・返値の帰路だけを領域ごとに持ち、
-payload/page resolverはload/store × 256 cells以下/超の最大4本に共有する。
+payload/page resolverはload/store × 256 cells以下/超ごとに共有する。
+bit PCとnibble optionの併用時は、動的contextからglobalへ搬送するoffsetを4桁のnibbleのまま保持し、
+pageの再分解とpayloadの256段countdownを避ける。payloadは16段×2桁で選択する。
+localと固定contextのglobal要求は従来のcountdownを使う。固定contextは定数距離で搬送できるため、
+新たにnibble分解する費用が削減分を上回った。
+byte/nibbleのresolverを分けて最大8本を共有し、portal headerと一時frameの幅は変えない。
 通常bit dispatchが閉じた後の専用phaseで実行し、追加の通常dispatcher訪問は不要。
-移動先のheader内の0領域でselectorの括弧を閉じるため、共有groupは最大128領域。
+移動先のheader内の0領域でselectorの括弧を閉じるため、共有groupは各表現ごとに最大128領域。
 それを超えるgroupは従来の領域別resolverへ戻す。評価にはPC選択以外の経路変更も含まれる。
 
 ```sh

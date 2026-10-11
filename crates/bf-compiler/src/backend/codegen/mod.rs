@@ -32,6 +32,7 @@ mod dispatch;
 mod instructions;
 mod lifetime;
 mod portal;
+mod portal_nibble;
 mod portal_page;
 mod portal_plan;
 mod provenance;
@@ -521,6 +522,8 @@ struct AbiEmitter<'a> {
     /// A shared bit accessor executes above two temporary chunks while its
     /// request and nibble scratch still belong to the original caller.
     bit_route_bias: isize,
+    nibble_portals: bool,
+    fixed_nibble_portals: bool,
     inplace_compare: bool,
     current_source: Option<SourceSpan>,
 }
@@ -572,6 +575,12 @@ impl<'a> AbiEmitter<'a> {
             bit_pc_packet_zero: false,
             bit_portal_cells: None,
             bit_route_bias: 0,
+            // Retain offset digits only when request transport already splits
+            // them. The forced fixed-context path is an evaluation ablation;
+            // adding decomposition there costs more than countdown saves.
+            nibble_portals: std::env::var("BFC_EVAL_PORTAL_NIBBLES").as_deref() != Ok("0"),
+            fixed_nibble_portals: std::env::var("BFC_EVAL_PORTAL_NIBBLES")
+                .is_ok_and(|v| v == "global"),
             inplace_compare: false,
             current_source: None,
         }

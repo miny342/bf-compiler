@@ -443,6 +443,15 @@ impl<'a> AbiEmitter<'a> {
         region: AggregateRegion,
         transport_pc: bool,
     ) -> Result<(), AbiCodegenError> {
+        self.move_global_portal_request_fields_with_digits(region, transport_pc, false)
+    }
+
+    pub(super) fn move_global_portal_request_fields_with_digits(
+        &mut self,
+        region: AggregateRegion,
+        transport_pc: bool,
+        digits: bool,
+    ) -> Result<(), AbiCodegenError> {
         // A static portal starts zero and its resume path clears every protocol
         // field after each access. Route staging is single-use, so moving the
         // request bytes is cheaper than restored cross-stack copies and remote
@@ -479,6 +488,33 @@ impl<'a> AbiEmitter<'a> {
                     let source = emitter.route_location(route)?;
                     let destination =
                         emitter.portal_field_location(region, field, emitter.program.main())?;
+                    if digits && matches!(route, ROUTE_OFFSET_LOW | ROUTE_OFFSET_HIGH) {
+                        let Location::Relative(source) = source else {
+                            unreachable!()
+                        };
+                        let (low, high) = if route == ROUTE_OFFSET_LOW {
+                            (AbiField::Index, AbiField::ReturnPcHigh)
+                        } else {
+                            (AbiField::Scratch1, AbiField::Scratch2)
+                        };
+                        let Location::Global(low) =
+                            emitter.portal_field_location(region, low, emitter.program.main())?
+                        else {
+                            unreachable!()
+                        };
+                        let Location::Global(high) =
+                            emitter.portal_field_location(region, high, emitter.program.main())?
+                        else {
+                            unreachable!()
+                        };
+                        return emitter.relative_to_global_digits(
+                            source,
+                            low,
+                            Some(high),
+                            false,
+                            "abi.portal.route",
+                        );
+                    }
                     // Bound both offset bytes: large arenas can make the high
                     // byte expensive too. Generic routes also bound low PC bytes;
                     // retained-PC routes never transport those fields. Bit

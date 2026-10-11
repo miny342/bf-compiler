@@ -110,7 +110,8 @@ impl<'a> AbiEmitter<'a> {
         if matches!(region, AggregateRegion::Global(_)) {
             let previous = self.bit_route_bias;
             self.bit_route_bias = -2 * stride;
-            let result = self.move_global_portal_request_fields(region, false);
+            let digits = self.use_bit_portal_digits(accessor);
+            let result = self.move_global_portal_request_fields_with_digits(region, false, digits);
             self.bit_route_bias = previous;
             result?;
         }
@@ -130,7 +131,12 @@ impl<'a> AbiEmitter<'a> {
         }
         let cells = self.bit_portal_region_cells(accessor)?;
         let previous = self.bit_portal_cells.replace(cells);
-        let result = self.emit_aggregate_accessor(accessor);
+        let result = if self.use_bit_portal_digits(accessor) {
+            self.prepare_bit_portal_digits()?;
+            self.emit_aggregate_digit_accessor(accessor)
+        } else {
+            self.emit_aggregate_accessor(accessor)
+        };
         self.bit_portal_cells = previous;
         result?;
         let load = accessor.kind == PortalAccessKind::Load;
