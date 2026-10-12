@@ -33,13 +33,14 @@ fn logical_offset_from_head(config: AbiConfig, logical: usize) -> usize {
 
 /// Run source while placing raw canaries in the selected global aggregate's
 /// aux heads and tail padding. After normal program termination, normalize the
-/// pointer from main's ACTIVE cell to the anchor and output every protocol,
+/// pointer from main's exit location to the anchor and output every protocol,
 /// head, and padding probe directly. Protocol fields start at zero and must be
 /// zero again after all portal operations.
 fn execute_with_global_region_canaries(
     source: &str,
     source_output: &[u8],
     chunk_cells: usize,
+    bit_pc: bool,
 ) -> (Vec<u8>, Vec<u8>) {
     let program = lower_source(source).expect("canary source must lower");
     let config = AbiConfig::new(chunk_cells).unwrap();
@@ -88,6 +89,7 @@ fn execute_with_global_region_canaries(
     let generated = lower_continuations_with_codegen_options(
         &program,
         AbiCodegenOptions {
+            bit_pc,
             static_frames: false,
             ..Default::default()
         },
@@ -95,9 +97,14 @@ fn execute_with_global_region_canaries(
     .expect("canary continuation IR must compile")
     .to_source();
 
-    // The trampoline exits on main's ACTIVE cell. Move to its context head,
-    // then scan the allocation-flag lane leftward to the zero anchor.
-    let mut epilogue = "<".repeat(logical_offset_from_head(config, AbiField::Active.index()));
+    // Byte dispatch exits on ACTIVE; bit dispatch exits on the free head.
+    // Move to an allocated head, then scan left to the zero anchor.
+    let exit_distance = if bit_pc {
+        config.stride()
+    } else {
+        logical_offset_from_head(config, AbiField::Active.index())
+    };
+    let mut epilogue = "<".repeat(exit_distance);
     epilogue.push('[');
     epilogue.push_str(&"<".repeat(config.stride()));
     epilogue.push(']');
@@ -216,11 +223,11 @@ fn overlapping_dynamic_copy_preserves_value_and_region_non_payload_cells() {
     // copy crosses a payload chunk boundary for D=16, and byte 6
     // is the root payload's final cell. The root also has tail padding in both
     // geometry (11 cells for D=16).
-    {
+    for bit_pc in [false, true] {
         let chunk_cells = 16;
         let (actual, expected) =
-            execute_with_global_region_canaries(source, b"AFZAFZXZ", chunk_cells);
-        assert_eq!(actual, expected, "D={chunk_cells}");
+            execute_with_global_region_canaries(source, b"AFZAFZXZ", chunk_cells, bit_pc);
+        assert_eq!(actual, expected, "D={chunk_cells}, bits={bit_pc}");
     }
 }
 

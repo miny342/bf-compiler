@@ -173,11 +173,28 @@ pub(super) fn measure(program: &ContinuationProgram, input: &[u8], enabled: bool
         |_| {},
     )
     .unwrap();
+    // Exercise the default bit backend too. The comparative counters below
+    // deliberately retain byte dispatch's one-shot entry brackets: bit tree
+    // leaves have no extra loop whose iterations could count visits.
+    let default = lower_continuations_with_codegen_options(
+        program,
+        AbiCodegenOptions {
+            region_emission: enabled,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        bf_interpreter::run(optimize_bf(&default).to_source().as_bytes(), input).unwrap(),
+        expected,
+        "default backend, region emission = {enabled}"
+    );
     let annotated = lower_continuations_annotated_with_options(
         program,
         AbiConfig::default(),
         ProfileGranularity::Source,
         AbiCodegenOptions {
+            bit_pc: false,
             region_emission: enabled,
             ..Default::default()
         },

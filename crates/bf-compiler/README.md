@@ -83,7 +83,7 @@ BFCソース
 
 ## 選択式のBF生成option
 
-nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。固定global contextは既定ONである。
+nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。bit-PCと固定global contextは既定ONである。
 通常/圧縮BFとprofile付き出力に共通である。
 
 | CLI | `AbiCodegenOptions` | 動作 |
@@ -92,17 +92,14 @@ nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。固
 | `--enable-inplace-compare` | `inplace_compare` | 比較に使うFrameSlotにzero/flagを予約し、ABI Scratchへのoperand搬送を省く。 |
 | `--enable-anchor-bank` | `anchor_bank` | 16 anchorsを使い、stackのglobal往復を272 cells刻みで走査する。 |
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
-| `--experimental-bit-pc` | `bit_pc`（既定false） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。 |
+| `--disable-bit-pc` / `--enable-bit-pc` | `bit_pc`（既定true） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。無効化すると従来byte-PCへ戻す。旧`--experimental-bit-pc`は有効化alias。 |
 
-bit-PC版では、scalar用chunkを減らせる関数だけ、通常の関数contextの
-Scratch0〜3とIndexへguard不要のlocalを配置する。退避式比較は消費済みのcurrent PC packetの
-4 data cellsを一時利用し、比較後にすべて0へ戻す。packetのheadとsaved resume PCには触れない。
-portal headerと一時portal ABIは従来のscratchを使い、関数localとは別の予約規則を持つ。
-calleeのcontext初期化は搬送済みのparameterを保持し、return cleanupでpacked localを消す。
-復帰PCの未使用bit部分への配置は既定では行わない。評価用の
-`BFC_EVAL_RESUME_LOCALS=0`でpackingなし、`=1`で復帰PCの余白も利用する。
-`BFC_EVAL_HEADER_LOCALS=0`を併用すると復帰PCのみの比較になる。
-詳細は[ABI packing評価](../../optimize_logs/RUST_BIT_PC_ABI_PACKING_EVALUATION_20261012.md)を参照。
+bit-PC版は通常関数の独立ABI contextを持たず、必要幅のresume bits（最大16bit）と
+zero 1 cellを確保し、chunkの残りをlocalへ使う。scalar/aggregateの返値は右詰め共通outboxへ置く。
+比較・Restore・region selectorは消費済みcurrent PC packetの短命セルを使い、使用後に0へ戻す。
+packetのheadと生存中のsaved resume bitsには触れない。portal headerと一時portal ABIは別protocolである。
+詳細は[frontier規約](../../ABI-rust.md#rust既定bit-pcのfrontier規約2026-10-12)と
+[実装評価](../../optimize_logs/RUST_BIT_PC_FRONTIER_ABI_EVALUATION_20261012.md)を参照。
 
 ```sh
 cargo run --release -p bf-compiler -- \
@@ -143,19 +140,20 @@ native実行中央値−9.42%、三option ONで−38.81%を確認し、既定ON�
 [既定化の評価](../../optimize_logs/GLOBAL_CONTEXT_DEFAULT_EVALUATION_20261009.md)、[仕様](../../ABI-rust.md#固定global-context)と
 [評価](../../optimize_logs/GLOBAL_CONTEXT_STATIC_FRAMES_EVALUATION_20261008.md)を参照。
 
-bit PCの試作はソース・公開CIR・通常/圧縮BF・profile出力に対応する。
+既定bit-PCはソース・公開CIR・通常/圧縮BF・profile出力に対応する。
 hidden portal entryを含むdispatch先を1から詰めて符号化し、その最大値に必要なbitだけを読み書きする。
-PC用には16 data cellsとhead一個のchunkを使い、else flagはhead一個を全深さで再利用する。
-calleeの最下部にresume chunkを置き、returnではそのchunkをcallerの次PCとして露出させるため、
+一時next PCは16 data cellsとhead一個のchunkを使い、else flagはhead一個を全深さで再利用する。
+calleeの最下部には必要幅のresume bits＋zero＋local余白を置き、returnではそのchunkをcallerの次PCとして露出させるため、
 動的frameではresume PCの転送は不要。移動後の古い括弧は別の0領域で閉じる。
-static frameでは関数ごとの固定contextにPC・括弧の着地点用の3 chunksを予約する。
-portalを使う関数は一時frame用にさらに2 chunksを予約する。
+static frameでは関数ごとにfree PC packetと括弧のzero着地点を予約する。
+portalを使う関数には一時portal header／PC packet用の領域も予約する。
 return PCは最下部のchunkに保存し、return時にcalleeの次PCへ移す。
 既存のcaller別return gateを使い、関数本体のcontinuationは共有する。
 portal headerは通常ABIと同じ1 chunkのまま、PCはstack側だけに置く。
-要求時にはcallerの上にresume PCと返値用ABIの2 chunksを積み、その上の一時PCでaccessorへdispatchする。
+要求時にはcallerの消費済みpacketをresume PCとして保持し、一時portal headerを積み、その上の一時PCでaccessorへdispatchする。
 globalごと・load/storeごとのaccessorで要求搬送を共有し、nibble optionは動的contextとのoffset・payload搬送に適用する。
 固定callerのaccessorは関数ごとに帰路を持ち、globalとの移動・搬送には定数offsetを使う。
+同じsource配置を使う固定originの単一cell要求は、共有accessorが元のoffset/store値を直接読み、route中継を省く。
 専用phaseはportalへ移動して処理し、返値をstack topへ戻して一時frameを解放する。
 保存resume PCをそのまま次のdispatchに使い、caller側のresumeで返値を受け取る。
 local accessorは関数・aggregateごとに持つ。移動・返値の帰路だけを領域ごとに持ち、
@@ -170,11 +168,11 @@ byte/nibbleのresolverを分けて最大8本を共有し、portal headerと一�
 それを超えるgroupは従来の領域別resolverへ戻す。評価にはPC選択以外の経路変更も含まれる。
 
 ```sh
-target/release/bfc --experimental-bit-pc \
+target/release/bfc \
   --compressed-bf program.bfc > program.bf
 ```
 
-既定化していない実験であり、selfhost compiler側のABIは変更しない。
+CLIと`AbiCodegenOptions::default()`でbit-PCを使う。selfhost compiler側のABIは変更しない。
 [static frame併用の評価](../../optimize_logs/RUST_BIT_PC_STATIC_FRAMES_EVALUATION_20261011.md)を参照。
 [Rust bit PCの評価](../../optimize_logs/RUST_BIT_PC_EVALUATION_20261011.md)を参照。
 

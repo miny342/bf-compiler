@@ -450,6 +450,7 @@ fn condition_slot_reuse_shared_resume_and_sparse_ids_keep_values_and_sources() {
         lower_continuations_with_codegen_options(
             &program,
             AbiCodegenOptions {
+                bit_pc: false,
                 region_emission: false,
                 ..Default::default()
             },
@@ -1104,7 +1105,7 @@ fn closed_soft_cycle_needs_no_terminal_selector_dispatch() {
 }
 
 #[test]
-fn default_regions_fall_back_when_scratch_exceeds_frame_capacity() {
+fn byte_regions_fall_back_when_scratch_exceeds_frame_capacity() {
     let config = AbiConfig::default();
     let slots = (0..crate::TAPE_CELLS)
         .step_by(config.chunk_cells())
@@ -1133,12 +1134,20 @@ fn default_regions_fall_back_when_scratch_exceeds_frame_capacity() {
     let ordinary = lower_continuations_with_codegen_options(
         &program,
         AbiCodegenOptions {
+            bit_pc: false,
             region_emission: false,
             ..Default::default()
         },
     )
     .unwrap();
-    let default = lower_continuations(&program).unwrap();
+    let default = lower_continuations_with_codegen_options(
+        &program,
+        AbiCodegenOptions {
+            bit_pc: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(default, ordinary);
     assert_eq!(
         bf_interpreter::run(default.to_source().as_bytes(), &[]).unwrap(),

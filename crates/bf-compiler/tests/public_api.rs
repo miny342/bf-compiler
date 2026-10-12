@@ -25,9 +25,9 @@ fn continuation_id(value: u16) -> ContinuationId {
 #[test]
 fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
     let program = source_without_inline(
-        "cell[2] values; cell index; void helper() { while (input() != 0) { values[index] = 1; } } \
+        "cell[2][256] values; cell index; void helper() { while (input() != 0) { values[0][index] = 1; } } \
          void main() { helper(); helper(); output('x'); \
-         cell index; values[index] = 1; output(values[index]); }",
+         cell index; values[0][index] = 1; output(values[0][index]); }",
     );
     let normal = compile_continuations(&program).unwrap();
     for granularity in [
@@ -51,6 +51,7 @@ fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
         for key in [
             "abi.initialization",
             "abi.dispatcher",
+            "abi.dispatch.bits",
             "abi.call",
             "abi.return",
             "abi.portal.start",
@@ -58,7 +59,7 @@ fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
             "abi.portal.payload.direct",
             "abi.portal.page",
             "abi.portal.resume",
-            "abi.portal.fixed.return",
+            "abi.portal.shared.return",
         ] {
             assert!(keys.contains(&key), "missing profile site {key}");
         }

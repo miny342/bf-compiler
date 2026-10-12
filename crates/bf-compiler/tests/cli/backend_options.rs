@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn experimental_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
+fn default_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
     let root = test_root().with_file_name(format!("bit-pc-cli-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     fs::write(
@@ -14,7 +14,6 @@ fn experimental_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
         for fixed in [false, true] {
             for compressed in [false, true] {
                 let mut args = vec![
-                    "--experimental-bit-pc",
                     "--profile-map-output",
                     "bits.map.json",
                     "--profile-granularity",
@@ -34,6 +33,11 @@ fn experimental_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
                 )
                 .unwrap();
                 map.validate_for_source(&result.stdout).unwrap();
+                assert!(
+                    map.sites
+                        .iter()
+                        .any(|site| site.stable_key == "abi.dispatch.bits")
+                );
                 assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
                 assert_eq!(
                     bf_interpreter::run_with_options(
@@ -53,6 +57,17 @@ fn experimental_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
                     .output,
                     b"A"
                 );
+                let mut explicit = args.clone();
+                explicit.insert(0, "--enable-bit-pc");
+                assert_eq!(result.stdout, run_bfc(&root, &explicit).stdout);
+                explicit[0] = "--experimental-bit-pc";
+                assert_eq!(result.stdout, run_bfc(&root, &explicit).stdout);
+                let mut byte_args = args.clone();
+                byte_args.insert(0, "--disable-bit-pc");
+                let byte = run_bfc(&root, &byte_args);
+                assert!(byte.status.success(), "{:?}", byte.stderr);
+                assert_ne!(result.stdout, byte.stdout);
+                assert_eq!(bf_interpreter::run(&byte.stdout, b"").unwrap(), b"A");
             }
         }
     }
@@ -68,6 +83,12 @@ fn experimental_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
         )
         .status
         .success()
+    );
+    assert!(run_bfc(&root, &["--run-ir", "main.bfc"]).status.success());
+    assert!(
+        !run_bfc(&root, &["--disable-bit-pc", "--run-ir", "main.bfc"])
+            .status
+            .success()
     );
     fs::remove_dir_all(root).unwrap();
 }

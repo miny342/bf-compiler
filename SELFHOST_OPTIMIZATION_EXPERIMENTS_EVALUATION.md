@@ -574,3 +574,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-12: Rust bit-PC実験の通常context chunkを撤去し、必要幅resume PC（最大16bit）＋zero＋余りlocalへ統合、frontier dispatcherのhead/else共用・zero unwindを採用。715efe0比compiler通常RLE−8.27%/−8.21%、3 options ON−0.68%/−0.61%、native op全8条件減、arena dynamic/ONだけRLE＋0.11%。portal protocolは別配置、selfhost未変更。評価: optimize_logs/RUST_BIT_PC_FRONTIER_ABI_EVALUATION_20261012.md。
 
 2026-10-12: Rust bit-PC実験でuniform fixed-origin portal要求をshared accessorから元sourceへ直接pullしroute中継を撤去、root zero契約でclear訪問も省略。自己入力stage1→stage2 RLE−44億（bitのみ−1.56%、nibble/直接比較/anchor併用−5.96%）、展開BF−4.20%/−3.37%、stage2 byte一致。selfhost未変更。評価: optimize_logs/RUST_FIXED_PORTAL_ROUTE_BYPASS_EVALUATION_20261012.md。
+
+2026-10-12: Rust BF backendのbit-PC／frontier ABIをCLIとAPIで既定ONへ。enable/disableと旧experimental aliasを保持、nibble／直接比較／Anchor16は既定OFF、selfhost ABIは未変更。byte依存のprofile／canary／capacity回帰を更新し、direct-call実験のprologue→body原点復帰を修正。515 tests／clippy／fmt成功。評価: optimize_logs/RUST_BIT_PC_DEFAULT_EVALUATION_20261012.md。

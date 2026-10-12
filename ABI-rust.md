@@ -1310,9 +1310,10 @@ request/returnの共有とdispatch追加費用は[共有portal評価](optimize_l
 IR上でscalar化・inline化・slot再利用されたsource変数に独立の領域が必ず残るという意味ではない。
 
 
-## Rust bit-PC実験のfrontier規約（2026-10-12）
+## Rust既定bit-PCのfrontier規約（2026-10-12）
 
-`--experimental-bit-pc`では通常関数の独立ABI context chunkを確保しない。
+Rust BF backendはbit-PCを既定とし、通常関数の独立ABI context chunkを確保しない。
+`--disable-bit-pc`で従来byte-PCへ戻せる。`--enable-bit-pc`と旧`--experimental-bit-pc`は有効化指定。
 本体の原点はfirst free head `F`。bottomにはprivate dispatch entry数に必要なresume bits
 （最大16bit）、直後に常時zero 1 cell、残りdata lanesにはlocal/internal temporaryを置く。
 13bitなら`head | resume[13] | zero | local[2]`が1 chunk、16bitなら次chunkへzeroとlocalを置く。
@@ -1331,6 +1332,6 @@ portal metadata/page/payloadのlayoutは別protocolとして維持し、temporar
 global portalの応答は消費済みroute Value lane、local portalの応答は関数のtemporaryへ渡す。
 Anchor navigationはordinary `F`とtemporary portal headerの原点を区別する。
 
-byte-PC既定経路とselfhost ABIはこの実験の対象外。
+byte-PCは明示選択の互換経路として保持する。selfhost BF backendのABIは変更しない。
 `BFC_EVAL_FRONTIER_ABI=0`で旧context版を比較できる。
 [必要幅resume packing・frontier実装の評価](optimize_logs/RUST_BIT_PC_FRONTIER_ABI_EVALUATION_20261012.md)。

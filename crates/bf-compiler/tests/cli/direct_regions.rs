@@ -92,7 +92,9 @@ fn verify_case(name: &str, source: &str, cases: &[(u8, &[u8])]) {
                                             ..Default::default()
                                         },
                                     )
-                                    .unwrap();
+                                    .unwrap_or_else(|error| {
+                                        panic!("{name}: dynamic={dynamic}, triple={triple}, cap={code_limit}, direct_return={direct_return}, resume_cap={resume_limit}, binding={binding_mode}, input={input}, RLE-only={rle_only}: {error:?}")
+                                    });
                                     assert_eq!(
                                         result.output, expected,
                                         "{name}: dynamic={dynamic}, triple={triple}, cap={code_limit}, input={input}, RLE-only={rle_only}"

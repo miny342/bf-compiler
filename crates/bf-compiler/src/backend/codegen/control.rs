@@ -212,6 +212,9 @@ impl<'a> AbiEmitter<'a> {
                 emitter.emit_call_inner(Some(call), caller, callee, arguments, return_to, setup)?;
             }
             if let Some(direct) = direct {
+                // A bit-PC prologue can end at the saved return packet. The
+                // detached direct body was emitted at the callee body origin.
+                emitter.move_to(0);
                 emitter.output.extend(direct.body);
                 emitter.position = direct.position;
                 emitter.frontier_origin = direct.frontier_origin;

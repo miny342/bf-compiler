@@ -294,7 +294,9 @@ fn optional_storage_is_included_in_the_tape_capacity_check() {
     let main = bfc::FunctionId::new(0);
     let program = bfc::ContinuationProgram::new_with_globals(
         main,
-        (0..29_925)
+        // Leave room for the default bit-PC packet and zero unwind window,
+        // but not an extra comparison chunk or the Anchor16 bank.
+        (0..29_854)
             .map(|n| bfc::GlobalDescriptor::cell(bfc::GlobalId::new(n)))
             .collect(),
         vec![bfc::FunctionDescriptor::new(

@@ -95,7 +95,7 @@ pub struct AbiCodegenOptions {
     /// Use 16 static anchors and 272-cell stack scans for global crossings.
     /// Off by default; also supported at fixed/dynamic boundaries.
     pub anchor_bank: bool,
-    /// Experimental compile-time bit PCs with destructive binary selection.
+    /// Compile-time bit PCs with destructive binary selection; on by default.
     /// Supports both dynamically allocated and fixed global contexts.
     pub bit_pc: bool,
 }
@@ -109,7 +109,7 @@ impl Default for AbiCodegenOptions {
             nibble_transfer: false,
             inplace_compare: false,
             anchor_bank: false,
-            bit_pc: false,
+            bit_pc: true,
         }
     }
 }
