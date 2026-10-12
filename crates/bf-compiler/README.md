@@ -190,14 +190,17 @@ readの入力とwriteの返値は0なので、保存・復元用の第三の値�
 operationはpage選択後に一度だけREAD／WRITE／EXCHANGEのone-hot flagへ展開し、
 payload leafは3つの破壊ifで処理する。page搬送とCall引数は従来のMODE 1セルのまま。
 消費済みtargetと未使用VALUEは0なので、最後のtransferで重複clearは行わない。
-globalへnibble搬送するときはpage high／low、payload high／lowの順に破壊bit treeで選ぶ。
-localはbyte countdownを使う。rootのPCはpage移動に同行させず、帰路は2桁のpage番号で戻る。
+動的accessorからglobalへnibble搬送するときはpage high／low、payload high／lowの順に
+破壊bit treeで選ぶ。固定accessorとlocalはbyte countdownを使い、不要な添字分解を避ける。
+rootのPCはpage移動に同行させず、帰路は2桁のpage番号で戻る。
 
 multi-cell Aggregate操作は既存protocolへ戻す。同じ配列で両経路を使えるよう、
 この試作では各pageにも3 metadata chunksを置く。callerのliveなABI返値は必要時だけ退避する。
+動的アクセスのないローカル構造体は従来の1 metadata chunkを維持し、再帰frameを広げない。
 公開CIRの出力は変えず、CIR入力にもBF生成時の同じ試作を適用できる。
 現状はcompiler全体のRLEで不利なため、既定にはしない。
-[構成・比較結果](../../optimize_logs/RUST_ARRAY_PORTAL_CALL_EVALUATION_20261013.md)を参照。
+[初版の構成](../../optimize_logs/RUST_ARRAY_PORTAL_CALL_EVALUATION_20261013.md)と
+[frame拡大の修正・再評価](../../optimize_logs/RUST_ARRAY_PORTAL_REGRESSION_EVALUATION_20261013.md)を参照。
 
 ## 名前の近い処理
 

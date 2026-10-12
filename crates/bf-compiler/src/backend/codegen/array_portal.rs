@@ -44,6 +44,7 @@ pub(super) struct Accessor {
 pub(super) struct Plan {
     pub program: ContinuationProgram,
     pub accessors: Vec<Accessor>,
+    pub dynamic_locals: HashMap<FunctionId, std::collections::BTreeSet<crate::FrameAggregateId>>,
 }
 
 struct Request {
@@ -142,6 +143,19 @@ fn request(t: &Terminator) -> Option<Request> {
 
 impl Plan {
     pub fn new(original: &ContinuationProgram) -> Result<Self, AbiCodegenError> {
+        let mut dynamic_locals = HashMap::<_, std::collections::BTreeSet<_>>::new();
+        for c in original.continuations() {
+            let region = match *c.terminator() {
+                Terminator::ArrayLoad { array, .. } | Terminator::ArrayStore { array, .. } => array,
+                Terminator::AggregateLoad { source, .. } => source,
+                Terminator::AggregateStore { destination, .. } => destination,
+                Terminator::AggregateExchange { region, .. } => region,
+                _ => continue,
+            };
+            if let AggregateRegion::Frame(a) = region {
+                dynamic_locals.entry(c.function()).or_default().insert(a);
+            }
+        }
         let mut functions = original.functions().to_vec();
         let mut continuations = Vec::new();
         let mut accessors = Vec::<Accessor>::new();
@@ -357,7 +371,11 @@ impl Plan {
         )
         .expect("backend private portal calls must be valid")
         .with_source_files(original.source_files().to_vec());
-        Ok(Self { program, accessors })
+        Ok(Self {
+            program,
+            accessors,
+            dynamic_locals,
+        })
     }
 }
 
@@ -401,7 +419,9 @@ impl AbiEmitter<'_> {
                 });
                 // Only global crossings already doing nibble transport retain the
                 // digits. Local accesses and fixed direct bytes avoid decomposition.
-                let digits = e.nibble_transfer && matches!(a.region, AggregateRegion::Global(_));
+                let digits = e.nibble_transfer
+                    && e.fixed_context.is_none()
+                    && matches!(a.region, AggregateRegion::Global(_));
                 for (i, dst) in [(0, LOW), (1, HIGH)] {
                     let target = match root {
                         Location::Global(p) => Location::Global(p + dst as usize),
@@ -521,7 +541,12 @@ impl AbiEmitter<'_> {
             .accessors
             .iter()
             .filter(|a| {
-                (self.nibble_transfer && matches!(a.region, AggregateRegion::Global(_))) == digits
+                (self.nibble_transfer
+                    && matches!(a.region, AggregateRegion::Global(_))
+                    && !self
+                        .fixed
+                        .is_some_and(|p| p.contexts.contains_key(&a.function)))
+                    == digits
             })
             .map(|a| a.cells)
             .max()

@@ -358,6 +358,15 @@ fn lower_continuations_annotated_with_plans(
             boundary_nibbles,
             options.static_frames,
         )?;
+        if let Some(plan) = &array_portal {
+            for (function, layout) in &mut layouts {
+                layout.frame.compact_unused_array_portals(
+                    plan.dynamic_locals
+                        .get(function)
+                        .unwrap_or(&Default::default()),
+                )?;
+            }
+        }
         if let Some(plan) = &return_buffers {
             for (function, layout) in &mut layouts {
                 layout.frame.unify_return_buffer(

@@ -582,3 +582,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-12: Rust内部CIRへ1-cell exchange（入力source／旧値destinationを独立指定）を追加し、bit-PCのread/write/exchangeでportal selectorを共有。takeはnew=0の同じ命令。bit最小例RLE−7.76〜−16.05%、素BF＋6.66〜＋7.81%。exchange未使用compilerは共通化費用でRLE＋0.107%／三option＋0.428%、profile付き展開BF−1.33%／−1.06%、stage2 byte一致。自動融合・selfhost移植は未実装。520 tests／clippy／fmt。評価: optimize_logs/RUST_PORTAL_EXCHANGE_EVALUATION_20261012.md。
 
 2026-10-13: Rustの実験用array-portal内でREAD/WRITE/EXCHANGEのone-hot payloadと既知0 clear省略を採用（既定OFF・selfhost未変更）。page選択後にMODEを一度だけ展開しCall引数とpage搬送の増加を回避。bf8006f比自己入力RLE−0.002445%／−0.007850%、素BF−97,999／−105,064文字、stage2 byte一致、526 tests／clippy／fmt。評価: optimize_logs/RUST_ARRAY_PORTAL_ONE_HOT_EVALUATION_20261013.md。
+
+2026-10-13: Rust実験用array-portalで未使用local portal workspaceの拡大を修正し、固定helperの不要なnibble再分解を回避（既定OFF・selfhost未変更）。従来比RLE＋43.0%→＋1.65%／三option＋13.2%→＋6.66%、素BF−8.62%／−7.51%、native op＋0.20%／＋0.17%。直接stageは素BF約5割増で撤回。自己入力oracle一致、フラグOFF BF全byte一致、449 compiler tests／clippy／fmt。評価: optimize_logs/RUST_ARRAY_PORTAL_REGRESSION_EVALUATION_20261013.md。

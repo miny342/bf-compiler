@@ -200,7 +200,37 @@ impl<'a> AbiEmitter<'a> {
         arguments: &[ValueOperand],
         return_to: ContinuationId,
     ) -> Result<(), AbiCodegenError> {
-        self.with_profile_site("abi", "abi.call", "ABI call", |emitter| {
+        let attributes = if self.array_portal.is_some() {
+            BTreeMap::from([
+                ("caller".into(), caller.index().to_string()),
+                ("callee".into(), callee.index().to_string()),
+                (
+                    "caller_name".into(),
+                    self.function(caller)?.name().unwrap_or("").to_owned(),
+                ),
+                (
+                    "callee_name".into(),
+                    self.function(callee)?.name().unwrap_or("").to_owned(),
+                ),
+                (
+                    "caller_frame_chunks".into(),
+                    self.layout(caller)?.frame.frame_chunks().to_string(),
+                ),
+                (
+                    "callee_frame_chunks".into(),
+                    self.layout(callee)?.frame.frame_chunks().to_string(),
+                ),
+                (
+                    "array_portal".into(),
+                    self.array_portal
+                        .is_some_and(|p| p.accessors.iter().any(|a| a.function == callee))
+                        .to_string(),
+                ),
+            ])
+        } else {
+            BTreeMap::new()
+        };
+        self.with_profile_attributes("abi", "abi.call", "ABI call", attributes, |emitter| {
             let direct =
                 emitter.plan_direct_call_entry(call, caller, callee, arguments, return_to)?;
             let setup = direct.as_ref().map(|p| &p.setup);

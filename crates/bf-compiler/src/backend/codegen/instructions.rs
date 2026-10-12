@@ -259,7 +259,14 @@ impl<'a> AbiEmitter<'a> {
         self.move_context_to_location(base);
         for (instruction_offset, instruction) in instructions.iter().enumerate() {
             let index = first + instruction_offset;
-            let mut offset = aggregate_element_physical_offset(index, self.config)? as isize;
+            let mut offset = match region {
+                AggregateRegion::Frame(aggregate) => {
+                    let frame = &self.layout(function)?.frame;
+                    frame.aggregate_element_offset(aggregate, index)?
+                        - frame.aggregate_base_offset(aggregate)?
+                }
+                _ => aggregate_element_physical_offset(index, self.config)? as isize,
+            };
             // Dynamic-to-global navigation rebases at the aggregate head.
             // Relative and fixed-to-global moves retain the function origin.
             if let Location::Relative(base) = base {

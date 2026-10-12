@@ -235,6 +235,7 @@ pub struct FrameLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrameAggregateLayout {
     descriptor: FrameAggregateDescriptor,
+    config: AbiConfig,
     base_chunk: usize,
     chunks: usize,
 }
@@ -307,6 +308,7 @@ impl FrameLayout {
             let base_chunk = aggregate_chunks;
             aggregate_layouts.push(FrameAggregateLayout {
                 descriptor: *descriptor,
+                config,
                 base_chunk,
                 chunks,
             });
@@ -414,6 +416,31 @@ impl FrameLayout {
 
     pub(crate) fn unified_returns(&self) -> bool {
         self.return_buffer.is_some()
+    }
+
+    /// Array-local portal workspace is only needed by aggregates addressed
+    /// dynamically. Plain local structs retain the ordinary one-chunk header;
+    /// widening every struct would increase all scans through recursive frames.
+    pub(crate) fn compact_unused_array_portals(
+        &mut self,
+        dynamic: &BTreeSet<FrameAggregateId>,
+    ) -> Result<(), FrameLayoutError> {
+        let mut chunks = 0usize;
+        for aggregate in &mut self.frame_aggregates {
+            if !dynamic.contains(&aggregate.descriptor.id()) {
+                aggregate.config = self.config.with_array_portal(false);
+            }
+            aggregate.base_chunk = chunks;
+            aggregate.chunks =
+                aggregate_region_chunks(aggregate.descriptor.cells(), aggregate.config)?;
+            chunks = chunks
+                .checked_add(aggregate.chunks)
+                .ok_or(FrameLayoutError::SizeOverflow)?;
+        }
+        self.frame_chunks = self.frame_chunks - self.aggregate_chunks + chunks;
+        self.aggregate_chunks = chunks;
+        debug_assert!(self.regions_do_not_overlap());
+        Ok(())
     }
 
     /// The scalar result lane shares aggregate[0] unless CIR observes both.
@@ -874,7 +901,7 @@ impl FrameLayout {
             });
         }
         Ok(self.aggregate_base_offset(aggregate)?
-            + aggregate_element_physical_offset(index, self.config)? as isize)
+            + aggregate_element_physical_offset(index, layout.config)? as isize)
     }
 
     /// Offset of a protocol field in an aligned aggregate portal.
@@ -1339,6 +1366,42 @@ impl Error for FrameLayoutError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_portal_workspace_does_not_widen_plain_local_structs() {
+        let config = AbiConfig::default()
+            .with_bit_pc(true)
+            .with_array_portal(true);
+        let plain = FrameAggregateId::new(0);
+        let dynamic = FrameAggregateId::new(1);
+        let descriptors = [
+            FrameAggregateDescriptor::new(plain, 3),
+            FrameAggregateDescriptor::new(dynamic, 257),
+        ];
+        let mut frame = FrameLayout::with_aggregates(config, 8, &descriptors, 0).unwrap();
+        let before = frame.frame_chunks();
+        frame
+            .compact_unused_array_portals(&BTreeSet::from([dynamic]))
+            .unwrap();
+        assert_eq!(frame.frame_chunks(), before - 2);
+        assert_eq!(frame.aggregate_chunk_count(plain), Ok(2));
+        assert_eq!(frame.aggregate_chunk_count(dynamic), Ok(23));
+        for (aggregate, geometry) in [(plain, config.with_array_portal(false)), (dynamic, config)] {
+            let base = frame.aggregate_base_offset(aggregate).unwrap();
+            for index in 0..frame
+                .aggregate_layout(aggregate)
+                .unwrap()
+                .descriptor
+                .cells()
+            {
+                assert_eq!(
+                    frame.aggregate_element_offset(aggregate, index),
+                    Ok(base + aggregate_element_physical_offset(index, geometry).unwrap() as isize)
+                );
+            }
+        }
+        assert!(frame.regions_do_not_overlap());
+    }
 
     #[test]
     fn rejects_unsupported_chunk_sizes() {

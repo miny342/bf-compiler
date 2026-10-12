@@ -553,6 +553,106 @@ fn experimental_array_portal_exchange_smoke() {
 }
 
 #[test]
+fn experimental_array_portal_compact_struct_clear_uses_its_own_geometry() {
+    let main = FunctionId::new(0);
+    let aggregate = crate::FrameAggregateId::new(0);
+    let local = |index| Address::ArrayElement {
+        array: AggregateRegion::Frame(aggregate),
+        index,
+    };
+    let index = Address::Frame(FrameSlot::new(0));
+    let result = Address::Frame(FrameSlot::new(1));
+    let program = ContinuationProgram::new_with_globals(
+        main,
+        vec![crate::GlobalDescriptor::new(
+            GlobalId::new(0),
+            ValueType::Array(1),
+        )],
+        vec![FunctionDescriptor::new_aggregates(
+            main,
+            vec![],
+            2,
+            vec![crate::FrameAggregateDescriptor::new(aggregate, 64)],
+            0,
+            ValueType::Void,
+            id(1),
+        )],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![
+                    FrameInstruction::Set {
+                        dst: index,
+                        value: 0,
+                    },
+                    FrameInstruction::Set {
+                        dst: local(0),
+                        value: 127,
+                    },
+                    FrameInstruction::Set {
+                        dst: local(1),
+                        value: 128,
+                    },
+                    FrameInstruction::Set {
+                        dst: local(32),
+                        value: 77,
+                    },
+                    FrameInstruction::Set {
+                        dst: local(33),
+                        value: 88,
+                    },
+                    FrameInstruction::Set {
+                        dst: local(0),
+                        value: 0,
+                    },
+                    FrameInstruction::Set {
+                        dst: local(1),
+                        value: 0,
+                    },
+                    FrameInstruction::Output { src: local(0) },
+                    FrameInstruction::Output { src: local(1) },
+                    FrameInstruction::Output { src: local(32) },
+                    FrameInstruction::Output { src: local(33) },
+                ],
+                Terminator::ArrayLoad {
+                    array: AggregateRegion::Global(GlobalId::new(0)),
+                    index,
+                    destination: result,
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                vec![FrameInstruction::Output { src: result }],
+                Terminator::Halt,
+            ),
+        ],
+    )
+    .unwrap();
+    for static_frames in [false, true] {
+        for extras in [false, true] {
+            let bf = lower_continuations_with_codegen_options(
+                &program,
+                AbiCodegenOptions {
+                    array_portal: true,
+                    static_frames,
+                    nibble_transfer: extras,
+                    anchor_bank: extras,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut source = Vec::new();
+            bf.write_compressed_source(&mut source).unwrap();
+            let run = bf_interpreter::run_with_options(&source, &[], Default::default()).unwrap();
+            assert_eq!(run.output, [0, 0, 77, 88, 0]);
+        }
+    }
+}
+
+#[test]
 fn experimental_array_portal_mixes_local_byte_and_global_nibble_operations() {
     let original = exchange_program(false, 17, 16);
     let main = original.main();
