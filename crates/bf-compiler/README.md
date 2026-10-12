@@ -187,6 +187,9 @@ selectorはdispatcherの選択括弧の外で共有し、その内部ではdispa
 入力は`RESTORE`、返却値は`VALUE`。readは`target → (VALUE, RESTORE)`、
 writeは`clear(target)`、exchangeは`target → VALUE`を実行し、最後の`RESTORE → target`を共通にする。
 readの入力とwriteの返値は0なので、保存・復元用の第三の値セルは不要。
+operationはpage選択後に一度だけREAD／WRITE／EXCHANGEのone-hot flagへ展開し、
+payload leafは3つの破壊ifで処理する。page搬送とCall引数は従来のMODE 1セルのまま。
+消費済みtargetと未使用VALUEは0なので、最後のtransferで重複clearは行わない。
 globalへnibble搬送するときはpage high／low、payload high／lowの順に破壊bit treeで選ぶ。
 localはbyte countdownを使う。rootのPCはpage移動に同行させず、帰路は2桁のpage番号で戻る。
 

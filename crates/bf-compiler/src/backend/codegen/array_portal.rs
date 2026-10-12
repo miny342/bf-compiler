@@ -16,6 +16,12 @@ const RETURN_LOW: isize = 43;
 const RETURN_HIGH: isize = 44;
 const FLAG: isize = 45;
 const TEMP: isize = 47;
+// MODE is transported numerically; the selected page expands it once.
+// The three one-hot flags reuse resolver scratch after routing. Byte payload
+// countdown uses BIT_FLAG so it does not overwrite EXCHANGE (the TEMP lane).
+const READ: isize = FLAG;
+const WRITE: isize = 46;
+const EXCHANGE: isize = TEMP;
 const BITS: isize = 19;
 const BIT_FLAG: isize = 28;
 const DIGIT_HIGH_CARRY: &[isize] = &[MODE, RESTORE, LOW, HIGH, PAGE_LOW];
@@ -666,6 +672,7 @@ impl AbiEmitter<'_> {
                 DIGIT_LOW_CARRY,
             )?;
         }
+        self.array_portal_operation_flags()?;
         // Decode the low payload digit, stage it outside the byte decoder,
         // then decode the high digit into the same contiguous workspace.
         self.array_portal_decode(LOW);
@@ -781,10 +788,11 @@ impl AbiEmitter<'_> {
                 BYTE_LOW_CARRY,
             )?;
         }
-        self.set(TEMP, 1);
+        self.array_portal_operation_flags()?;
+        self.set(BIT_FLAG, 1);
         let maximum = maximum_cells.min(256) - 1;
         self.emit_consuming_countdown(LOW, maximum as u8, 0, &mut |_| Ok(()), &mut |e, index| {
-            e.emit_consuming_case(TEMP, |e| e.array_portal_payload(usize::from(index)))
+            e.emit_consuming_case(BIT_FLAG, |e| e.array_portal_payload(usize::from(index)))
         })?;
         if maximum_page > 0 {
             self.array_portal_page_countdown(
@@ -808,33 +816,40 @@ impl AbiEmitter<'_> {
         Ok(())
     }
 
-    fn array_portal_payload(&mut self, index: usize) -> Result<(), AbiCodegenError> {
-        let target = aggregate_element_physical_offset(index, self.config)? as isize;
-        // 0=read, 1=write, 2=exchange. The two value lanes suffice for all
-        // three operations; RESTORE -> target is their common final step.
-        self.set(FLAG, 1);
+    fn array_portal_operation_flags(&mut self) -> Result<(), AbiCodegenError> {
+        // All operation flags are zero here. Carry MODE alone until after
+        // page selection, then decode once outside the duplicated leaves.
+        self.move_to(READ);
+        self.adjust(1);
         self.move_to(MODE);
-        let nonread = self.capture(|e| {
+        let nonread = self.capture_infallible(|e| {
             e.adjust(255);
-            e.clear(FLAG);
-            e.set(TEMP, 1);
+            e.move_to(READ);
+            e.adjust(255);
+            e.move_to(WRITE);
+            e.adjust(1);
             e.move_to(MODE);
             let exchange = e.capture_infallible(|e| {
                 e.adjust(255);
-                e.clear(TEMP);
-                e.move_value(target, VALUE);
+                e.move_to(WRITE);
+                e.adjust(255);
+                e.move_to(EXCHANGE);
+                e.adjust(1);
                 e.move_to(MODE);
             });
             e.emit_loop(exchange);
-            e.emit_consuming_case(TEMP, |e| {
-                e.clear(target);
-                Ok(())
-            })?;
             e.move_to(MODE);
-            Ok(())
-        })?;
+        });
         self.emit_loop(nonread);
-        self.emit_consuming_case(FLAG, |e| {
+        self.move_to(0);
+        Ok(())
+    }
+
+    fn array_portal_payload(&mut self, index: usize) -> Result<(), AbiCodegenError> {
+        let target = aggregate_element_physical_offset(index, self.config)? as isize;
+        // Exactly one flag is 1. Each destructive if consumes its flag; all
+        // operation lanes are zero before page return and the next request.
+        self.emit_consuming_case(READ, |e| {
             e.move_to(target);
             let read = e.capture_infallible(|e| {
                 e.adjust(255);
@@ -847,7 +862,18 @@ impl AbiEmitter<'_> {
             e.emit_loop(read);
             Ok(())
         })?;
-        self.move_value(RESTORE, target);
+        self.emit_consuming_case(WRITE, |e| {
+            e.clear(target);
+            Ok(())
+        })?;
+        self.emit_consuming_case(EXCHANGE, |e| {
+            // VALUE was drained by the previous array-return entry.
+            e.move_static_value(target, VALUE, 1);
+            Ok(())
+        })?;
+        // Every selected operation leaves target zero: read/exchange consume
+        // it, write clears it. No second destination clear is necessary.
+        self.move_static_value(RESTORE, target, 1);
         self.move_to(0);
         Ok(())
     }

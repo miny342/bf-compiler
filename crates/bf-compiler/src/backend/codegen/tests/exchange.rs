@@ -503,6 +503,7 @@ fn portal_exchange_returns_old_value_to_a_distinct_cell_and_preserves_live_input
 #[test]
 fn experimental_array_portal_exchange_smoke() {
     for (cells, index) in [
+        (1, 0),
         (17, 16),
         (257, 255),
         (257, 256),
@@ -547,6 +548,91 @@ fn experimental_array_portal_exchange_smoke() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn experimental_array_portal_mixes_local_byte_and_global_nibble_operations() {
+    let original = exchange_program(false, 17, 16);
+    let main = original.main();
+    let region = AggregateRegion::Global(GlobalId::new(0));
+    let slot = |n| Address::Frame(FrameSlot::new(n));
+    let offset = LogicalOffset::new(slot(0), slot(1));
+    let mut continuations = original.continuations().to_vec();
+    let last = continuations.iter_mut().find(|c| c.id() == id(7)).unwrap();
+    *last = Continuation::new(
+        last.id(),
+        main,
+        last.body().to_vec(),
+        Terminator::AggregateExchange {
+            region,
+            offset,
+            source: slot(2),
+            destination: slot(2),
+            return_to: id(8),
+        },
+    );
+    continuations.extend([
+        Continuation::new(
+            id(8),
+            main,
+            vec![FrameInstruction::Output { src: slot(2) }],
+            Terminator::AggregateStore {
+                destination: region,
+                offset,
+                source: ValueOperand::Cell(slot(3)),
+                cells: 1,
+                return_to: id(9),
+            },
+        ),
+        Continuation::new(
+            id(9),
+            main,
+            vec![],
+            Terminator::AggregateLoad {
+                source: region,
+                offset,
+                destination: ValueOperand::Cell(slot(3)),
+                cells: 1,
+                return_to: id(10),
+            },
+        ),
+        Continuation::new(
+            id(10),
+            main,
+            vec![FrameInstruction::Output { src: slot(3) }],
+            Terminator::Halt,
+        ),
+    ]);
+    let program = ContinuationProgram::new_with_globals(
+        main,
+        vec![crate::GlobalDescriptor::aggregate(GlobalId::new(0), 17)],
+        original.functions().to_vec(),
+        continuations,
+    )
+    .unwrap();
+    for static_frames in [false, true] {
+        let bf = lower_continuations_with_codegen_options(
+            &program,
+            AbiCodegenOptions {
+                array_portal: true,
+                static_frames,
+                nibble_transfer: true,
+                anchor_bank: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut source = Vec::new();
+        crate::optimize_bf(&bf)
+            .write_compressed_source(&mut source)
+            .unwrap();
+        for new in [0, 255] {
+            let result =
+                bf_interpreter::run_with_options(&source, &[16, 0, new], Default::default())
+                    .unwrap();
+            assert_eq!(result.output, [211, new, new, 0, 77, 16, 0, 0, 77]);
         }
     }
 }
