@@ -31,6 +31,7 @@ pub struct AbiConfig {
     chunk_cells: usize,
     bit_pc: bool,
     frontier: bool,
+    array_portal: bool,
 }
 
 impl AbiConfig {
@@ -41,6 +42,7 @@ impl AbiConfig {
                 chunk_cells,
                 bit_pc: false,
                 frontier: false,
+                array_portal: false,
             }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
         }
@@ -55,9 +57,24 @@ impl AbiConfig {
         self.chunk_cells + 1
     }
 
-    /// Chunks occupied by array portal metadata. Bit PCs stay on the stack.
+    /// Chunks occupied by array portal metadata. The experimental scalar
+    /// protocol reserves PC/index/header at every page to share one geometry
+    /// with the legacy aggregate fallback; otherwise bit PCs stay on the stack.
     pub const fn portal_chunks(self) -> usize {
-        PROTOCOL_CELLS.div_ceil(self.chunk_cells)
+        if self.array_portal {
+            3
+        } else {
+            PROTOCOL_CELLS.div_ceil(self.chunk_cells)
+        }
+    }
+
+    pub(crate) const fn with_array_portal(mut self, enabled: bool) -> Self {
+        self.array_portal = enabled;
+        self
+    }
+
+    pub(crate) const fn array_portal(self) -> bool {
+        self.array_portal
     }
 
     pub(crate) const fn with_bit_pc(mut self, enabled: bool) -> Self {
@@ -106,6 +123,7 @@ impl Default for AbiConfig {
             chunk_cells: DEFAULT_CHUNK_CELLS,
             bit_pc: false,
             frontier: false,
+            array_portal: false,
         }
     }
 }

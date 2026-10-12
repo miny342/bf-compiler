@@ -90,6 +90,12 @@ impl<'a> AbiEmitter<'a> {
         return_to: ContinuationId,
     ) -> Result<Option<DirectCall>, AbiCodegenError> {
         let (depth, raw_limit, code_limit) = limits();
+        if self
+            .array_portal
+            .is_some_and(|p| p.accessors.iter().any(|a| a.function == callee))
+        {
+            return Ok(None);
+        }
         if self.regions.is_none() || self.direct_regions.depth >= depth {
             return Ok(None);
         }

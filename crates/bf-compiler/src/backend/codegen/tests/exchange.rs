@@ -1,6 +1,6 @@
 use super::*;
 
-fn exchange_program(global: bool, cells: usize, index: usize) -> ContinuationProgram {
+pub(super) fn exchange_program(global: bool, cells: usize, index: usize) -> ContinuationProgram {
     let main = FunctionId::new(0);
     let aggregate = crate::FrameAggregateId::new(0);
     let region = if global {
@@ -498,4 +498,300 @@ fn portal_exchange_returns_old_value_to_a_distinct_cell_and_preserves_live_input
             }
         }
     }
+}
+
+#[test]
+fn experimental_array_portal_exchange_smoke() {
+    for (cells, index) in [
+        (17, 16),
+        (257, 255),
+        (257, 256),
+        (4097, 4096),
+        (65536, 65535),
+    ] {
+        for global in [true, false] {
+            if !global && cells == 65536 {
+                continue;
+            }
+            for fixed in [false, true] {
+                for digits in [false, true] {
+                    let program = exchange_program(global, cells, index);
+                    let options = AbiCodegenOptions {
+                        array_portal: true,
+                        static_frames: fixed,
+                        nibble_transfer: digits,
+                        anchor_bank: digits,
+                        unlimited_tape: true,
+                        ..Default::default()
+                    };
+                    let bf = lower_continuations_with_codegen_options(&program, options).unwrap();
+                    let mut source = Vec::new();
+                    bf.write_compressed_source(&mut source).unwrap();
+                    for value in [0, 255] {
+                        let input = [index as u8, (index >> 8) as u8, value];
+                        let result = bf_interpreter::run_with_options(
+                            &source,
+                            &input,
+                            bf_interpreter::RunOptions {
+                                unbounded_tape: true,
+                                collect_stats: true,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            result.output,
+                            [211, value, value, 0, 77, input[0], input[1]],
+                            "global={global}, cells={cells}, index={index}, options={options:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn experimental_array_portal_recursion_and_aggregate_fallback() {
+    let source = r"cell[256] arena;
+cell marker;
+struct Triple { cell a; cell b; cell c; }
+Triple[256] triples;
+
+cell recurse(cell depth) {
+    cell[256] local;
+    cell index = input();
+    local[index] = depth + 10;
+    arena[index] = depth + 40;
+    cell old = arena[index];
+    if (depth != 0) {
+        cell next = recurse(depth - 1);
+        output(next);
+    }
+    output(local[index]);
+    return old;
+}
+
+void fixed_local(cell index) {
+    cell[256] local;
+    marker = 7;
+    local[index] = 83;
+    output(local[index]);
+    output(marker);
+}
+
+void main() {
+    cell index = input();
+    fixed_local(index);
+    Triple value;
+    value.a = 11;
+    value.b = 12;
+    value.c = 13;
+    triples[index] = value;
+    Triple loaded = triples[index];
+    output(loaded.a);
+    output(loaded.b);
+    output(loaded.c);
+    triples[index].a = 91;
+    output(triples[index].a);
+    Triple again = triples[index];
+    output(again.a);
+    output(again.b);
+    output(again.c);
+    output(recurse(2));
+}
+";
+    let program = crate::lower_source(source).unwrap();
+    let input = [85, 16, 255, 0];
+    let mut expected = Vec::new();
+    crate::run_continuations_with_io(
+        &program,
+        &mut &input[..],
+        &mut expected,
+        Default::default(),
+        |_| {},
+    )
+    .unwrap();
+    for static_frames in [false, true] {
+        for extras in [false, true] {
+            for region_emission in [false, true] {
+                let options = AbiCodegenOptions {
+                    array_portal: true,
+                    static_frames,
+                    region_emission,
+                    nibble_transfer: extras,
+                    anchor_bank: extras,
+                    unlimited_tape: true,
+                    ..Default::default()
+                };
+                let bf = lower_continuations_with_codegen_options(&program, options).unwrap();
+                let mut source = Vec::new();
+                bf.write_compressed_source(&mut source).unwrap();
+                let result = bf_interpreter::run_with_options(
+                    &source,
+                    &input,
+                    bf_interpreter::RunOptions {
+                        unbounded_tape: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(result.output, expected, "options={options:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn experimental_array_portal_preserves_abi_value_and_rle_counts() {
+    for global in [false, true] {
+        let original = exchange_program(global, 17, 16);
+        let continuations = original
+            .continuations()
+            .iter()
+            .map(|c| {
+                let mut body = c.body().to_vec();
+                if c.id() == id(1) {
+                    body.insert(
+                        0,
+                        FrameInstruction::Set {
+                            dst: Address::AbiValue,
+                            value: 143,
+                        },
+                    );
+                }
+                body.push(FrameInstruction::Output {
+                    src: Address::AbiValue,
+                });
+                Continuation::new(c.id(), c.function(), body, c.terminator().clone())
+            })
+            .collect();
+        let program = ContinuationProgram::new_with_globals(
+            original.main(),
+            original.globals().to_vec(),
+            original.functions().to_vec(),
+            continuations,
+        )
+        .unwrap();
+        for static_frames in [false, true] {
+            for nibble_transfer in [false, true] {
+                let bf = lower_continuations_with_codegen_options(
+                    &program,
+                    AbiCodegenOptions {
+                        array_portal: true,
+                        static_frames,
+                        nibble_transfer,
+                        anchor_bank: nibble_transfer,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let mut source = Vec::new();
+                crate::optimize_bf(&bf)
+                    .write_compressed_source(&mut source)
+                    .unwrap();
+                for new in [0, 255] {
+                    let input = [16, 0, new];
+                    let mut expected = Vec::new();
+                    crate::run_continuations_with_io(
+                        &program,
+                        &mut &input[..],
+                        &mut expected,
+                        Default::default(),
+                        |_| {},
+                    )
+                    .unwrap();
+                    let native = bf_interpreter::run_with_options(
+                        &source,
+                        &input,
+                        bf_interpreter::RunOptions {
+                            collect_stats: true,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    let rle = bf_interpreter::run_with_options(
+                        &source,
+                        &input,
+                        bf_interpreter::RunOptions {
+                            collect_stats: true,
+                            disable_clear: true,
+                            disable_scan: true,
+                            disable_transfer: true,
+                            disable_countdown: true,
+                            disable_remote_transfer: true,
+                            disable_compare: true,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        native.output, expected,
+                        "global={global}, static={static_frames}, nibble={nibble_transfer}"
+                    );
+                    assert_eq!(rle.output, expected);
+                    assert_eq!(
+                        native.stats.executed_rle_instructions,
+                        rle.stats.executed_rle_instructions
+                    );
+                    assert_eq!(
+                        native.stats.executed_instructions,
+                        rle.stats.executed_instructions
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn experimental_array_portal_reuses_free_ids_at_u16_limit() {
+    let original = exchange_program(true, 17, 16);
+    let f = original.function(original.main()).unwrap();
+    let functions = vec![FunctionDescriptor::new_aggregates(
+        f.id(),
+        f.parameter_locations().to_vec(),
+        f.frame_slots(),
+        f.frame_aggregates().to_vec(),
+        f.outbox_cells(),
+        f.return_type(),
+        id(u16::MAX),
+    )];
+    let continuations = original
+        .continuations()
+        .iter()
+        .map(|c| {
+            Continuation::new(
+                if c.id() == id(1) {
+                    id(u16::MAX)
+                } else {
+                    c.id()
+                },
+                c.function(),
+                c.body().to_vec(),
+                c.terminator().clone(),
+            )
+        })
+        .collect();
+    let program = ContinuationProgram::new_with_globals(
+        original.main(),
+        original.globals().to_vec(),
+        functions,
+        continuations,
+    )
+    .unwrap();
+    let bf = lower_continuations_with_codegen_options(
+        &program,
+        AbiCodegenOptions {
+            array_portal: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut source = Vec::new();
+    bf.write_compressed_source(&mut source).unwrap();
+    assert_eq!(
+        bf_interpreter::run(&source, &[16, 0, 255]).unwrap(),
+        [211, 255, 255, 0, 77, 16, 0]
+    );
 }

@@ -33,6 +33,7 @@ impl Options {
         let mut unlimited_tape = false;
         let mut compressed_bf = false;
         let mut bit_pc = None;
+        let mut array_portal = false;
         let mut nibble_transfer = false;
         let mut inplace_compare = false;
         let mut anchor_bank = false;
@@ -67,6 +68,8 @@ impl Options {
                 bit_pc = Some(true);
             } else if argument == "--disable-bit-pc" {
                 bit_pc = Some(false);
+            } else if argument == "--experimental-array-portal" {
+                array_portal = true;
             } else if argument == "--enable-nibble-transfer" {
                 nibble_transfer = true;
             } else if argument == "--enable-inplace-compare" {
@@ -138,7 +141,7 @@ impl Options {
         }
         if source_paths.is_empty() && cir_input.is_none() {
             return Err(format!(
-                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
+                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--experimental-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--experimental-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
                 executable.to_string_lossy(),
                 executable.to_string_lossy()
             )
@@ -174,6 +177,7 @@ impl Options {
                 || embed_profile
                 || compressed_bf
                 || bit_pc.is_some()
+                || array_portal
                 || nibble_transfer
                 || inplace_compare
                 || anchor_bank
@@ -183,6 +187,9 @@ impl Options {
             return Err(
                 "--run-ir cannot be combined with Brainfuck code-generation options".into(),
             );
+        }
+        if array_portal && bit_pc == Some(false) {
+            return Err("--experimental-array-portal requires bit-PC".into());
         }
         if let Some(output) = &profile_map_output {
             validate_output_path(
@@ -235,6 +242,7 @@ impl Options {
             anchor_bank,
             region_emission,
             bit_pc: bit_pc.unwrap_or_else(|| bf_compiler::AbiCodegenOptions::default().bit_pc),
+            array_portal,
         };
 
         Ok(Self {

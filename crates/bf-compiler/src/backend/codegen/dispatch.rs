@@ -500,6 +500,21 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         match entry {
             DispatchEntry::Continuation(continuation) => {
+                if let Some(accessor) = self
+                    .array_portal
+                    .and_then(|p| {
+                        p.accessors
+                            .iter()
+                            .find(|a| a.entry == continuation.id() || a.resume == continuation.id())
+                    })
+                    .copied()
+                {
+                    return if accessor.entry == continuation.id() {
+                        self.emit_array_portal_enter(accessor)
+                    } else {
+                        self.emit_array_portal_resume(accessor)
+                    };
+                }
                 if let Some(resume) = self
                     .fixed
                     .and_then(|p| p.resumes.get(&continuation.id()))

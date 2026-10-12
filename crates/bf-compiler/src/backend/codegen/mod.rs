@@ -23,6 +23,7 @@ use crate::{
     AnnotatedBfInstruction, AnnotatedBfOperation, AnnotatedBfProgram, BfProgram, ProfileSiteTable,
 };
 
+mod array_portal;
 mod bit_pc;
 mod bit_portal;
 mod control;
@@ -98,6 +99,11 @@ pub struct AbiCodegenOptions {
     /// Compile-time bit PCs with destructive binary selection; on by default.
     /// Supports both dynamically allocated and fixed global contexts.
     pub bit_pc: bool,
+    /// Experimental one-cell array accessors using ordinary calls and an
+    /// array-local PC, index workspace and two-cell input/output header.
+    /// Off by default; requires the frontier bit-PC ABI. Multi-cell operations
+    /// retain the existing portal protocol.
+    pub array_portal: bool,
 }
 
 impl Default for AbiCodegenOptions {
@@ -110,6 +116,7 @@ impl Default for AbiCodegenOptions {
             inplace_compare: false,
             anchor_bank: false,
             bit_pc: true,
+            array_portal: false,
         }
     }
 }
@@ -286,8 +293,26 @@ fn lower_continuations_annotated_with_plans(
             && std::env::var("BFC_EVAL_FRONTIER_ABI").as_deref() != Ok("0")
             && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"),
     );
+    if options.array_portal && !config.frontier() {
+        return Err(AbiCodegenError::ArrayPortalRequiresFrontier);
+    }
+    let array_portal = (options.array_portal && config.frontier())
+        .then(|| array_portal::Plan::new(program))
+        .transpose()?;
+    let program = array_portal.as_ref().map_or(program, |p| &p.program);
+    let config = config.with_array_portal(
+        array_portal
+            .as_ref()
+            .is_some_and(|p| !p.accessors.is_empty()),
+    );
     let check_capacity = !options.unlimited_tape;
     let mut regions = options.region_emission.then(|| RegionPlan::new(program));
+    if let (Some(regions), Some(plan)) = (&mut regions, &array_portal) {
+        for accessor in &plan.accessors {
+            regions.entries.insert(accessor.resume);
+            regions.regions.remove(&accessor.entry);
+        }
+    }
     let static_layout = if options.anchor_bank {
         StaticLayout::new_with_anchor_bank(config, program.globals(), check_capacity)?
     } else if check_capacity {
@@ -295,11 +320,21 @@ fn lower_continuations_annotated_with_plans(
     } else {
         StaticLayout::new_unbounded(config, program.globals())?
     };
-    let fixed_functions = if options.static_frames {
+    let mut fixed_functions = if options.static_frames {
         crate::cir::analysis::call_graph::global_context_functions(program)
     } else {
         HashSet::new()
     };
+    if let Some(plan) = &array_portal {
+        for accessor in &plan.accessors {
+            if accessor
+                .owner
+                .is_some_and(|owner| fixed_functions.contains(&owner))
+            {
+                fixed_functions.insert(accessor.function);
+            }
+        }
+    }
     // Scalar-global-only programs have no portal route. A mixed S -> G call
     // still needs nine private scratch lanes for nibble argument transport.
     let boundary_nibbles = options.nibble_transfer
@@ -502,6 +537,7 @@ fn lower_continuations_annotated_with_plans(
         granularity,
     );
     emitter.return_buffers = return_buffers;
+    emitter.array_portal = array_portal.as_ref();
     emitter.nibble_transfer = options.nibble_transfer;
     emitter.inplace_compare = options.inplace_compare;
     emitter.regions = regions.as_ref();
@@ -540,6 +576,7 @@ pub enum AbiCodegenError {
     AnchorBankWithStaticFrames,
     /// Legacy diagnostic retained for API compatibility; this combination is supported.
     BitPcWithStaticFrames,
+    ArrayPortalRequiresFrontier,
 }
 
 impl fmt::Display for AbiCodegenError {
@@ -566,6 +603,9 @@ impl fmt::Display for AbiCodegenError {
                 f,
                 "experimental bit PC currently requires --disable-static-frames"
             ),
+            Self::ArrayPortalRequiresFrontier => {
+                write!(f, "experimental array portals require frontier bit-PC")
+            }
             Self::AnchorBankWithStaticFrames => {
                 write!(
                     f,
@@ -586,7 +626,8 @@ impl Error for AbiCodegenError {
             | Self::SparseDispatchPages
             | Self::SparseDispatchPage { .. }
             | Self::AnchorBankWithStaticFrames
-            | Self::BitPcWithStaticFrames => None,
+            | Self::BitPcWithStaticFrames
+            | Self::ArrayPortalRequiresFrontier => None,
         }
     }
 }
@@ -658,6 +699,7 @@ struct AbiEmitter<'a> {
     layouts: &'a HashMap<FunctionId, FunctionLayout>,
     static_layout: &'a StaticLayout,
     portal: &'a PortalPlan,
+    array_portal: Option<&'a array_portal::Plan>,
     regions: Option<&'a RegionPlan>,
     fixed: Option<&'a StaticFramePlan>,
     /// Known absolute origin of function-relative operations in this entry.
@@ -734,6 +776,7 @@ impl<'a> AbiEmitter<'a> {
             layouts,
             static_layout,
             portal,
+            array_portal: None,
             regions: None,
             fixed: None,
             fixed_context: None,

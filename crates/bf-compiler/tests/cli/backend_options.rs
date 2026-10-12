@@ -867,3 +867,141 @@ fn forwarding_inline_is_default_and_generic_inline_is_explicit() {
     };
     assert_ne!(identity("forwarding.json"), identity("generic.json"));
 }
+
+#[test]
+fn experimental_array_portal_supports_public_cir_and_profile_formats() {
+    let root = test_root().with_file_name(format!("array-portal-cli-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.bfc"), "cell[17] arena; void main(){cell i=input();cell value=input();arena[i]=value;output(arena[i]);}").unwrap();
+    let exported = run_bfc(&root, &["--cir-output", "native.cir.json", "main.bfc"]);
+    assert!(exported.status.success(), "{:?}", exported.stderr);
+    let public = fs::read(root.join("native.cir.json")).unwrap();
+    let binary = SelfhostCirProgram::new(
+        17,
+        0,
+        vec![SelfhostCirFunction {
+            id: 0,
+            entry: 1,
+            frame_cells: 4,
+            return_type: SelfhostCirReturnType::Void,
+            parameters: vec![],
+        }],
+        vec![SelfhostCirContinuation {
+            id: 1,
+            function: 0,
+            instructions: vec![
+                SelfhostCirInstruction::Input { destination: 0 },
+                SelfhostCirInstruction::Copy {
+                    destination: 3,
+                    source: 0,
+                },
+                SelfhostCirInstruction::Input { destination: 1 },
+                SelfhostCirInstruction::Set {
+                    destination: 2,
+                    value: 0,
+                },
+                SelfhostCirInstruction::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Store,
+                    data: 1,
+                    offset_low: 0,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 17,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                // The public wire store consumes both offset cells.
+                SelfhostCirInstruction::Copy {
+                    destination: 0,
+                    source: 3,
+                },
+                SelfhostCirInstruction::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Load,
+                    data: 1,
+                    offset_low: 0,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 17,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                SelfhostCirInstruction::Output { source: 1 },
+            ],
+            terminator: SelfhostCirTerminator::Halt,
+        }],
+    )
+    .unwrap();
+    fs::write(root.join("main.cir"), binary.encode().unwrap()).unwrap();
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        for compressed in [false, true] {
+            for fixed in [false, true] {
+                for nibbles in [false, true] {
+                    let mut args = vec![
+                        "--experimental-array-portal",
+                        "--profile-map-output",
+                        "portal.map.json",
+                        "--profile-granularity",
+                        "source",
+                    ];
+                    if compressed {
+                        args.push("--compressed-bf");
+                    }
+                    if !fixed {
+                        args.push("--disable-static-frames");
+                    }
+                    if nibbles {
+                        args.extend(["--enable-nibble-transfer", "--enable-anchor-bank"]);
+                    }
+                    args.extend_from_slice(&input);
+                    let result = run_bfc(&root, &args);
+                    assert!(result.status.success(), "{:?}", result.stderr);
+                    let map = bf_profiling::ProfileMap::from_json(
+                        &fs::read_to_string(root.join("portal.map.json")).unwrap(),
+                    )
+                    .unwrap();
+                    map.validate_for_source(&result.stdout).unwrap();
+                    assert!(
+                        map.sites
+                            .iter()
+                            .any(|s| s.stable_key == "abi.portal.scalar.enter")
+                    );
+                    assert_eq!(
+                        bf_interpreter::run(&result.stdout, &[16, 255]).unwrap(),
+                        &[255],
+                        "args={args:?}"
+                    );
+                }
+            }
+        }
+    }
+    let experimental_export = run_bfc(
+        &root,
+        &[
+            "--experimental-array-portal",
+            "--cir-output",
+            "unchanged.cir",
+            "main.bfc",
+        ],
+    );
+    assert!(experimental_export.status.success());
+    assert_eq!(fs::read(root.join("unchanged.cir")).unwrap(), public);
+    assert!(
+        !run_bfc(
+            &root,
+            &["--experimental-array-portal", "--run-ir", "main.bfc"]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !run_bfc(
+            &root,
+            &[
+                "--experimental-array-portal",
+                "--disable-bit-pc",
+                "main.bfc"
+            ]
+        )
+        .status
+        .success()
+    );
+    fs::remove_dir_all(root).unwrap();
+}

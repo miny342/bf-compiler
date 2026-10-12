@@ -303,6 +303,7 @@ impl<'a> AbiEmitter<'a> {
             emitter.push_move(-((2 * emitter.config.stride()) as isize));
             emitter.position = 0;
             emitter.emit_shared_bit_portals()?;
+            emitter.emit_array_portal_kernel()?;
             let guard = if emitter.head_active {
                 0
             } else {

@@ -176,6 +176,26 @@ CLIと`AbiCodegenOptions::default()`でbit-PCを使う。selfhost compiler側の
 [static frame併用の評価](../../optimize_logs/RUST_BIT_PC_STATIC_FRAMES_EVALUATION_20261011.md)を参照。
 [Rust bit PCの評価](../../optimize_logs/RUST_BIT_PC_EVALUATION_20261011.md)を参照。
 
+## 実験用の1-cell array portal
+
+`--experimental-array-portal`（APIでは`AbiCodegenOptions::array_portal`）で、
+配列ごとのaccessorをread／write／exchangeで共有する試作を選べる。既定OFF、frontier bit-PC専用。
+通常のCallで小さいaccessor frameとcallerへの保存resume PCを用意し、
+配列先頭には別のreturn-entry PC、index workspace、request headerを各1 chunk予約する。
+selectorはdispatcherの選択括弧の外で共有し、その内部ではdispatcherを跨がない。
+
+入力は`RESTORE`、返却値は`VALUE`。readは`target → (VALUE, RESTORE)`、
+writeは`clear(target)`、exchangeは`target → VALUE`を実行し、最後の`RESTORE → target`を共通にする。
+readの入力とwriteの返値は0なので、保存・復元用の第三の値セルは不要。
+globalへnibble搬送するときはpage high／low、payload high／lowの順に破壊bit treeで選ぶ。
+localはbyte countdownを使う。rootのPCはpage移動に同行させず、帰路は2桁のpage番号で戻る。
+
+multi-cell Aggregate操作は既存protocolへ戻す。同じ配列で両経路を使えるよう、
+この試作では各pageにも3 metadata chunksを置く。callerのliveなABI返値は必要時だけ退避する。
+公開CIRの出力は変えず、CIR入力にもBF生成時の同じ試作を適用できる。
+現状はcompiler全体のRLEで不利なため、既定にはしない。
+[構成・比較結果](../../optimize_logs/RUST_ARRAY_PORTAL_CALL_EVALUATION_20261013.md)を参照。
+
 ## 名前の近い処理
 
 - `cir/structure.rs`: Continuation IRを書き換え、局所的な分岐・ループを構造化する。
