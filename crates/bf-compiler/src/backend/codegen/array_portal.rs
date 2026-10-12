@@ -11,6 +11,9 @@ mod local;
 #[path = "array_portal_shared.rs"]
 mod shared;
 
+#[path = "array_portal_bits.rs"]
+mod bits;
+
 const PENDING: isize = 35;
 const MODE: isize = 36;
 const RESTORE: isize = 37;
@@ -24,19 +27,12 @@ const RETURN_HIGH: isize = 44;
 const FLAG: isize = 45;
 const TEMP: isize = 47;
 // MODE is transported numerically; the selected page expands it once.
-// The three one-hot flags reuse resolver scratch after routing. Byte payload
+// The three one-hot flags reuse resolver scratch after routing. Local payload
 // countdown uses BIT_FLAG so it does not overwrite EXCHANGE (the TEMP lane).
 const READ: isize = FLAG;
 const WRITE: isize = 46;
 const EXCHANGE: isize = TEMP;
-const BITS: isize = 19;
 const BIT_FLAG: isize = 28;
-const DIGIT_HIGH_CARRY: &[isize] = &[MODE, RESTORE, LOW, HIGH, PAGE_LOW];
-const DIGIT_LOW_CARRY: &[isize] = &[MODE, RESTORE, LOW, PAGE_LOW, RETURN_HIGH];
-const BYTE_HIGH_CARRY: &[isize] = &[MODE, RESTORE, LOW, HIGH];
-const BYTE_LOW_CARRY: &[isize] = &[MODE, RESTORE, LOW, RETURN_HIGH];
-const LOW_RETURN_CARRY: &[isize] = &[VALUE, RETURN_HIGH];
-const HIGH_RETURN_CARRY: &[isize] = &[VALUE];
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Accessor {
@@ -612,243 +608,17 @@ impl AbiEmitter<'_> {
         self.with_profile_site(
             "abi",
             if digits {
-                "abi.portal.scalar.nibbles"
+                "abi.portal.scalar.bits.nibbles"
             } else {
-                "abi.portal.scalar.bytes"
+                "abi.portal.scalar.bits.bytes"
             },
             if digits {
-                "page and payload binary selection"
+                "nibble input to retained bit index"
             } else {
-                "byte page and payload countdown"
+                "byte input to retained bit index"
             },
-            |e| {
-                if digits {
-                    e.array_portal_digits()
-                } else {
-                    e.array_portal_bytes()
-                }
-            },
+            |e| e.array_portal_bits(digits),
         )
-    }
-
-    fn array_portal_carry(&mut self, delta: isize, carried: &[isize]) {
-        for &cell in carried {
-            self.move_value(cell, cell + delta);
-        }
-        self.migrate_context(delta);
-    }
-
-    fn array_portal_decode(&mut self, source: isize) {
-        let bits = std::array::from_fn(|i| BITS + i as isize);
-        self.move_to(source);
-        let body = self.capture_infallible(|e| {
-            e.adjust(255);
-            e.increment_contiguous_byte_bits(&bits, BITS - 1, source);
-        });
-        self.emit_loop(body);
-        self.move_to(0);
-    }
-
-    fn array_portal_page_tree(
-        &mut self,
-        source: isize,
-        maximum: u8,
-        multiplier: isize,
-        save: Option<isize>,
-        carried: &[isize],
-    ) -> Result<(), AbiCodegenError> {
-        self.array_portal_decode(source);
-        let entries = (0..=u16::from(maximum)).map(|i| (i, i)).collect::<Vec<_>>();
-        self.emit_consuming_bit_tree(
-            &entries,
-            4,
-            BITS,
-            selection::BitTreeFlag {
-                offset: BIT_FLAG,
-                live: false,
-            },
-            selection::EmptyBitBranches::PreserveDepth,
-            &mut |e, entry, _| {
-                let Some((_, n)) = entry else {
-                    return Ok(());
-                };
-                if n != 0 {
-                    e.array_portal_carry(isize::try_from(n).unwrap() * multiplier, carried);
-                }
-                if let Some(save) = save {
-                    e.set(save, n as u8);
-                }
-                e.move_to(0);
-                Ok(())
-            },
-        )?;
-        self.move_to(0);
-        Ok(())
-    }
-
-    fn array_portal_digits(&mut self) -> Result<(), AbiCodegenError> {
-        let page = aggregate_page_portal_offset(1, self.config)? as isize;
-        let maximum_page = (self.array_portal_max_cells(true).unwrap() - 1) / 256;
-        if maximum_page >= 16 {
-            self.array_portal_page_tree(
-                PAGE_HIGH,
-                (maximum_page / 16) as u8,
-                16 * page,
-                Some(RETURN_HIGH),
-                DIGIT_HIGH_CARRY,
-            )?;
-        }
-        if maximum_page > 0 {
-            self.array_portal_page_tree(
-                HIGH,
-                maximum_page.min(15) as u8,
-                page,
-                Some(RETURN_LOW),
-                DIGIT_LOW_CARRY,
-            )?;
-        }
-        self.array_portal_operation_flags()?;
-        // Decode the low payload digit, stage it outside the byte decoder,
-        // then decode the high digit into the same contiguous workspace.
-        self.array_portal_decode(LOW);
-        for i in 0..4 {
-            self.move_value(BITS + i, 29 + i);
-        }
-        self.array_portal_decode(PAGE_LOW);
-        for i in (0..4).rev() {
-            self.move_value(BITS + i, BITS + 4 + i);
-        }
-        for i in 0..4 {
-            self.move_value(29 + i, BITS + i);
-        }
-        let max_cells = self.array_portal_max_cells(true).unwrap().min(256);
-        let entries = (0..max_cells as u16).map(|i| (i, i)).collect::<Vec<_>>();
-        self.emit_consuming_bit_tree(
-            &entries,
-            8,
-            BITS,
-            selection::BitTreeFlag {
-                offset: BIT_FLAG,
-                live: false,
-            },
-            selection::EmptyBitBranches::PreserveDepth,
-            &mut |e, entry, _| {
-                if let Some((_, index)) = entry {
-                    e.array_portal_payload(index as usize)?;
-                }
-                Ok(())
-            },
-        )?;
-        self.move_to(0);
-        if maximum_page > 0 {
-            self.array_portal_page_tree(
-                RETURN_LOW,
-                maximum_page.min(15) as u8,
-                -page,
-                None,
-                LOW_RETURN_CARRY,
-            )?;
-        }
-        if maximum_page >= 16 {
-            self.array_portal_page_tree(
-                RETURN_HIGH,
-                (maximum_page / 16) as u8,
-                -16 * page,
-                None,
-                HIGH_RETURN_CARRY,
-            )?;
-        }
-        Ok(())
-    }
-
-    fn array_portal_page_countdown(
-        &mut self,
-        source: isize,
-        maximum: u8,
-        multiplier: isize,
-        save: Option<isize>,
-        carried: &[isize],
-    ) -> Result<(), AbiCodegenError> {
-        self.set(BIT_FLAG, 1);
-        self.emit_consuming_countdown(source, maximum, 0, &mut |_| Ok(()), &mut |e, n| {
-            e.emit_consuming_case(BIT_FLAG, |e| {
-                if n != 0 {
-                    e.array_portal_carry(isize::from(n) * multiplier, carried);
-                }
-                if let Some(save) = save {
-                    e.set(save, n);
-                }
-                Ok(())
-            })
-        })
-    }
-
-    fn array_portal_bytes(&mut self) -> Result<(), AbiCodegenError> {
-        let maximum_cells = self.array_portal_max_cells(false).unwrap();
-        let maximum_page = (maximum_cells - 1) / 256;
-        let page = aggregate_page_portal_offset(1, self.config)? as isize;
-        if maximum_page > 0 {
-            // Split the byte once; jump to a page in at most two selections.
-            // Walking while carrying the remaining byte and return counter
-            // would introduce quadratic transfer work in the page number.
-            self.set(TEMP, 1);
-            self.emit_consuming_countdown(
-                HIGH,
-                maximum_page as u8,
-                0,
-                &mut |_| Ok(()),
-                &mut |e, n| {
-                    e.emit_consuming_case(TEMP, |e| {
-                        e.set(PAGE_LOW, n % 16);
-                        e.set(PAGE_HIGH, n / 16);
-                        Ok(())
-                    })
-                },
-            )?;
-            self.move_value(PAGE_LOW, HIGH);
-            if maximum_page >= 16 {
-                self.array_portal_page_countdown(
-                    PAGE_HIGH,
-                    (maximum_page / 16) as u8,
-                    16 * page,
-                    Some(RETURN_HIGH),
-                    BYTE_HIGH_CARRY,
-                )?;
-            }
-            self.array_portal_page_countdown(
-                HIGH,
-                maximum_page.min(15) as u8,
-                page,
-                Some(RETURN_LOW),
-                BYTE_LOW_CARRY,
-            )?;
-        }
-        self.array_portal_operation_flags()?;
-        self.set(BIT_FLAG, 1);
-        let maximum = maximum_cells.min(256) - 1;
-        self.emit_consuming_countdown(LOW, maximum as u8, 0, &mut |_| Ok(()), &mut |e, index| {
-            e.emit_consuming_case(BIT_FLAG, |e| e.array_portal_payload(usize::from(index)))
-        })?;
-        if maximum_page > 0 {
-            self.array_portal_page_countdown(
-                RETURN_LOW,
-                maximum_page.min(15) as u8,
-                -page,
-                None,
-                LOW_RETURN_CARRY,
-            )?;
-            if maximum_page >= 16 {
-                self.array_portal_page_countdown(
-                    RETURN_HIGH,
-                    (maximum_page / 16) as u8,
-                    -16 * page,
-                    None,
-                    HIGH_RETURN_CARRY,
-                )?;
-            }
-        }
-        self.move_to(0);
-        Ok(())
     }
 
     fn array_portal_operation_flags(&mut self) -> Result<(), AbiCodegenError> {

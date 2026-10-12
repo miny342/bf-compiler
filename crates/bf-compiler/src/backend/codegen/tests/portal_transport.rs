@@ -362,6 +362,85 @@ fn portal_high_zero_test_preserves_every_byte_and_all_live_protocol_fields() {
 }
 
 #[test]
+fn compact_boolean_vector_transfer_preserves_guards_and_logical_counters() {
+    let program = crate::lower_source("void main() {}").unwrap();
+    let config = AbiConfig::default();
+    let layouts = build_layouts(&program, config).unwrap();
+    let static_layout = StaticLayout::new(config, program.globals()).unwrap();
+    let portal = PortalPlan::new(&program).unwrap();
+    let patterns = [0, 0xffff, 0xaaaa, 0x5555, 0x8001, 0x00ff, 0xff00]
+        .into_iter()
+        .chain((0..16).map(|i| 1_u16 << i));
+    for delta in [-323, -64, 64, 323] {
+        for pattern in patterns.clone() {
+            let mut emitter = AbiEmitter::new(
+                &program,
+                &layouts,
+                &static_layout,
+                &portal,
+                config,
+                ProfileGranularity::Abi,
+            );
+            emitter.migrate_context(400);
+            for i in 0..16 {
+                emitter.set(18 + i, ((pattern >> i) & 1) as u8);
+            }
+            for first in [18, 18 + delta] {
+                emitter.set(first - 1, 53);
+                emitter.set(first + 17, 107);
+            }
+            emitter.move_boolean_vector(18, 16, delta);
+            let mut expected = Vec::new();
+            for first in [18, 18 + delta] {
+                for i in -1..18 {
+                    emitter.move_to(first + i);
+                    emitter.emit_operation(AnnotatedBfOperation::Output);
+                    expected.push(match i {
+                        -1 => 53,
+                        17 => 107,
+                        16 => 0,
+                        _ if first == 18 => 0,
+                        _ => ((pattern >> i) & 1) as u8,
+                    });
+                }
+            }
+            let source =
+                optimize_annotated_bf(&AnnotatedBfProgram::new(emitter.output, emitter.sites))
+                    .to_source();
+            let run = |rle| {
+                bf_interpreter::run_with_options(
+                    source.as_bytes(),
+                    &[],
+                    bf_interpreter::RunOptions {
+                        collect_stats: true,
+                        disable_clear: rle,
+                        disable_scan: rle,
+                        disable_transfer: rle,
+                        disable_countdown: rle,
+                        disable_remote_transfer: rle,
+                        disable_compare: rle,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+            let native = run(false);
+            let rle = run(true);
+            assert_eq!(native.output, expected, "delta={delta}, pattern={pattern}");
+            assert_eq!(rle.output, expected, "delta={delta}, pattern={pattern}");
+            assert_eq!(
+                native.stats.executed_rle_instructions,
+                rle.stats.executed_rle_instructions
+            );
+            assert_eq!(
+                native.stats.executed_instructions,
+                rle.stats.executed_instructions
+            );
+        }
+    }
+}
+
+#[test]
 fn sliding_byte_decomposition_preserves_guards_for_every_byte() {
     let program = crate::lower_source("void main() {}").unwrap();
     let config = AbiConfig::default();

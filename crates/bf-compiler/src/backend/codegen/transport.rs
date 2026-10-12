@@ -460,6 +460,35 @@ impl<'a> AbiEmitter<'a> {
         self.move_to(0);
     }
 
+    /// Consume contiguous 0/1 cells into a disjoint zero destination vector.
+    /// The cell just after the source must also be zero. Biasing each source
+    /// by one lets the outer loop advance over zero bits; a 255 sentinel wraps
+    /// to zero at the end. Both the source and sentinel are zero on exit.
+    /// This emits only one pair of long moves regardless of vector length.
+    pub(super) fn move_boolean_vector(&mut self, first: isize, len: usize, delta: isize) {
+        debug_assert!(len > 0 && delta.unsigned_abs() > len);
+        let sentinel = first + len as isize;
+        self.move_to(sentinel);
+        self.adjust(255);
+        self.move_to(first);
+        self.adjust(1);
+        let site = self.current_profile_site();
+        let instruction = |op| AnnotatedBfInstruction::new(site, op);
+        self.emit_loop(vec![
+            instruction(AnnotatedBfOperation::Add(255)),
+            instruction(AnnotatedBfOperation::Loop(vec![
+                instruction(AnnotatedBfOperation::Add(255)),
+                instruction(AnnotatedBfOperation::Move(delta)),
+                instruction(AnnotatedBfOperation::Add(1)),
+                instruction(AnnotatedBfOperation::Move(-delta)),
+            ])),
+            instruction(AnnotatedBfOperation::Move(1)),
+            instruction(AnnotatedBfOperation::Add(1)),
+        ]);
+        self.position = sentinel;
+        self.move_to(0);
+    }
+
     /// Increment contiguous Boolean bits without moving their old values into
     /// a carry cell. `[>]` finds the first zero, `++[-<]` sets it to one and
     /// clears the trailing ones, exiting at the zero guard before bit zero.

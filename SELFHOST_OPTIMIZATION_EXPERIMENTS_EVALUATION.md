@@ -6,6 +6,7 @@
 
 | 案 | 判断 | 根拠と制約 |
 |---|---|---|
+| Rust実験array portalの16bit index／compact vector搬送 | 採用（実験フラグ内、既定OFF） | resolver到着後だけbyte/digitを一度bit化し、page/帰路をbtree化。countdown深さでbit更新を定数化、既存3chunkを再利用。直前比自己入力RLE−0.917%／三option−2.974%、展開BF−0.654%／−0.525%、frame/pointer不変。native op＋43.16%／＋28.12%のため既定化せず、selfhost未変更。[評価](optimize_logs/RUST_ARRAY_PORTAL_BIT_INDEX_EVALUATION_20261013.md)。 |
 | Rustの破壊的選択BFの共通化 | 採用（codegen整理、命令数不変） | bit木とcountdownの骨格のみ共有し、ABI・葉・navigation・範囲外処理・profileは個別に保持。48条件とcompiler byte/bitでBF・profile map・論理/native counter一致、selfhost本体は変更なし。[記録](optimize_logs/RUST_DESTRUCTIVE_SELECTION_REFACTOR_20261011.md)。 |
 | Rust dispatcherの疎PC用fallback除去 | 採用（Rust backend整理） | high-byte pageとpage内low byteの非連続表は内部ABIエラー。等値scan・空きcase・専用copy helperを削除し、密なcompilerのbyte/bit BFを旧版と照合。残存fallbackは容量・最適化条件別に記録。[記録](optimize_logs/RUST_DISPATCH_FALLBACK_AUDIT_20261011.md)。 |
 | literal専用output_strとcompiler固定文字列の直接出力 | 採用（Rust／selfhost、既定） | 最初のNULまでのliteralを配列初期化・引数copyなしで出力。selfhostは既存zero scratchのdelta更新、Rustはscalar AddConst／Output、公開CIRは互換Set／Output。2f57ce6比の圧縮自己入力全段RLE−1.1765%／native−7.5085%、全ON56.437→52.066秒（各1回）、圧縮BF＋0.7458%／素BF実行＋0.9041%。固定文字列置換だけの共通入力差はnative−55,729（−0.0002644%）で、正確なprofileではdispatcher−18.02億／ほか＋0.91億で、全段native−7.5%の主因はdispatcher PC配置。compressed entry headerもoutput_strへ統一し、旧／新版の生成BFと実行結果一致、native／RLE各24命令減を確認。診断文字列はselfhost136→81 RLE／Rust2741→90。303 unit＋37 CLI／clippy、256 byte・NUL・macro・再帰・scratch／nibble・CFG OFF・実RLE-only／18example／公開CIR・固定点確認。runtime bufferは未対応。[評価](optimize_logs/SELFHOST_LITERAL_STRING_EVALUATION_20261011.md)。 |

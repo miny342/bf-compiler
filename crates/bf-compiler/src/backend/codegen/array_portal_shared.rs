@@ -110,7 +110,7 @@ impl AbiEmitter<'_> {
                     };
                     e.with_profile_attributes(
                         "abi",
-                        &format!("abi.portal.scalar.request.pull.{mode}"),
+                        format!("abi.portal.scalar.request.pull.{mode}"),
                         "shared fixed caller request pull",
                         BTreeMap::from([
                             ("caller".into(), request.caller.index().to_string()),

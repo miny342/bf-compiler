@@ -507,7 +507,10 @@ fn experimental_array_portal_exchange_smoke() {
         (17, 16),
         (257, 255),
         (257, 256),
+        (4096, 4095),
         (4097, 4096),
+        (65536, 32768),
+        (65536, 65534),
         (65536, 65535),
     ] {
         for global in [true, false] {
@@ -545,12 +548,10 @@ fn experimental_array_portal_exchange_smoke() {
                             [211, value, value, 0, 77, input[0], input[1]],
                             "global={global}, cells={cells}, index={index}, options={options:?}"
                         );
-                        if !global
-                            && cells == 257
+                        if cells == 257
                             && index == 256
-                            && !fixed
-                            && !digits
                             && value == 255
+                            && (global || (!fixed && !digits))
                         {
                             // The new marker scans must retain exact logical
                             // counters when recognized by the native runner.
