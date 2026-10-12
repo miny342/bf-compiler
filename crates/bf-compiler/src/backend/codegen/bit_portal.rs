@@ -8,6 +8,7 @@ struct Group {
     accessors: Vec<PortalAccessor>,
     cells: usize,
     digits: bool,
+    kind: PortalAccessKind,
 }
 
 impl AbiEmitter<'_> {
@@ -39,34 +40,53 @@ impl AbiEmitter<'_> {
 
     fn shared_bit_portal_groups(&self) -> Result<Vec<Group>, AbiCodegenError> {
         let mut groups = Vec::new();
-        for (kind, small, gate) in [
-            (PortalAccessKind::Load, true, AbiField::NextPcLow),
-            (PortalAccessKind::Store, true, AbiField::NextPcHigh),
-            (PortalAccessKind::Load, false, AbiField::ReturnPcLow),
-            (PortalAccessKind::Store, false, AbiField::ReturnPcHigh),
-        ] {
-            for digits in [false, true] {
+        // Operation is a consumed 0/1/2 byte at the selected payload, rather
+        // than another complete selector. Gates belong to the temporary stack
+        // header; the root's PcHigh operation byte is independent of them.
+        let gates = [
+            AbiField::NextPcLow,
+            AbiField::NextPcHigh,
+            AbiField::ReturnPcLow,
+            AbiField::ReturnPcHigh,
+            AbiField::PcLow,
+            AbiField::PcHigh,
+        ];
+        for digits in [false, true] {
+            let mut gate_index = 0;
+            for small in [true, false] {
                 let mut accessors = Vec::new();
-                let mut cells = 0;
                 for &accessor in &self.portal.accessors {
-                    if accessor.kind != kind || self.use_bit_portal_digits(accessor) != digits {
-                        continue;
-                    }
-                    let size = self.bit_portal_region_cells(accessor)?;
-                    if (size <= 256) == small {
+                    if self.use_bit_portal_digits(accessor) == digits
+                        && (self.bit_portal_region_cells(accessor)? <= 256) == small
+                    {
                         accessors.push(accessor);
-                        cells = cells.max(size);
                     }
                 }
-                // Seven selector bits can close in the portal's zero fields
-                // Active..Branch without touching Index/Value/high offset.
-                // Larger groups retain the verified bound-accessor fallback.
-                if !accessors.is_empty() && accessors.len() <= 128 {
+                for chunk in accessors.chunks(128) {
+                    // Seven origin bits fit the portal's zero unwind fields.
+                    // Extreme numbers retain the bound-accessor fallback.
+                    let Some(&gate) = gates.get(gate_index) else {
+                        break;
+                    };
+                    gate_index += 1;
+                    let mut cells = 0;
+                    for &accessor in chunk {
+                        cells = cells.max(self.bit_portal_region_cells(accessor)?);
+                    }
+                    let first = chunk[0].kind;
+                    let kind = if chunk.iter().all(|a| a.kind == first) {
+                        first
+                    } else {
+                        PortalAccessKind::Runtime {
+                            exchange: chunk.iter().any(|a| a.kind == PortalAccessKind::Exchange),
+                        }
+                    };
                     groups.push(Group {
                         gate,
-                        accessors,
+                        accessors: chunk.to_vec(),
                         cells,
                         digits,
+                        kind,
                     });
                 }
             }
@@ -198,17 +218,26 @@ impl AbiEmitter<'_> {
 
     fn emit_shared_bit_portal_groups(&mut self, groups: &[Group]) -> Result<(), AbiCodegenError> {
         for group in groups {
-            let kind = if group.accessors[0].kind == PortalAccessKind::Load {
-                "load"
-            } else {
-                "store"
+            let kind = match group.kind {
+                PortalAccessKind::Load => "load",
+                PortalAccessKind::Store => "store",
+                PortalAccessKind::Exchange => "exchange",
+                PortalAccessKind::Runtime { .. } => "shared",
             };
             let class = if group.cells <= 256 { "direct" } else { "page" };
             let suffix = if group.digits { ".nibbles" } else { "" };
-            self.with_profile_site(
+            self.with_profile_attributes(
                 "abi",
-                format!("abi.portal.shared.group.{kind}.{class}{suffix}"),
+                format!(
+                    "abi.portal.shared.group.{kind}.{class}{suffix}.{:?}",
+                    group.gate
+                ),
                 "shared portal resolver group",
+                BTreeMap::from([
+                    ("gate".into(), format!("{:?}", group.gate)),
+                    ("origins".into(), group.accessors.len().to_string()),
+                    ("payload_cells".into(), group.cells.to_string()),
+                ]),
                 |e| e.emit_shared_bit_portal_group(group),
             )?;
         }
@@ -235,7 +264,11 @@ impl AbiEmitter<'_> {
                 "abi.portal.shared.enter",
                 "shared resolver navigation",
                 |e| {
-                    e.emit_bit_portal_origin_tree(&entries, bits)?;
+                    e.emit_bit_portal_origin_tree(
+                        &entries,
+                        bits,
+                        matches!(group.kind, PortalAccessKind::Runtime { .. }),
+                    )?;
                     // The old selector brackets closed at portal Active=0.
                     // Restore the portal root after closing them all.
                     e.move_to(e.config.stride() as isize);
@@ -245,11 +278,19 @@ impl AbiEmitter<'_> {
                     Ok(())
                 },
             )?;
+            // Scratch3 kept the operation outside the origin tree's zero
+            // unwind window. That tree is closed now; page selection will
+            // reuse Scratch3 for its return digit, and carry PcHigh outwards.
+            if matches!(group.kind, PortalAccessKind::Runtime { .. }) {
+                emitter.move_abi_field(AbiField::Scratch3, AbiField::PcHigh);
+            }
             let previous = emitter.bit_portal_cells.replace(group.cells);
+            let mut resolver = group.accessors[0];
+            resolver.kind = group.kind;
             let result = if group.digits {
-                emitter.emit_aggregate_digit_accessor(group.accessors[0])
+                emitter.emit_aggregate_digit_accessor(resolver)
             } else {
-                emitter.emit_aggregate_accessor(group.accessors[0])
+                emitter.emit_aggregate_accessor(resolver)
             };
             emitter.bit_portal_cells = previous;
             result?;
@@ -261,7 +302,7 @@ impl AbiEmitter<'_> {
                     e.set_abi_field(AbiField::Branch, 1)?;
                     e.emit_bit_portal_return_level(&group.accessors, 0)?;
                     e.move_to(0);
-                    if group.accessors[0].kind == PortalAccessKind::Load && !e.config.frontier() {
+                    if !e.config.frontier() {
                         let value = e.current_abi_offset(AbiField::Value)?;
                         let caller_value = value - 2 * e.config.stride() as isize;
                         e.clear(caller_value);
@@ -297,6 +338,7 @@ impl AbiEmitter<'_> {
         &mut self,
         entries: &[(u16, PortalAccessor)],
         bits: u8,
+        runtime_mode: bool,
     ) -> Result<(), AbiCodegenError> {
         let stride = self.config.stride() as isize;
         self.emit_consuming_bit_tree(
@@ -320,6 +362,17 @@ impl AbiEmitter<'_> {
                     }
                     if e.use_bit_portal_digits(accessor) {
                         e.prepare_bit_portal_digits()?;
+                    }
+                    let operation = match accessor.kind {
+                        PortalAccessKind::Load => 0,
+                        PortalAccessKind::Store => 1,
+                        PortalAccessKind::Exchange => 2,
+                        PortalAccessKind::Runtime { .. } => {
+                            unreachable!("sites have a static operation")
+                        }
+                    };
+                    if runtime_mode && operation != 0 {
+                        e.add_abi_field(AbiField::Scratch3, operation)?;
                     }
                     e.add_abi_field(AbiField::ReturnPcLow, rank as u8)?;
                     // Map the old selector guards to zero portal fields 2..9,
@@ -348,7 +401,7 @@ impl AbiEmitter<'_> {
                 e.emit_consuming_case(branch, |e| {
                     let accessor = accessors[usize::from(level)];
                     e.fixed_context = e.bit_portal_fixed_context(accessor);
-                    let load = accessor.kind == PortalAccessKind::Load;
+                    let load = accessor.kind.returns_value();
                     match e.shared_bit_portal_location(accessor)? {
                         Location::Global(base) => {
                             if load {

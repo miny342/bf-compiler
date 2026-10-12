@@ -570,6 +570,18 @@ pub enum Terminator {
         cells: usize,
         return_to: ContinuationId,
     },
+    /// Exchange one dynamically selected payload cell. Snapshot the offset,
+    /// `source` and old payload before writing the payload, then write its old
+    /// value to `destination`. The latter write wins if outputs alias. Source
+    /// and destination may be the same cell. A zero source is a take without
+    /// a separate operation or language intrinsic.
+    AggregateExchange {
+        region: AggregateRegion,
+        offset: LogicalOffset,
+        source: Address,
+        destination: Address,
+        return_to: ContinuationId,
+    },
     /// Terminate the trampoline immediately from any user function.
     Abort,
     Halt,
@@ -600,7 +612,8 @@ impl Terminator {
             | Self::ArrayLoad { .. }
             | Self::ArrayStore { .. }
             | Self::AggregateLoad { .. }
-            | Self::AggregateStore { .. } => BoundaryKind::Hard,
+            | Self::AggregateStore { .. }
+            | Self::AggregateExchange { .. } => BoundaryKind::Hard,
             Self::Return { .. } => BoundaryKind::FunctionExit,
             Self::Abort | Self::Halt => BoundaryKind::ProgramExit,
         }
@@ -622,7 +635,10 @@ impl Terminator {
             | Self::ArrayLoad { return_to, .. }
             | Self::ArrayStore { return_to, .. }
             | Self::AggregateLoad { return_to, .. }
-            | Self::AggregateStore { return_to, .. } => [Some((return_to, EdgeKind::Resume)), None],
+            | Self::AggregateStore { return_to, .. }
+            | Self::AggregateExchange { return_to, .. } => {
+                [Some((return_to, EdgeKind::Resume)), None]
+            }
             Self::Return { .. } | Self::Abort | Self::Halt => [None, None],
         };
         targets.into_iter().flatten()
@@ -643,7 +659,8 @@ impl Terminator {
             | Self::ArrayLoad { return_to, .. }
             | Self::ArrayStore { return_to, .. }
             | Self::AggregateLoad { return_to, .. }
-            | Self::AggregateStore { return_to, .. } => map(return_to),
+            | Self::AggregateStore { return_to, .. }
+            | Self::AggregateExchange { return_to, .. } => map(return_to),
             Self::Return { .. } | Self::Abort | Self::Halt => {}
         }
     }
@@ -1810,6 +1827,24 @@ fn validate_terminator(
             validate_logical_offset(*offset, continuation.id, function, globals)?;
             validate_aggregate_access_operand(*source, *cells, continuation.id, function, globals)?;
             validate_logical_offset_operand_alias(*offset, *source, continuation.id)?;
+            validate_successor(continuation, *return_to, continuations)
+        }
+        Terminator::AggregateExchange {
+            region,
+            offset,
+            source,
+            destination,
+            return_to,
+        } => {
+            validate_dynamic_aggregate_region(*region, 1, continuation.id, function, globals)?;
+            validate_logical_offset(*offset, continuation.id, function, globals)?;
+            validate_address(*source, continuation.id, function, globals)?;
+            validate_address(*destination, continuation.id, function, globals)?;
+            validate_logical_offset_operand_alias(
+                *offset,
+                ValueOperand::Cell(*destination),
+                continuation.id,
+            )?;
             validate_successor(continuation, *return_to, continuations)
         }
         Terminator::Abort => Ok(()),

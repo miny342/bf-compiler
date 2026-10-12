@@ -6,6 +6,17 @@ use super::*;
 pub(super) enum PortalAccessKind {
     Load,
     Store,
+    Exchange,
+    /// Shared bit-PC resolver; PcHigh carries 0=read, 1=write, 2=exchange.
+    Runtime {
+        exchange: bool,
+    },
+}
+
+impl PortalAccessKind {
+    pub(super) const fn returns_value(self) -> bool {
+        matches!(self, Self::Load | Self::Exchange | Self::Runtime { .. })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,8 +27,16 @@ pub(super) enum PortalOffset {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum PortalOperation {
-    Load { destination: ValueOperand },
-    Store { source: ValueOperand },
+    Load {
+        destination: ValueOperand,
+    },
+    Store {
+        source: ValueOperand,
+    },
+    Exchange {
+        source: Address,
+        destination: Address,
+    },
 }
 
 impl PortalOperation {
@@ -25,6 +44,23 @@ impl PortalOperation {
         match self {
             Self::Load { .. } => PortalAccessKind::Load,
             Self::Store { .. } => PortalAccessKind::Store,
+            Self::Exchange { .. } => PortalAccessKind::Exchange,
+        }
+    }
+
+    pub(super) const fn source(self) -> Option<ValueOperand> {
+        match self {
+            Self::Load { .. } => None,
+            Self::Store { source } => Some(source),
+            Self::Exchange { source, .. } => Some(ValueOperand::Cell(source)),
+        }
+    }
+
+    pub(super) const fn destination(self) -> Option<ValueOperand> {
+        match self {
+            Self::Load { destination } => Some(destination),
+            Self::Store { .. } => None,
+            Self::Exchange { destination, .. } => Some(ValueOperand::Cell(destination)),
         }
     }
 }
@@ -187,6 +223,10 @@ impl PortalPlan {
                 | Terminator::AggregateStore {
                     destination: AggregateRegion::Global(g),
                     ..
+                }
+                | Terminator::AggregateExchange {
+                    region: AggregateRegion::Global(g),
+                    ..
                 } => Some(*g),
                 _ => None,
             })
@@ -216,6 +256,10 @@ impl PortalPlan {
                     cells,
                     ..
                 } => (g, PortalAccessKind::Store, cells),
+                Terminator::AggregateExchange {
+                    region: AggregateRegion::Global(g),
+                    ..
+                } => (g, PortalAccessKind::Exchange, 1),
                 _ => continue,
             };
             let count = fixed_counts
@@ -289,6 +333,22 @@ impl PortalPlan {
                     PortalOffset::Word(offset),
                     PortalOperation::Store { source },
                     cells,
+                    return_to,
+                ),
+                Terminator::AggregateExchange {
+                    region,
+                    offset,
+                    source,
+                    destination,
+                    return_to,
+                } => (
+                    region,
+                    PortalOffset::Word(offset),
+                    PortalOperation::Exchange {
+                        source,
+                        destination,
+                    },
+                    1,
                     return_to,
                 ),
                 _ => continue,

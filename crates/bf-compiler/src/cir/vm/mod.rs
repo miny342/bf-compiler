@@ -509,6 +509,22 @@ impl<'a, R: Read, W: Write> Machine<'a, R, W> {
                 self.current = *return_to;
                 self.stats.aggregate_stores += 1;
             }
+            Terminator::AggregateExchange {
+                region,
+                offset,
+                source,
+                destination,
+                return_to,
+            } => {
+                let index = self.read_logical_offset(*offset)?;
+                let new = self.read_address(*source)?;
+                let old = self.read_region_cell(*region, index)?;
+                self.record_portal(PortalOperation::AggregateExchange, *region, index, 1);
+                self.write_region_cell(*region, index, new)?;
+                self.write_address(*destination, old)?;
+                self.current = *return_to;
+                self.stats.aggregate_exchanges += 1;
+            }
             Terminator::Abort => {
                 self.stats.aborted = true;
                 if self.collect_transitions {

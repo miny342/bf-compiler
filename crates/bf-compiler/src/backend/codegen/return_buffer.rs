@@ -217,7 +217,9 @@ impl ReturnBufferPlan {
             effects::terminator(c.terminator(), mark);
             if matches!(
                 c.terminator(),
-                Terminator::ArrayLoad { .. } | Terminator::AggregateLoad { .. }
+                Terminator::ArrayLoad { .. }
+                    | Terminator::AggregateLoad { .. }
+                    | Terminator::AggregateExchange { .. }
             ) {
                 plan.portal_functions.insert(c.function());
             }

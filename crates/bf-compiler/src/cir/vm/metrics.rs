@@ -38,6 +38,7 @@ pub enum ContinuationTerminatorKind {
     ArrayStore,
     AggregateLoad,
     AggregateStore,
+    AggregateExchange,
     Halt,
     Abort,
 }
@@ -53,6 +54,7 @@ impl ContinuationTerminatorKind {
             Self::ArrayStore => "array_store",
             Self::AggregateLoad => "aggregate_load",
             Self::AggregateStore => "aggregate_store",
+            Self::AggregateExchange => "aggregate_exchange",
             Self::Halt => "halt",
             Self::Abort => "abort",
         }
@@ -68,6 +70,7 @@ impl ContinuationTerminatorKind {
             Terminator::ArrayStore { .. } => Self::ArrayStore,
             Terminator::AggregateLoad { .. } => Self::AggregateLoad,
             Terminator::AggregateStore { .. } => Self::AggregateStore,
+            Terminator::AggregateExchange { .. } => Self::AggregateExchange,
             Terminator::Halt => Self::Halt,
             Terminator::Abort => Self::Abort,
         }
@@ -86,6 +89,7 @@ pub struct ContinuationRunStats {
     pub array_stores: u64,
     pub aggregate_loads: u64,
     pub aggregate_stores: u64,
+    pub aggregate_exchanges: u64,
     pub input_operations: u64,
     pub output_bytes: u64,
     pub max_call_depth: usize,
@@ -223,6 +227,7 @@ pub(super) enum PortalOperation {
     ArrayStore,
     AggregateLoad,
     AggregateStore,
+    AggregateExchange,
 }
 
 impl PortalOperation {
@@ -232,6 +237,7 @@ impl PortalOperation {
             Self::ArrayStore => "array_store",
             Self::AggregateLoad => "aggregate_load",
             Self::AggregateStore => "aggregate_store",
+            Self::AggregateExchange => "aggregate_exchange",
         }
     }
 }

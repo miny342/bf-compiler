@@ -41,7 +41,9 @@ impl<'a> AbiEmitter<'a> {
                         AbiField::Scratch2,
                         AbiField::Scratch3,
                     ],
-                    PortalAccessKind::Store => vec![
+                    PortalAccessKind::Store
+                    | PortalAccessKind::Exchange
+                    | PortalAccessKind::Runtime { .. } => vec![
                         AbiField::Index,
                         AbiField::Value,
                         AbiField::Restore,
@@ -52,6 +54,9 @@ impl<'a> AbiEmitter<'a> {
                 };
                 if digits {
                     high_fields.push(AbiField::PcLow);
+                }
+                if matches!(kind, PortalAccessKind::Runtime { .. }) {
+                    high_fields.push(AbiField::PcHigh);
                 }
                 emitter.emit_page_portal_digit(
                     AbiField::Scratch2,
@@ -65,7 +70,9 @@ impl<'a> AbiEmitter<'a> {
                         AbiField::Scratch1,
                         AbiField::Scratch3,
                     ],
-                    PortalAccessKind::Store => vec![
+                    PortalAccessKind::Store
+                    | PortalAccessKind::Exchange
+                    | PortalAccessKind::Runtime { .. } => vec![
                         AbiField::Index,
                         AbiField::Value,
                         AbiField::Restore,
@@ -75,6 +82,9 @@ impl<'a> AbiEmitter<'a> {
                 };
                 if digits {
                     low_fields.push(AbiField::PcLow);
+                }
+                if matches!(kind, PortalAccessKind::Runtime { .. }) {
+                    low_fields.push(AbiField::PcHigh);
                 }
                 emitter.emit_page_portal_digit(AbiField::Scratch1, page_span, &low_fields)?;
 
@@ -86,12 +96,16 @@ impl<'a> AbiEmitter<'a> {
                 }
 
                 let low_return_fields: &[AbiField] = match kind {
-                    PortalAccessKind::Load => &[AbiField::Scratch3, AbiField::Value],
+                    PortalAccessKind::Load
+                    | PortalAccessKind::Exchange
+                    | PortalAccessKind::Runtime { .. } => &[AbiField::Scratch3, AbiField::Value],
                     PortalAccessKind::Store => &[AbiField::Scratch3],
                 };
                 emitter.emit_page_portal_digit(AbiField::Restore, -page_span, low_return_fields)?;
                 let high_return_fields: &[AbiField] = match kind {
-                    PortalAccessKind::Load => &[AbiField::Value],
+                    PortalAccessKind::Load
+                    | PortalAccessKind::Exchange
+                    | PortalAccessKind::Runtime { .. } => &[AbiField::Value],
                     PortalAccessKind::Store => &[],
                 };
                 emitter.emit_page_portal_digit(

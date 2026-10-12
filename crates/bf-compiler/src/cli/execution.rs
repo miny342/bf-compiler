@@ -48,7 +48,7 @@ pub(super) fn run_ir_program(
     output.flush()?;
     let execute_elapsed = execute_started.elapsed();
     eprintln!(
-        "bfc-ir phase=execute status=finished elapsed_ns={} elapsed_ms={} continuations={} frame_instructions={} loop_iterations={} calls={} returns={} array_loads={} array_stores={} aggregate_loads={} aggregate_stores={} input_operations={} output_bytes={} max_call_depth={} aborted={} final_continuation={} function_stack={} {}",
+        "bfc-ir phase=execute status=finished elapsed_ns={} elapsed_ms={} continuations={} frame_instructions={} loop_iterations={} calls={} returns={} array_loads={} array_stores={} aggregate_loads={} aggregate_stores={} aggregate_exchanges={} input_operations={} output_bytes={} max_call_depth={} aborted={} final_continuation={} function_stack={} {}",
         execute_elapsed.as_nanos(),
         execute_elapsed.as_millis(),
         stats.executed_continuations,
@@ -60,6 +60,7 @@ pub(super) fn run_ir_program(
         stats.array_stores,
         stats.aggregate_loads,
         stats.aggregate_stores,
+        stats.aggregate_exchanges,
         stats.input_operations,
         stats.output_bytes,
         stats.max_call_depth,

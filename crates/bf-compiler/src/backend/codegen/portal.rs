@@ -51,7 +51,7 @@ impl<'a> AbiEmitter<'a> {
                 return Ok(None);
             }
         }
-        if let PortalOperation::Store { source } = first.operation
+        if let Some(source) = first.operation.source()
             && !surviving(self.value_operand_element_location(source, 0, function)?)
         {
             return Ok(None);
@@ -59,9 +59,7 @@ impl<'a> AbiEmitter<'a> {
         for site in sites {
             let same_payload = match (first.operation, site.operation) {
                 (PortalOperation::Load { .. }, PortalOperation::Load { .. }) => true,
-                (PortalOperation::Store { source: a }, PortalOperation::Store { source: b }) => {
-                    a == b
-                }
+                (a, b) if a.kind() == b.kind() => a.source() == b.source(),
                 _ => false,
             };
             if site.cells != 1
@@ -111,7 +109,7 @@ impl<'a> AbiEmitter<'a> {
             return false;
         }
         if site.cells == 1
-            && let PortalOperation::Store { source } = site.operation
+            && let Some(source) = site.operation.source()
             && self
                 .value_operand_element_location(source, 0, site.function)
                 .ok()
@@ -123,9 +121,20 @@ impl<'a> AbiEmitter<'a> {
     }
 
     fn consume_portal_payload(&self, site: PortalSite) -> bool {
-        let PortalOperation::Store { source } = site.operation else {
+        let Some(source) = site.operation.source() else {
             return false;
         };
+        // In-place exchange overwrites its scalar input with the old payload,
+        // so consume even when that result is live. Distinct live inputs must
+        // be preserved. Aggregate fields may alias the payload; preserve them.
+        if let PortalOperation::Exchange {
+            source: Address::Frame(slot),
+            destination,
+        } = site.operation
+            && destination == Address::Frame(slot)
+        {
+            return true;
+        }
         // Multi-leaf stores read a private snapshot buffer. Each leaf is sent
         // exactly once and is never observed by the source program.
         if site.cells > 1 {
@@ -144,7 +153,7 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
-        if let PortalOperation::Store { source } = site.operation
+        if let Some(source) = site.operation.source()
             && site.cells > 1
         {
             let layout = self.layout(site.function)?;
@@ -236,7 +245,7 @@ impl<'a> AbiEmitter<'a> {
                 }
             }
         }
-        if let PortalOperation::Store { source } = site.operation {
+        if let Some(source) = site.operation.source() {
             let value_source = if site.cells > 1 {
                 self.portal_temporary_location(site.function, site.leaf)?
             } else {
@@ -377,7 +386,7 @@ impl<'a> AbiEmitter<'a> {
             "abi.portal.stage.payload",
             "abi.portal.stage.payload",
             |emitter| {
-                if let PortalOperation::Store { source } = site.operation {
+                if let Some(source) = site.operation.source() {
                     let value_source = if site.cells > 1 {
                         emitter.portal_temporary_location(site.function, site.leaf)?
                     } else {
@@ -697,7 +706,7 @@ impl<'a> AbiEmitter<'a> {
             "abi.portal.return.common",
             "common global portal return",
             |emitter| {
-                let load = kind == PortalAccessKind::Load;
+                let load = kind.returns_value();
                 for field in AbiField::ALL {
                     if !load || field != AbiField::Value {
                         emitter.clear_abi_field(field)?;
@@ -913,15 +922,126 @@ impl<'a> AbiEmitter<'a> {
             let payload =
                 aggregate_element_physical_offset(usize::from(element), e.config)? as isize;
             let value = e.current_abi_offset(AbiField::Value)?;
-            match kind {
-                PortalAccessKind::Load => {
-                    let scratch = e.current_abi_offset(AbiField::Scratch2)?;
-                    e.copy(payload, value, scratch);
-                }
-                PortalAccessKind::Store => e.move_value(value, payload),
-            }
+            let scratch = e.current_abi_offset(AbiField::Scratch2)?;
+            e.emit_portal_payload_exchange(kind, payload, value, scratch)?;
             Ok(())
         })
+    }
+
+    /// Shared exchange family at an already selected payload cell. Read and
+    /// write specialize the same protocol: read retains payload, write drops
+    /// its old value, exchange returns it through the in/out mailbox. Scratch
+    /// is zero afterwards. All selector and transport paths use this leaf.
+    pub(super) fn emit_portal_payload_exchange(
+        &mut self,
+        kind: PortalAccessKind,
+        payload: isize,
+        value: isize,
+        scratch: isize,
+    ) -> Result<(), AbiCodegenError> {
+        debug_assert!(payload != value && payload != scratch && value != scratch);
+        match kind {
+            PortalAccessKind::Load => self.copy(payload, value, scratch),
+            PortalAccessKind::Store => self.move_value(value, payload),
+            PortalAccessKind::Exchange => {
+                self.move_value(payload, scratch);
+                // Both destinations are zero from their preceding move. The
+                // mailbox has to be emptied before the old payload can enter.
+                self.move_static_value(value, payload, 1);
+                self.move_static_value(scratch, value, 1);
+            }
+            PortalAccessKind::Runtime {
+                exchange: allow_exchange,
+            } => {
+                // All local flags/high digit and Index are consumed by this
+                // point. Index may be reused only if it is zero again before
+                // the enclosing selector brackets close.
+                let mode = self.current_abi_offset(AbiField::PcHigh)?;
+                let read = self.current_abi_offset(AbiField::Branch)?;
+                let save = self.current_abi_offset(AbiField::PcLow)?;
+                let store = self.current_abi_offset(AbiField::Index)?;
+                if !allow_exchange {
+                    // A read/write-only group needs just one destructive
+                    // if/else. Keep each ordinary primitive unchanged so a
+                    // read does not visit an empty incoming-value transfer.
+                    self.set(read, 1);
+                    self.move_to(mode);
+                    let overwrite = self.capture_infallible(|e| {
+                        e.adjust(255);
+                        e.clear(read);
+                        e.move_value(value, payload);
+                        e.move_to(mode);
+                    });
+                    self.emit_loop(overwrite);
+                    self.move_to(read);
+                    let load = self.capture_infallible(|e| {
+                        e.adjust(255);
+                        e.copy(payload, value, scratch);
+                        e.move_to(read);
+                    });
+                    self.emit_loop(load);
+                    self.move_to(0);
+                    return Ok(());
+                }
+                self.set(read, 1);
+                self.set(save, 1);
+                self.clear(scratch);
+                self.move_to(mode);
+                let nonread = self.capture_infallible(|e| {
+                    e.adjust(255);
+                    e.clear(read);
+                    e.set(store, 1);
+                    e.move_to(mode);
+                    let exchange = e.capture_infallible(|e| {
+                        e.adjust(255);
+                        e.clear(store);
+                        e.move_to(mode);
+                    });
+                    e.emit_loop(exchange);
+                    e.move_to(store);
+                    let overwrite = e.capture_infallible(|e| {
+                        e.adjust(255);
+                        e.clear(save);
+                        e.clear(payload);
+                        e.move_to(store);
+                    });
+                    e.emit_loop(overwrite);
+                    e.move_to(mode);
+                });
+                self.emit_loop(nonread);
+                self.move_to(save);
+                let old = self.capture_infallible(|e| {
+                    e.adjust(255);
+                    e.move_static_value(payload, scratch, 1);
+                    e.move_to(save);
+                });
+                self.emit_loop(old);
+                // The payload is now zero for every mode; read's input
+                // mailbox is zero. Share the incoming-value move verbatim.
+                self.move_static_value(value, payload, 1);
+                self.move_to(read);
+                let restore = self.capture_infallible(|e| {
+                    e.adjust(255);
+                    e.move_to(scratch);
+                    let copy = e.capture_infallible(|e| {
+                        e.adjust(255);
+                        e.move_to(payload);
+                        e.adjust(1);
+                        e.move_to(value);
+                        e.adjust(1);
+                        e.move_to(scratch);
+                    });
+                    e.emit_loop(copy);
+                    e.move_to(read);
+                });
+                self.emit_loop(restore);
+                // Read consumed scratch while restoring payload and returning
+                // its old value. Store left scratch zero; exchange returns it.
+                self.move_static_value(scratch, value, 1);
+                self.move_to(0);
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1009,7 +1129,7 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
-        let is_load = matches!(site.operation, PortalOperation::Load { .. });
+        let is_load = site.operation.kind().returns_value();
         let frame = self.layout(site.function)?.frame.clone();
         if !(self.config.bit_pc()
             || site.shared_fixed
@@ -1072,7 +1192,7 @@ impl<'a> AbiEmitter<'a> {
             "abi.portal.resume.deliver",
             "abi.portal.resume.deliver",
             |emitter| {
-                if let PortalOperation::Load { destination } = site.operation {
+                if let Some(destination) = site.operation.destination() {
                     let source = Location::Relative(if emitter.config.frontier() {
                         if matches!(site.region, AggregateRegion::Global(_)) {
                             frame.route_offset(ROUTE_VALUE)?
@@ -1121,7 +1241,7 @@ impl<'a> AbiEmitter<'a> {
                 .expect("portal leaf resume chain must be complete");
             self.emit_portal_call(next)
         } else {
-            if let PortalOperation::Load { destination } = site.operation
+            if let Some(destination) = site.operation.destination()
                 && site.cells > 1
             {
                 for leaf in 0..site.cells {
@@ -1150,7 +1270,7 @@ impl<'a> AbiEmitter<'a> {
             |emitter| {
                 let origin = router.fixed.expect("fixed portal return");
                 let frame = emitter.layout(origin.function)?.frame.clone();
-                let load = router.kind == PortalAccessKind::Load;
+                let load = router.kind.returns_value();
                 for field in AbiField::ALL {
                     if !load || field != AbiField::Value {
                         emitter.clear_abi_field(field)?;

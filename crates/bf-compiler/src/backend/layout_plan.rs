@@ -145,6 +145,9 @@ pub(crate) fn has_global_portal(program: &ContinuationProgram) -> bool {
             } | Terminator::AggregateStore {
                 destination: AggregateRegion::Global(_),
                 ..
+            } | Terminator::AggregateExchange {
+                region: AggregateRegion::Global(_),
+                ..
             }
         )
     })
@@ -207,6 +210,9 @@ pub(crate) fn build_layouts_with_route(
                             ..
                         } | Terminator::AggregateLoad {
                             source: AggregateRegion::Frame(_),
+                            ..
+                        } | Terminator::AggregateExchange {
+                            region: AggregateRegion::Frame(_),
                             ..
                         }
                     )

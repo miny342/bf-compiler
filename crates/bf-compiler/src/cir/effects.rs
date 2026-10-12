@@ -180,5 +180,19 @@ pub(crate) fn terminator(terminal: &Terminator, mut visit: impl FnMut(Effect)) {
                 visit(Write(c(offset.high)));
             }
         }
+        Terminator::AggregateExchange {
+            region,
+            offset,
+            source,
+            destination,
+            ..
+        } => {
+            visit(Read(c(offset.low)));
+            visit(Read(c(offset.high)));
+            visit(Read(c(*source)));
+            visit(Read(V::Array(*region)));
+            visit(MayWrite(*region));
+            visit(Write(c(*destination)));
+        }
     }
 }

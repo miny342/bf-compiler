@@ -187,6 +187,12 @@ CLIと`AbiCodegenOptions::default()`でbit-PCを使う。selfhost compiler側の
 
 ## テストと設計資料
 
+Rust内部CIRには1-cellの`Terminator::AggregateExchange`がある。16bit offset、入力source、
+旧値のdestinationを指定する。入力0はtakeであり、別の命令にはしない。
+portalのread/write/exchangeは共通payload helperを使い、bit-PCでは混在する操作の
+page/payload selectorも共有する。BFCの言語構文は追加していない。
+仕様と測定条件は[Rust ABI](../../ABI-rust.md)と[exchange評価](../../optimize_logs/RUST_PORTAL_EXCHANGE_EVALUATION_20261012.md)を参照。
+
 各モジュール内のユニットテストに加え、[tests/](tests/) に機能別の統合テストがある。
 
 - `tests/language/`: グローバル変数・配列・型・マクロなどの言語仕様。

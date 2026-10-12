@@ -136,6 +136,19 @@ pub(crate) fn map_terminator(terminator: &mut Terminator, map: &mut impl FnMut(&
             map_region(destination, map);
             map_operand(source, map);
         }
+        Terminator::AggregateExchange {
+            region,
+            offset,
+            source,
+            destination,
+            ..
+        } => {
+            map(&mut offset.low);
+            map(&mut offset.high);
+            map_region(region, map);
+            map(source);
+            map(destination);
+        }
         Terminator::Goto { .. } | Terminator::Abort | Terminator::Halt => {}
     }
 }

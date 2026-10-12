@@ -855,7 +855,7 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
     assert_eq!(run(&compressed, &[]).unwrap(), expected_large);
 
     // Include a singleton, a non-power-of-two group, the seven-bit limit,
-    // and its fallback. Each fixture also mixes a local portal with globals.
+    // and a second bounded group. Mix local portals with globals as well.
     for count in [0, 2, 127, 128, 129] {
         for fixed in [false, true] {
             let program = fixture(count);
@@ -888,11 +888,9 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
                 .iter()
                 .any(|s| s.stable_key == "abi.portal.payload.nibbles");
             let expected_bodies = if digits && count > 0 {
-                if count <= 128 { 2 } else { count + 1 }
-            } else if count < 128 {
-                1
+                count.div_ceil(128) + 1
             } else {
-                count + 1
+                (count + 1).div_ceil(128)
             };
             assert_eq!(bodies, expected_bodies);
             let expected: Vec<_> = (0..count)

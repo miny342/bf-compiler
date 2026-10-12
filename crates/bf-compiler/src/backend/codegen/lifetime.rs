@@ -240,6 +240,7 @@ impl<'a> Plan<'a> {
                         | Terminator::ArrayStore { .. }
                         | Terminator::AggregateLoad { .. }
                         | Terminator::AggregateStore { .. }
+                        | Terminator::AggregateExchange { .. }
                 ) {
                     terminal.origin = Some(c.id());
                 }

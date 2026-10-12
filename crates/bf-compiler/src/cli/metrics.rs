@@ -297,6 +297,7 @@ pub(super) fn write_ir_metrics(
             "array_stores": run.array_stores,
             "aggregate_loads": run.aggregate_loads,
             "aggregate_stores": run.aggregate_stores,
+            "aggregate_exchanges": run.aggregate_exchanges,
             "input_operations": run.input_operations,
             "output_bytes": run.output_bytes,
             "max_call_depth": run.max_call_depth,
@@ -327,7 +328,8 @@ pub(super) fn terminator_successors(
         | bf_compiler::Terminator::ArrayLoad { return_to, .. }
         | bf_compiler::Terminator::ArrayStore { return_to, .. }
         | bf_compiler::Terminator::AggregateLoad { return_to, .. }
-        | bf_compiler::Terminator::AggregateStore { return_to, .. } => vec![*return_to],
+        | bf_compiler::Terminator::AggregateStore { return_to, .. }
+        | bf_compiler::Terminator::AggregateExchange { return_to, .. } => vec![*return_to],
         bf_compiler::Terminator::Return { .. }
         | bf_compiler::Terminator::Abort
         | bf_compiler::Terminator::Halt => Vec::new(),

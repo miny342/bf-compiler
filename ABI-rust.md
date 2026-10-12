@@ -1335,3 +1335,25 @@ Anchor navigationはordinary `F`とtemporary portal headerの原点を区別す�
 byte-PCは明示選択の互換経路として保持する。selfhost BF backendのABIは変更しない。
 `BFC_EVAL_FRONTIER_ABI=0`で旧context版を比較できる。
 [必要幅resume packing・frontier実装の評価](optimize_logs/RUST_BIT_PC_FRONTIER_ABI_EVALUATION_20261012.md)。
+
+### portal exchangeと共有操作selector（2026-10-12）
+
+Rust内部CIRの`AggregateExchange { region, offset, source, destination, return_to }`は、
+16bit論理offsetで選んだ1セルへsourceの値を書き、旧payloadをdestinationへ返す。
+offset／source／旧payloadを先に読む。出力先がpayloadと重なる場合は最後のdestination書き込みが優先する。
+sourceとdestinationは同じセルでもよい。sourceが0ならtakeで、専用命令は持たない。
+sourceが別セルで生存している場合は保存し、同一のscalarセルへ旧値を返す場合は入力を消費できる。
+
+bit-PCの共有portalはload／store／exchangeでpage・payload selectorを共有する。
+操作が混在するgroupだけ0=read／1=write／2=exchangeを使う。origin treeを閉じるまでは
+Scratch3へ置き、閉じてからPcHighへ移す。pageへの往路でPcHighを搬送し、leafで消費して0へ戻す。
+復路は従来のorigin別処理で、exchangeではValueを往路・復路の両方で運ぶ。
+単一操作groupは定数特殊化し、read/writeだけのgroupにはexchange用の分岐を出さない。
+originは128個ごとに分け、各表現の6個のgateを超えた分は既存bound accessor経路を使う。
+普通の関数のfrontier ABIとportalの16-cell header幅は変えない。
+
+byte-PC／bound accessorも同じpayload生成helperを通し、操作が既知なので判定を特殊化する。
+通常readは2-target transfer＋復元、writeはclear＋transfer、同一mailboxのexchangeは
+payload→scratch、mailbox→payload、scratch→mailboxの3破壊transferとなる。
+言語構文と公開BFCIR binary opcodeは追加せず、既存のimport経路も従来のload/storeを受け取る。
+[実装・検証・命令コスト](optimize_logs/RUST_PORTAL_EXCHANGE_EVALUATION_20261012.md)。

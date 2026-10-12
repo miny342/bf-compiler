@@ -28,6 +28,7 @@ pub(super) fn terminator_kind(terminator: &Terminator) -> &'static str {
         Terminator::ArrayStore { .. } => "array_store",
         Terminator::AggregateLoad { .. } => "aggregate_load",
         Terminator::AggregateStore { .. } => "aggregate_store",
+        Terminator::AggregateExchange { .. } => "aggregate_exchange",
         Terminator::Abort => "abort",
         Terminator::Halt => "halt",
     }

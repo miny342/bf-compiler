@@ -196,7 +196,7 @@ impl<'a> AbiEmitter<'a> {
         };
         self.bit_portal_cells = previous;
         result?;
-        let load = accessor.kind == PortalAccessKind::Load;
+        let load = accessor.kind.returns_value();
         match portal {
             Location::Global(base) => {
                 if load {

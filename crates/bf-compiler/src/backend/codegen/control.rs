@@ -173,7 +173,8 @@ impl<'a> AbiEmitter<'a> {
             }
             | Terminator::ArrayStore { .. }
             | Terminator::AggregateLoad { .. }
-            | Terminator::AggregateStore { .. } => self.emit_portal_start(
+            | Terminator::AggregateStore { .. }
+            | Terminator::AggregateExchange { .. } => self.emit_portal_start(
                 *self
                     .portal
                     .sites
