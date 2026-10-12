@@ -8,7 +8,7 @@ pub(super) enum PortalAccessKind {
     Store,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PortalOffset {
     Byte(Address),
     Word(LogicalOffset),

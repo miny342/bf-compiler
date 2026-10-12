@@ -448,6 +448,30 @@ fn local_and_global_portals_preserve_payload_and_resume() {
 }
 
 #[test]
+fn fixed_and_recursive_portals_share_pages_without_consuming_live_index_or_payload() {
+    let source = "cell[32][256] g;
+        cell fixed(cell i) { g[i][i]=i; output(i); return g[i][i]; }
+        void recurse(cell n, cell i) {
+            if(n) { recurse(n-1, i); }
+            output(fixed(i)); output(g[i][i]);
+            g[i][i]=i+1; output(g[i][i]); output(i);
+        }
+        void main() { cell i=input(); recurse(2, i); }";
+    let program = crate::lower_source_with_options(
+        source,
+        crate::ContinuationOptimizationOptions {
+            inline_functions: false,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0;
+    for value in [0, 16, 31] {
+        check(&program, &[value]);
+    }
+}
+
+#[test]
 fn bit_portals_keep_the_original_page_layout() {
     use crate::backend::frame_layout::{aggregate_page_portal_offset, aggregate_region_chunks};
     let bytes = AbiConfig::default();

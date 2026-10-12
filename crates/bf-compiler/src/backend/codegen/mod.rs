@@ -698,6 +698,8 @@ struct AbiEmitter<'a> {
     bit_route_bias: isize,
     nibble_portals: bool,
     fixed_nibble_portals: bool,
+    direct_fixed_portal_requests: bool,
+    shared_fixed_portal_requests: bool,
     inplace_compare: bool,
     current_source: Option<SourceSpan>,
 }
@@ -767,6 +769,14 @@ impl<'a> AbiEmitter<'a> {
             nibble_portals: std::env::var("BFC_EVAL_PORTAL_NIBBLES").as_deref() != Ok("0"),
             fixed_nibble_portals: std::env::var("BFC_EVAL_PORTAL_NIBBLES")
                 .is_ok_and(|v| v == "global"),
+            direct_fixed_portal_requests: std::env::var("BFC_EVAL_PORTAL_DIRECT_STAGE").as_deref()
+                == Ok("1"),
+            // Shared fixed-origin pulls avoid both route transport and
+            // callsite duplication. Keep route/callsite forms for ablation.
+            shared_fixed_portal_requests: !matches!(
+                std::env::var("BFC_EVAL_PORTAL_DIRECT_STAGE").as_deref(),
+                Ok("0" | "1")
+            ),
             inplace_compare: false,
             current_source: None,
         }

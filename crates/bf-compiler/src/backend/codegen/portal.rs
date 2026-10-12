@@ -4,6 +4,81 @@ use super::*;
 use crate::backend::frame_layout::PAGE_CELLS;
 
 impl<'a> AbiEmitter<'a> {
+    /// A shared pull must have the same source and consume policy at every
+    /// site. Restrict it to one-byte accesses whose source survives writing
+    /// the saved resume packet at the caller frontier. Other requests retain
+    /// the route protocol rather than multiplying long moves by their sites.
+    pub(super) fn shared_bit_portal_request(
+        &self,
+        accessor_id: ContinuationId,
+    ) -> Result<Option<PortalSite>, AbiCodegenError> {
+        if !self.shared_fixed_portal_requests
+            || !self.config.frontier()
+            || self.fixed_nibble_portals
+        {
+            return Ok(None);
+        }
+        let accessor = self
+            .portal
+            .accessors
+            .iter()
+            .find(|a| a.id == accessor_id)
+            .unwrap();
+        let Some(function) = accessor.bit_origin else {
+            return Ok(None);
+        };
+        let (region, _) = accessor.bit_context.unwrap();
+        if !matches!(region, AggregateRegion::Global(_)) {
+            return Ok(None);
+        }
+        let mut sites = self
+            .portal
+            .ordered_sites
+            .iter()
+            .filter(|s| s.accessor == accessor_id);
+        let first = *sites.next().expect("bound accessor has request sites");
+        if first.cells != 1 {
+            return Ok(None);
+        }
+        let surviving =
+            |location| matches!(location, Location::Global(_) | Location::Relative(..=-1));
+        let indices = match first.offset {
+            PortalOffset::Byte(index) => vec![index],
+            PortalOffset::Word(offset) => vec![offset.low, offset.high],
+        };
+        for &address in &indices {
+            if !surviving(self.address_location(address, function)?) {
+                return Ok(None);
+            }
+        }
+        if let PortalOperation::Store { source } = first.operation
+            && !surviving(self.value_operand_element_location(source, 0, function)?)
+        {
+            return Ok(None);
+        }
+        for site in sites {
+            let same_payload = match (first.operation, site.operation) {
+                (PortalOperation::Load { .. }, PortalOperation::Load { .. }) => true,
+                (PortalOperation::Store { source: a }, PortalOperation::Store { source: b }) => {
+                    a == b
+                }
+                _ => false,
+            };
+            if site.cells != 1
+                || site.offset != first.offset
+                || !same_payload
+                || indices.iter().enumerate().any(|(i, &address)| {
+                    self.portal_offset_dead(first, address, i == 0)
+                        != self.portal_offset_dead(*site, address, i == 0)
+                })
+                || self.consume_portal_payload(first) != self.consume_portal_payload(*site)
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(first))
+    }
+
     fn portal_source_dead(&self, site: PortalSite, address: Address) -> bool {
         // Only ordinary frame scalars: aggregate index aliasing can change a
         // value that the runtime-selected access has not read yet.
@@ -205,8 +280,55 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         let restore =
             Location::Relative(self.function_scratch_offset(site.function, AbiField::Restore)?);
-        let route_low = self.route_location(ROUTE_OFFSET_LOW)?;
-        let route_high = self.route_location(ROUTE_OFFSET_HIGH)?;
+        self.stage_global_portal_data_with_restore(site, restore, false)
+    }
+
+    fn stage_portal_source(
+        &mut self,
+        source: Location,
+        destination: Location,
+        restore: Location,
+        consume: bool,
+        zero_destination: bool,
+    ) {
+        match (consume, zero_destination) {
+            (true, true) => self.move_location_to_zero(source, destination),
+            (true, false) => self.move_location(source, destination),
+            (false, true) => {
+                self.copy_locations_to_zeroed_destination(source, destination, restore);
+            }
+            (false, false) => {
+                self.copy_locations_with_zeroed_restore(source, destination, restore);
+            }
+        }
+    }
+
+    pub(super) fn stage_global_portal_data_with_restore(
+        &mut self,
+        site: PortalSite,
+        restore: Location,
+        shared: bool,
+    ) -> Result<(), AbiCodegenError> {
+        // A fixed origin can fill the array protocol directly: both source
+        // and destination have absolute addresses. Keep dynamic origins on
+        // the shared route transport, including its retained nibble digits.
+        let direct = shared || self.direct_bit_portal_request(site.function, site.region);
+        // Root Index/high/Value are consumed or returned to zero before the
+        // response is dispatched. Use the same invariant as route→root's
+        // move_location_to_zero, avoiding a separate global visit to clear.
+        let (route_low, route_high, route_value) = if direct {
+            (
+                self.portal_field_location(site.region, AbiField::Index, site.function)?,
+                self.portal_field_location(site.region, AbiField::Scratch0, site.function)?,
+                self.portal_field_location(site.region, AbiField::Value, site.function)?,
+            )
+        } else {
+            (
+                self.route_location(ROUTE_OFFSET_LOW)?,
+                self.route_location(ROUTE_OFFSET_HIGH)?,
+                self.route_location(ROUTE_VALUE)?,
+            )
+        };
         self.clear_location(restore);
         self.with_profile_site(
             "abi",
@@ -216,26 +338,34 @@ impl<'a> AbiEmitter<'a> {
                 match site.offset {
                     PortalOffset::Byte(index) => {
                         let source = emitter.address_location(index, site.function)?;
-                        if emitter.portal_offset_dead(site, index, true) {
-                            emitter.move_location(source, route_low);
-                        } else {
-                            emitter.copy_locations_with_zeroed_restore(source, route_low, restore);
+                        emitter.stage_portal_source(
+                            source,
+                            route_low,
+                            restore,
+                            emitter.portal_offset_dead(site, index, true),
+                            direct,
+                        );
+                        if !direct {
+                            emitter.clear_location(route_high);
                         }
-                        emitter.clear_location(route_high);
                     }
                     PortalOffset::Word(offset) => {
                         let low = emitter.address_location(offset.low, site.function)?;
                         let high = emitter.address_location(offset.high, site.function)?;
-                        if emitter.portal_offset_dead(site, offset.low, true) {
-                            emitter.move_location(low, route_low);
-                        } else {
-                            emitter.copy_locations_with_zeroed_restore(low, route_low, restore);
-                        }
-                        if emitter.portal_offset_dead(site, offset.high, false) {
-                            emitter.move_location(high, route_high);
-                        } else {
-                            emitter.copy_locations_with_zeroed_restore(high, route_high, restore);
-                        }
+                        emitter.stage_portal_source(
+                            low,
+                            route_low,
+                            restore,
+                            emitter.portal_offset_dead(site, offset.low, true),
+                            direct,
+                        );
+                        emitter.stage_portal_source(
+                            high,
+                            route_high,
+                            restore,
+                            emitter.portal_offset_dead(site, offset.high, false),
+                            direct,
+                        );
                     }
                 }
 
@@ -253,17 +383,15 @@ impl<'a> AbiEmitter<'a> {
                     } else {
                         emitter.value_operand_element_location(source, site.leaf, site.function)?
                     };
-                    if emitter.consume_portal_payload(site) {
-                        emitter.move_location(value_source, emitter.route_location(ROUTE_VALUE)?);
-                    } else {
-                        emitter.copy_locations_with_zeroed_restore(
-                            value_source,
-                            emitter.route_location(ROUTE_VALUE)?,
-                            restore,
-                        );
-                    }
-                } else {
-                    emitter.clear_location(emitter.route_location(ROUTE_VALUE)?);
+                    emitter.stage_portal_source(
+                        value_source,
+                        route_value,
+                        restore,
+                        emitter.consume_portal_payload(site),
+                        direct,
+                    );
+                } else if !direct {
+                    emitter.clear_location(route_value);
                 }
 
                 Ok(())

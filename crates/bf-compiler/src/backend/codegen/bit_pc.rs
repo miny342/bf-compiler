@@ -16,6 +16,20 @@ use super::dispatch::DispatchEntry;
 use super::*;
 
 impl<'a> AbiEmitter<'a> {
+    pub(super) fn direct_bit_portal_request(
+        &self,
+        function: FunctionId,
+        region: AggregateRegion,
+    ) -> bool {
+        self.direct_fixed_portal_requests
+            && self.config.bit_pc()
+            && !self.fixed_nibble_portals
+            && matches!(region, AggregateRegion::Global(_))
+            && self
+                .fixed
+                .is_some_and(|plan| plan.contexts.contains_key(&function))
+    }
+
     pub(super) fn bit_location_offset(&self, base: Location, offset: usize) -> Location {
         match base {
             Location::Relative(base) => Location::Relative(base + offset as isize),
@@ -77,9 +91,24 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
-        // Stage under the real caller origin. The bound accessor shares the
-        // expensive transport code across request sites after its dispatch.
-        self.stage_global_portal_data(site)?;
+        // Dynamic origins stage under the real caller before dispatch. A
+        // uniform fixed-origin recipe instead pulls the original cells in
+        // its bound accessor, without an intermediate request copy.
+        if self.shared_fixed_portal_requests
+            && self.config.frontier()
+            && !self.fixed_nibble_portals
+            && self
+                .fixed
+                .is_some_and(|plan| plan.contexts.contains_key(&site.function))
+        {
+            // Direct call regions can borrow a caller's parameters. A shared
+            // accessor runs after dispatch, so materialize them before taking
+            // a recipe tied to this function's reserved physical frame.
+            self.materialize_direct_bindings(site.function)?;
+        }
+        if self.shared_bit_portal_request(site.accessor)?.is_none() {
+            self.stage_global_portal_data(site)?;
+        }
         self.push_bit_portal_frames(site)
     }
 
@@ -120,7 +149,20 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         let (region, function) = accessor.bit_context.expect("bit portal origin");
         self.fixed_context = self.bit_portal_fixed_context(accessor);
-        if matches!(region, AggregateRegion::Global(_)) {
+        if let Some(site) = self.shared_bit_portal_request(accessor.id)? {
+            let delta = self.bit_portal_context_delta();
+            let previous = self.fixed_context;
+            self.fixed_context = previous.map(|base| base - delta as usize);
+            self.migrate_context(-delta);
+            // The caller's former scratch packet now holds its saved PC.
+            // Use the independent portal header's zero restore field instead.
+            let restore = Location::Relative(delta + self.current_abi_offset(AbiField::Restore)?);
+            self.stage_global_portal_data_with_restore(site, restore, true)?;
+            self.migrate_context(delta);
+            self.fixed_context = previous;
+        } else if matches!(region, AggregateRegion::Global(_))
+            && !self.direct_bit_portal_request(function, region)
+        {
             let previous = self.bit_route_bias;
             self.bit_route_bias = -self.bit_portal_context_delta();
             let digits = self.use_bit_portal_digits(accessor);
