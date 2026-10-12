@@ -576,3 +576,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-12: Rust bit-PC実験でuniform fixed-origin portal要求をshared accessorから元sourceへ直接pullしroute中継を撤去、root zero契約でclear訪問も省略。自己入力stage1→stage2 RLE−44億（bitのみ−1.56%、nibble/直接比較/anchor併用−5.96%）、展開BF−4.20%/−3.37%、stage2 byte一致。selfhost未変更。評価: optimize_logs/RUST_FIXED_PORTAL_ROUTE_BYPASS_EVALUATION_20261012.md。
 
 2026-10-12: Rust BF backendのbit-PC／frontier ABIをCLIとAPIで既定ONへ。enable/disableと旧experimental aliasを保持、nibble／直接比較／Anchor16は既定OFF、selfhost ABIは未変更。byte依存のprofile／canary／capacity回帰を更新し、direct-call実験のprologue→body原点復帰を修正。515 tests／clippy／fmt成功。評価: optimize_logs/RUST_BIT_PC_DEFAULT_EVALUATION_20261012.md。
+
+2026-10-12: selfhostの4つのIR append helperでheadのarena readを既存instruction-tailのnull判定へ置換（各3 read削除）、mainで採用。自己入力stage2→stage3論理RLE−1.857%、共通入力−1.751%／BF byte一致、native全ON53.986→52.899秒（各1回）。29制御fixture・公開CIR・内部test・固定点一致、IR ABBA wall＋0.344%。評価: optimize_logs/SELFHOST_IR_TAIL_CACHE_EVALUATION_20261012.md。

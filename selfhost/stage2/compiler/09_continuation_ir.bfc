@@ -53,6 +53,8 @@ const cell CONTINUATION_CELLS = 20;
 NodeId first_continuation;
 NodeId last_continuation;
 NodeId lowering_current_continuation;
+// For the selected continuation, null tail means its instruction list is
+// empty. Restore the saved tail whenever selecting a nonempty endpoint.
 NodeId lowering_instruction_tail;
 NodeId lowering_current_function;
 cell lowering_temp_next;
@@ -106,7 +108,8 @@ NodeId new_continuation() {
     return result;
 }
 
-// Instruction emission only switches to freshly allocated continuations.
+// Select only fresh or empty continuations. Nonempty endpoint restores must
+// restore their saved tail together with lowering_current_continuation.
 void select_new_continuation(NodeId continuation) {
     lowering_current_continuation = continuation;
     lowering_instruction_tail = null_node();
@@ -117,7 +120,7 @@ void append_ir_instruction(cell kind, cell destination, cell source) {
     node_set_tag(instruction, kind);
     node_set_value(instruction, destination);
     arena_write(instruction, FIELD_NAME_PAGE, source);
-    if (node_is_null(node_a(lowering_current_continuation))) {
+    if (node_is_null(lowering_instruction_tail)) {
         node_set_a(lowering_current_continuation, instruction);
     } else {
         node_set_next(lowering_instruction_tail, instruction);
@@ -148,7 +151,7 @@ void append_global_ir_instruction(
     node_set_tag(instruction, kind);
     node_set_value(instruction, data);
     set_instruction_address(instruction, address);
-    if (node_is_null(node_a(lowering_current_continuation))) {
+    if (node_is_null(lowering_instruction_tail)) {
         node_set_a(lowering_current_continuation, instruction);
     } else {
         node_set_next(lowering_instruction_tail, instruction);
@@ -179,7 +182,7 @@ void append_array_ir_instruction(
     arena_write(instruction, FIELD_C_PAGE, cells.low);
     arena_write(instruction, FIELD_C_SLOT, cells.mid);
     arena_write(instruction, FIELD_C_BANK, cells.high);
-    if (node_is_null(node_a(lowering_current_continuation))) {
+    if (node_is_null(lowering_instruction_tail)) {
         node_set_a(lowering_current_continuation, instruction);
     } else {
         node_set_next(lowering_instruction_tail, instruction);
@@ -204,7 +207,7 @@ void append_offset_ir_instruction(
     if (amount.high != 0) {
         fail('H', 'C');
     }
-    if (node_is_null(node_a(lowering_current_continuation))) {
+    if (node_is_null(lowering_instruction_tail)) {
         node_set_a(lowering_current_continuation, instruction);
     } else {
         node_set_next(lowering_instruction_tail, instruction);
