@@ -588,3 +588,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-13: Rust実験用array-portalのlocal request workspaceをアクセス中のhelperへ移し、callerのmode/zero常設slotと不要なroute予約を除去（既定OFF・selfhost未変更）。直前比自己入力RLE−20.34%／三option−1.10%、従来比−19.02%／＋5.48%、素BF−2.05%／−1.95%。mixed local Aggregate fallback・再帰・fixed配置・native/RLE count・oracle・OFF BF一致、451 compiler tests／clippy／fmt。評価: optimize_logs/RUST_ARRAY_PORTAL_TRANSIENT_FRAME_EVALUATION_20261013.md。
 
 2026-10-13: Rustの従来frontier portalでも未使用local struct/array headerと1-cell snapshot予約を除去し既定採用（selfhost未変更）。旧main比自己入力RLE−20.67%／三option−1.19%、素BF−1.16%／−1.09%。公平に揃えた従来版比で実験版はRLE＋2.08%／＋6.75%、BF−9.44%／−8.32%のため既定OFF維持。oracle／測定BF一致、452 compiler tests／clippy／fmt。評価: optimize_logs/RUST_LEGACY_PORTAL_COMPACT_EVALUATION_20261013.md。
+
+2026-10-13: Rust実験array-portalでuniformな固定callerの引数を共有entryから直接pullし、返値をoutgoing laneへ直結（既定OFF・selfhost未変更）。実験版比RLE−2.140%／三option−6.623%、整理済み従来比−0.099%／−0.319%。従来比素BF＋1.688%／＋0.507%、native op＋0.462%／＋0.330%。oracle／OFF BF一致、alias・fixed/dynamic・native/RLE count・532 workspace tests／clippy。評価: optimize_logs/RUST_ARRAY_PORTAL_SHARED_PULL_EVALUATION_20261013.md。

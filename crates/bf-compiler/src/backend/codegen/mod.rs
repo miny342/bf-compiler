@@ -722,6 +722,7 @@ struct AbiEmitter<'a> {
     static_layout: &'a StaticLayout,
     portal: &'a PortalPlan,
     array_portal: Option<&'a array_portal::Plan>,
+    shared_array_requests: HashMap<FunctionId, Option<Vec<array_portal::SharedRequest>>>,
     regions: Option<&'a RegionPlan>,
     fixed: Option<&'a StaticFramePlan>,
     /// Known absolute origin of function-relative operations in this entry.
@@ -799,6 +800,7 @@ impl<'a> AbiEmitter<'a> {
             static_layout,
             portal,
             array_portal: None,
+            shared_array_requests: HashMap::new(),
             regions: None,
             fixed: None,
             fixed_context: None,

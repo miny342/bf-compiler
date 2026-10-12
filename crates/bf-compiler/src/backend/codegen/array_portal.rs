@@ -8,6 +8,9 @@ use super::*;
 #[path = "array_portal_local.rs"]
 mod local;
 
+#[path = "array_portal_shared.rs"]
+mod shared;
+
 const PENDING: isize = 35;
 const MODE: isize = 36;
 const RESTORE: isize = 37;
@@ -60,6 +63,14 @@ struct Request {
     output: Option<Address>,
     mode: u8,
     return_to: ContinuationId,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SharedRequest {
+    caller: FunctionId,
+    mode: u8,
+    sources: [Option<Address>; 4],
+    consume: [bool; 4],
 }
 
 fn cell(operand: ValueOperand) -> Address {
@@ -249,7 +260,7 @@ impl Plan {
                     FunctionDescriptor::new(
                         function,
                         (0..4).map(FrameSlot::new).collect(),
-                        5,
+                        4,
                         ValueType::Cell,
                         entry,
                     )
@@ -268,7 +279,7 @@ impl Plan {
                             array: AggregateRegion::Global(array),
                             index: 0,
                         },
-                        dst: Address::Frame(FrameSlot::new(4)),
+                        dst: Address::AbiValue,
                     }]
                 } else {
                     vec![]
@@ -284,7 +295,7 @@ impl Plan {
                     function,
                     vec![],
                     Terminator::Return {
-                        value: Some(ValueOperand::Cell(Address::Frame(FrameSlot::new(4)))),
+                        value: Some(ValueOperand::Cell(Address::AbiValue)),
                     },
                 ));
                 a
@@ -410,6 +421,7 @@ impl AbiEmitter<'_> {
             return self.array_local_enter(a);
         }
         let root = self.array_portal_base(a)?;
+        let shared = self.shared_array_portal_requests(a.function)?;
         self.with_profile_site(
             "abi",
             "abi.portal.scalar.enter",
@@ -426,44 +438,51 @@ impl AbiEmitter<'_> {
                 let digits = e.nibble_transfer
                     && e.fixed_context.is_none()
                     && matches!(a.region, AggregateRegion::Global(_));
-                for (i, dst) in [(0, LOW), (1, HIGH)] {
-                    let target = match root {
-                        Location::Global(p) => Location::Global(p + dst as usize),
-                        Location::Relative(p) => Location::Relative(p + dst),
+                if let Some(requests) = &shared {
+                    let Location::Global(root) = root else {
+                        unreachable!()
                     };
-                    if digits && let Location::Global(p) = target {
-                        let high = if i == 0 { PAGE_LOW } else { PAGE_HIGH };
-                        // LOW/PAGE_LOW hold low-byte low/high digits; HIGH/PAGE_HIGH
-                        // hold the page byte's low/high digits.
-                        e.relative_to_global_digits(
-                            params[i],
-                            p,
-                            Some(p - dst as usize + high as usize),
-                            false,
-                            "abi.portal.scalar.index",
-                        )?;
-                    } else {
-                        e.move_location_to_zero(Location::Relative(params[i]), target);
+                    e.emit_shared_array_portal_request(a, requests, root)?;
+                } else {
+                    for (i, dst) in [(0, LOW), (1, HIGH)] {
+                        let target = match root {
+                            Location::Global(p) => Location::Global(p + dst as usize),
+                            Location::Relative(p) => Location::Relative(p + dst),
+                        };
+                        if digits && let Location::Global(p) = target {
+                            let high = if i == 0 { PAGE_LOW } else { PAGE_HIGH };
+                            // LOW/PAGE_LOW hold low-byte low/high digits; HIGH/PAGE_HIGH
+                            // hold the page byte's low/high digits.
+                            e.relative_to_global_digits(
+                                params[i],
+                                p,
+                                Some(p - dst as usize + high as usize),
+                                false,
+                                "abi.portal.scalar.index",
+                            )?;
+                        } else {
+                            e.move_location_to_zero(Location::Relative(params[i]), target);
+                        }
                     }
-                }
-                for (i, dst) in [(2, MODE), (3, RESTORE)] {
-                    let target = match root {
-                        Location::Global(p) => Location::Global(p + dst as usize),
-                        Location::Relative(p) => Location::Relative(p + dst),
-                    };
-                    if i == 3
-                        && e.nibble_transfer
-                        && e.fixed_context.is_none()
-                        && let Location::Global(p) = target
-                    {
-                        e.relative_to_global_nibbles(
-                            params[i],
-                            p,
-                            false,
-                            "abi.portal.scalar.input",
-                        )?;
-                    } else {
-                        e.move_location_to_zero(Location::Relative(params[i]), target);
+                    for (i, dst) in [(2, MODE), (3, RESTORE)] {
+                        let target = match root {
+                            Location::Global(p) => Location::Global(p + dst as usize),
+                            Location::Relative(p) => Location::Relative(p + dst),
+                        };
+                        if i == 3
+                            && e.nibble_transfer
+                            && e.fixed_context.is_none()
+                            && let Location::Global(p) = target
+                        {
+                            e.relative_to_global_nibbles(
+                                params[i],
+                                p,
+                                false,
+                                "abi.portal.scalar.input",
+                            )?;
+                        } else {
+                            e.move_location_to_zero(Location::Relative(params[i]), target);
+                        }
                     }
                 }
                 match root {
@@ -498,7 +517,9 @@ impl AbiEmitter<'_> {
                 let root = e.array_portal_base(a)?;
                 // The global root PC and its head were consumed by dispatch.
                 e.fixed_context = context;
-                let dst = e.layout(a.function)?.frame.frame_offset(FrameSlot::new(4));
+                // Land directly in the ordinary outgoing lane. Staging through
+                // a fifth helper local would only move this same byte again.
+                let dst = e.layout(a.function)?.frame.scalar_result_offset();
                 match root {
                     Location::Relative(p) => {
                         e.move_value(VALUE, dst - p);
@@ -519,10 +540,7 @@ impl AbiEmitter<'_> {
                     }
                 }
                 e.move_to(0);
-                e.emit_return(
-                    a.function,
-                    Some(ValueOperand::Cell(Address::Frame(FrameSlot::new(4)))),
-                )
+                e.emit_return(a.function, Some(ValueOperand::Cell(Address::AbiValue)))
             },
         )
     }

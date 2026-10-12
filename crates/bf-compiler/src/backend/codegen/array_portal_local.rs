@@ -61,13 +61,10 @@ impl AbiEmitter<'_> {
             "abi.portal.scalar.resume",
             "transient local return",
             |e| {
-                let destination = e.layout(a.function)?.frame.frame_offset(FrameSlot::new(4));
+                let destination = e.layout(a.function)?.frame.scalar_result_offset();
                 e.move_value(VALUE, destination);
                 e.move_to(0);
-                e.emit_return(
-                    a.function,
-                    Some(ValueOperand::Cell(Address::Frame(FrameSlot::new(4)))),
-                )
+                e.emit_return(a.function, Some(ValueOperand::Cell(Address::AbiValue)))
             },
         )
     }

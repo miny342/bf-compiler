@@ -293,6 +293,11 @@ impl<'a> AbiEmitter<'a> {
         let fixed = self.fixed.unwrap();
         let callee_base = fixed.contexts[&callee];
         let original_context = self.fixed_context;
+        let shared_portal =
+            self.array_portal.is_some() && self.shared_array_portal_requests(callee)?.is_some();
+        if shared_portal {
+            self.materialize_direct_bindings(caller)?;
+        }
         let function = self.function(callee)?;
         let entry = function.entry();
         let return_id = fixed.return_ids[&(return_to, callee)];
@@ -314,6 +319,9 @@ impl<'a> AbiEmitter<'a> {
                 };
                 constant_parameters.push((frame.frame_offset(slot), value));
                 continue;
+            }
+            if shared_portal {
+                continue; // Shared accessor pulls this fixed caller's original cells.
             }
             if let ParameterLocation::Cell(slot) = parameter
                 && direct.is_some_and(|p| p.borrowed.contains(&Address::Frame(slot)))

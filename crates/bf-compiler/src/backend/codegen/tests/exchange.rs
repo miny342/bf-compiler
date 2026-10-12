@@ -1047,6 +1047,115 @@ fn experimental_array_portal_preserves_abi_value_and_rle_counts() {
 }
 
 #[test]
+fn experimental_array_portal_shared_pull_preserves_aliases_and_rejects_mixed_recipes() {
+    for nonuniform in [false, true] {
+        let original = exchange_program(true, 257, 16);
+        let continuations = original
+            .continuations()
+            .iter()
+            .map(|c| {
+                let mut terminator = c.terminator().clone();
+                if let Terminator::AggregateStore {
+                    destination,
+                    return_to,
+                    ..
+                } = terminator
+                {
+                    // The index and write value share a live source. Both snapshots
+                    // must see it before the payload changes; the final output
+                    // still observes the original index.
+                    terminator = Terminator::ArrayStore {
+                        array: destination,
+                        index: Address::Frame(FrameSlot::new(0)),
+                        value: Address::Frame(FrameSlot::new(0)),
+                        return_to,
+                    };
+                }
+                if nonuniform
+                    && c.id() == id(6)
+                    && let Terminator::AggregateLoad { offset, .. } = &mut terminator
+                {
+                    offset.low = Address::Frame(FrameSlot::new(2));
+                }
+                Continuation::new(c.id(), c.function(), c.body().to_vec(), terminator)
+            })
+            .collect();
+        let program = ContinuationProgram::new_with_globals(
+            original.main(),
+            original.globals().to_vec(),
+            original.functions().to_vec(),
+            continuations,
+        )
+        .unwrap();
+        for static_frames in [false, true] {
+            let annotated = lower_continuations_with_profile_and_codegen_options(
+                &program,
+                ProfileGranularity::Abi,
+                AbiCodegenOptions {
+                    array_portal: true,
+                    static_frames,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
+            let pulls = artifact
+                .map
+                .sites
+                .iter()
+                .any(|s| s.stable_key.starts_with("abi.portal.scalar.request.pull."));
+            assert_eq!(pulls, static_frames && !nonuniform);
+            for value in [0, 255] {
+                let input = [16, 0, value];
+                let mut expected = Vec::new();
+                crate::run_continuations_with_io(
+                    &program,
+                    &mut &input[..],
+                    &mut expected,
+                    Default::default(),
+                    |_| {},
+                )
+                .unwrap();
+                let native = bf_interpreter::run_with_options(
+                    artifact.source.as_bytes(),
+                    &input,
+                    bf_interpreter::RunOptions {
+                        collect_stats: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let rle = bf_interpreter::run_with_options(
+                    artifact.source.as_bytes(),
+                    &input,
+                    bf_interpreter::RunOptions {
+                        collect_stats: true,
+                        disable_clear: true,
+                        disable_scan: true,
+                        disable_transfer: true,
+                        disable_countdown: true,
+                        disable_remote_transfer: true,
+                        disable_compare: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(native.output, expected);
+                assert_eq!(rle.output, expected);
+                assert_eq!(
+                    native.stats.executed_rle_instructions,
+                    rle.stats.executed_rle_instructions
+                );
+                assert_eq!(
+                    native.stats.executed_instructions,
+                    rle.stats.executed_instructions
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn experimental_array_portal_reuses_free_ids_at_u16_limit() {
     let original = exchange_program(true, 17, 16);
     let f = original.function(original.main()).unwrap();
