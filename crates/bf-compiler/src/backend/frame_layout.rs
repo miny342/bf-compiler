@@ -430,9 +430,10 @@ impl FrameLayout {
         self.return_buffer.is_some()
     }
 
-    /// Scalar portals borrow transient helper workspace; their local arrays
-    /// contain only payload chunks. Multi-cell legacy accesses retain their
-    /// original single header per page, independently of global geometry.
+    /// Statically addressed local regions need only payload chunks. Regions
+    /// accessed through the legacy resolver retain one header per page,
+    /// independently of global geometry. Experimental scalar helpers instead
+    /// borrow transient workspace outside the owner's activation.
     pub(crate) fn set_local_array_portals(
         &mut self,
         legacy: &BTreeSet<FrameAggregateId>,

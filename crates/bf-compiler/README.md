@@ -178,6 +178,11 @@ CLIと`AbiCodegenOptions::default()`でbit-PCを使う。selfhost compiler側の
 
 ## 実験用の1-cell array portal
 
+既定のfrontier ABIでも、動的アクセスしないlocal struct／arrayにはheaderを置かず、
+1-cell AggregateLoad/Storeに不要なsnapshot slotを予約しない。
+旧portalを維持したまま自己入力RLEが−20.67%／三option−1.19%となった。
+[従来portalとの公平な比較](../../optimize_logs/RUST_LEGACY_PORTAL_COMPACT_EVALUATION_20261013.md)を参照。
+
 `--experimental-array-portal`（APIでは`AbiCodegenOptions::array_portal`）で、
 配列ごとのaccessorをread／write／exchangeで共有する試作を選べる。既定OFF、frontier bit-PC専用。
 通常のCallで小さいaccessor frameとcallerへの保存resume PCを用意し、
@@ -204,7 +209,8 @@ localで既存経路を併用する配列だけは従来の1 header/pageを残�
 その他のlocal aggregateにはheaderを置かない。callerのliveなABI返値は必要時だけ退避する。
 実験フラグだけを理由としたroute chunkの予約も行わず、既存portal／nibble搬送で必要な場合に限る。
 公開CIRの出力は変えず、CIR入力にもBF生成時の同じ試作を適用できる。
-compiler自己入力では従来比のRLEが通常設定で−19.02%、三option併用で＋5.48%なので、既定にはしない。
+同じframe削減を入れた従来portal比で、compiler自己入力のRLEは通常設定で＋2.08%、三option併用で＋6.75%。
+生成BFは−9.44%／−8.32%だが、RLEでは不利なので既定にはしない。
 [初版の構成](../../optimize_logs/RUST_ARRAY_PORTAL_CALL_EVALUATION_20261013.md)と
 [frame拡大の修正・再評価](../../optimize_logs/RUST_ARRAY_PORTAL_REGRESSION_EVALUATION_20261013.md)、
 [作業領域の一時化](../../optimize_logs/RUST_ARRAY_PORTAL_TRANSIENT_FRAME_EVALUATION_20261013.md)を参照。

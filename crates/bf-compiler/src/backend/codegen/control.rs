@@ -200,7 +200,7 @@ impl<'a> AbiEmitter<'a> {
         arguments: &[ValueOperand],
         return_to: ContinuationId,
     ) -> Result<(), AbiCodegenError> {
-        let attributes = if self.array_portal.is_some() {
+        let attributes = if self.config.frontier() {
             BTreeMap::from([
                 ("caller".into(), caller.index().to_string()),
                 ("callee".into(), callee.index().to_string()),

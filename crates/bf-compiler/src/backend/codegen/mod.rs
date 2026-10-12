@@ -354,6 +354,8 @@ fn lower_continuations_annotated_with_plans(
     let return_buffers = (options.bit_pc
         && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"))
     .then(|| return_buffer::ReturnBufferPlan::new(program));
+    let local_headers = (config.frontier() && array_portal.is_none())
+        .then(|| crate::backend::layout_plan::local_portal_regions(program));
     let make_layouts = |regions: Option<&RegionPlan>| {
         let mut layouts = build_layouts_for_codegen(
             program,
@@ -369,6 +371,12 @@ fn lower_continuations_annotated_with_plans(
                     plan.legacy_locals
                         .get(function)
                         .unwrap_or(&Default::default()),
+                )?;
+            }
+        } else if let Some(local_headers) = &local_headers {
+            for (function, layout) in &mut layouts {
+                layout.frame.set_local_array_portals(
+                    local_headers.get(function).unwrap_or(&Default::default()),
                 )?;
             }
         }

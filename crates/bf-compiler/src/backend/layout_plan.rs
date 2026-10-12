@@ -10,6 +10,27 @@ use std::collections::{BTreeSet, HashMap};
 
 pub(crate) const GLOBAL_ROUTE_NIBBLE_CELLS: usize = 16;
 
+/// Local regions whose runtime index requires the legacy page header.
+/// Statically addressed structs and arrays need only their payload chunks.
+pub(crate) fn local_portal_regions(
+    program: &ContinuationProgram,
+) -> HashMap<FunctionId, BTreeSet<crate::FrameAggregateId>> {
+    let mut regions = HashMap::<_, BTreeSet<_>>::new();
+    for c in program.continuations() {
+        let region = match *c.terminator() {
+            Terminator::ArrayLoad { array, .. } | Terminator::ArrayStore { array, .. } => array,
+            Terminator::AggregateLoad { source, .. } => source,
+            Terminator::AggregateStore { destination, .. } => destination,
+            Terminator::AggregateExchange { region, .. } => region,
+            _ => continue,
+        };
+        if let AggregateRegion::Frame(aggregate) = region {
+            regions.entry(c.function()).or_default().insert(aggregate);
+        }
+    }
+    regions
+}
+
 #[derive(Debug)]
 pub(crate) struct FunctionLayout {
     pub(crate) frame: FrameLayout,
@@ -191,7 +212,11 @@ pub(crate) fn build_layouts_with_route(
                 .filter(|continuation| continuation.function() == function.id())
                 .filter_map(|continuation| match continuation.terminator() {
                     Terminator::AggregateLoad { cells, .. }
-                    | Terminator::AggregateStore { cells, .. } => Some(*cells),
+                    | Terminator::AggregateStore { cells, .. }
+                        if !config.frontier() || *cells > 1 =>
+                    {
+                        Some(*cells)
+                    }
                     _ => None,
                 })
                 .max()
@@ -304,6 +329,62 @@ mod tests {
     use crate::{
         Continuation, ContinuationId, FunctionDescriptor, GlobalDescriptor, GlobalId, ValueType,
     };
+
+    #[test]
+    fn frontier_portals_reserve_snapshots_only_for_multi_cell_operations() {
+        let function = FunctionId::new(0);
+        let aggregate = crate::FrameAggregateId::new(0);
+        let entry = ContinuationId::new(1).unwrap();
+        let resume = ContinuationId::new(2).unwrap();
+        let low = Address::Frame(FrameSlot::new(0));
+        let high = Address::Frame(FrameSlot::new(1));
+        for cells in [1, 3] {
+            let program = ContinuationProgram::new_with_globals(
+                function,
+                vec![GlobalDescriptor::aggregate(GlobalId::new(0), 256)],
+                vec![FunctionDescriptor::new_aggregates(
+                    function,
+                    vec![],
+                    3,
+                    vec![crate::FrameAggregateDescriptor::new(aggregate, 3)],
+                    0,
+                    ValueType::Void,
+                    entry,
+                )],
+                vec![
+                    Continuation::new(
+                        entry,
+                        function,
+                        vec![],
+                        Terminator::AggregateLoad {
+                            source: AggregateRegion::Global(GlobalId::new(0)),
+                            offset: crate::LogicalOffset::new(low, high),
+                            destination: if cells == 1 {
+                                crate::ValueOperand::Cell(Address::Frame(FrameSlot::new(2)))
+                            } else {
+                                crate::ValueOperand::Aggregate {
+                                    region: AggregateRegion::Frame(aggregate),
+                                    offset: 0,
+                                    cells,
+                                }
+                            },
+                            cells,
+                            return_to: resume,
+                        },
+                    ),
+                    Continuation::new(resume, function, vec![], Terminator::Halt),
+                ],
+            )
+            .unwrap();
+            let config = AbiConfig::default().with_bit_pc(true).with_frontier(true);
+            let layouts =
+                build_layouts_for_codegen(&program, config, None, false, false, false).unwrap();
+            assert_eq!(
+                layouts[&function].portal_temporary_cells,
+                if cells == 1 { 0 } else { 3 }
+            );
+        }
+    }
 
     #[test]
     fn extra_truth_banks_fall_back_before_exceeding_the_frame_limit() {
