@@ -188,12 +188,18 @@ impl<'a> AbiEmitter<'a> {
         }
         let cells = self.bit_portal_region_cells(accessor)?;
         let previous = self.bit_portal_cells.replace(cells);
+        let original_config = self.config;
+        if self.array_portal.is_some() && matches!(region, AggregateRegion::Frame(_)) {
+            // Local multi-cell fallback keeps its original one-header pages.
+            self.config = self.config.with_array_portal(false);
+        }
         let result = if self.use_bit_portal_digits(accessor) {
             self.prepare_bit_portal_digits()?;
             self.emit_aggregate_digit_accessor(accessor)
         } else {
             self.emit_aggregate_accessor(accessor)
         };
+        self.config = original_config;
         self.bit_portal_cells = previous;
         result?;
         let load = accessor.kind.returns_value();

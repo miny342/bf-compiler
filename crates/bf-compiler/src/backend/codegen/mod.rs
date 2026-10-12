@@ -335,17 +335,22 @@ fn lower_continuations_annotated_with_plans(
             }
         }
     }
-    // Scalar-global-only programs have no portal route. A mixed S -> G call
-    // still needs nine private scratch lanes for nibble argument transport.
+    // A mixed S -> G call or dynamic experimental helper -> global crossing
+    // needs nibble scratch. The experimental flag alone must not reserve a
+    // route chunk in every ordinary activation.
     let boundary_nibbles = options.nibble_transfer
         && config.chunk_cells() >= GLOBAL_ROUTE_NIBBLE_CELLS
-        && program.continuations().iter().any(|continuation| {
+        && (program.continuations().iter().any(|continuation| {
             !fixed_functions.contains(&continuation.function())
                 && continuation
                     .terminator()
                     .callee()
                     .is_some_and(|callee| fixed_functions.contains(&callee))
-        });
+        }) || array_portal.as_ref().is_some_and(|plan| {
+            plan.accessors
+                .iter()
+                .any(|a| a.owner.is_none() && !fixed_functions.contains(&a.function))
+        }));
     let return_buffers = (options.bit_pc
         && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"))
     .then(|| return_buffer::ReturnBufferPlan::new(program));
@@ -360,8 +365,8 @@ fn lower_continuations_annotated_with_plans(
         )?;
         if let Some(plan) = &array_portal {
             for (function, layout) in &mut layouts {
-                layout.frame.compact_unused_array_portals(
-                    plan.dynamic_locals
+                layout.frame.set_local_array_portals(
+                    plan.legacy_locals
                         .get(function)
                         .unwrap_or(&Default::default()),
                 )?;

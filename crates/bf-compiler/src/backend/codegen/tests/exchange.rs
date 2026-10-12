@@ -545,6 +545,41 @@ fn experimental_array_portal_exchange_smoke() {
                             [211, value, value, 0, 77, input[0], input[1]],
                             "global={global}, cells={cells}, index={index}, options={options:?}"
                         );
+                        if !global
+                            && cells == 257
+                            && index == 256
+                            && !fixed
+                            && !digits
+                            && value == 255
+                        {
+                            // The new marker scans must retain exact logical
+                            // counters when recognized by the native runner.
+                            let rle = bf_interpreter::run_with_options(
+                                &source,
+                                &input,
+                                bf_interpreter::RunOptions {
+                                    unbounded_tape: true,
+                                    collect_stats: true,
+                                    disable_clear: true,
+                                    disable_scan: true,
+                                    disable_transfer: true,
+                                    disable_countdown: true,
+                                    disable_remote_transfer: true,
+                                    disable_compare: true,
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                            assert_eq!(rle.output, result.output);
+                            assert_eq!(
+                                rle.stats.executed_rle_instructions,
+                                result.stats.executed_rle_instructions
+                            );
+                            assert_eq!(
+                                rle.stats.executed_instructions,
+                                result.stats.executed_instructions
+                            );
+                        }
                     }
                 }
             }
@@ -823,6 +858,87 @@ void main() {
                 )
                 .unwrap();
                 assert_eq!(result.output, expected, "options={options:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn experimental_array_portal_local_workspace_coexists_with_aggregate_fallback() {
+    let source = r"struct Triple { cell a; cell b; cell c; }
+cell marker;
+void fixed(cell index) {
+    Triple[256] local;
+    Triple value;
+    value.a = 90; value.b = 91; value.c = 92;
+    marker = 3;
+    local[index] = value;
+    output(local[index].a);
+    local[index].b = 93;
+    Triple after = local[index];
+    output(after.a); output(after.b); output(after.c);
+    output(local[index].b);
+}
+void visit(cell depth, cell index) {
+    Triple[256] local;
+    Triple value;
+    value.a = depth + 10;
+    value.b = depth + 20;
+    value.c = depth + 30;
+    local[index] = value;
+    output(local[index].a);
+    local[index].b = depth + 40;
+    marker = depth;
+    if (depth != 0) { visit(depth - 1, index); }
+    Triple after = local[index];
+    output(after.a); output(after.b); output(after.c);
+    output(local[index].b);
+    local[index] = value;
+    output(local[index].b);
+}
+void main() { cell index = input(); fixed(index); visit(2, index); }
+";
+    let program = crate::lower_source(source).unwrap();
+    // Index 85 crosses the 256-cell page boundary inside a Triple. The
+    // scalar kernel temporarily borrows flags between aggregate accesses.
+    for index in [0, 85, 255] {
+        let input = [index];
+        let mut expected = Vec::new();
+        crate::run_continuations_with_io(
+            &program,
+            &mut &input[..],
+            &mut expected,
+            Default::default(),
+            |_| {},
+        )
+        .unwrap();
+        for static_frames in [false, true] {
+            for region_emission in [false, true] {
+                let options = AbiCodegenOptions {
+                    array_portal: true,
+                    static_frames,
+                    region_emission,
+                    nibble_transfer: true,
+                    anchor_bank: true,
+                    unlimited_tape: true,
+                    ..Default::default()
+                };
+                let bf = lower_continuations_with_codegen_options(&program, options).unwrap();
+                let mut source = Vec::new();
+                bf.write_compressed_source(&mut source).unwrap();
+                let result = bf_interpreter::run_with_options(
+                    &source,
+                    &input,
+                    bf_interpreter::RunOptions {
+                        unbounded_tape: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    result.output, expected,
+                    "index={index}, options={options:?}"
+                );
             }
         }
     }

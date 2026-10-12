@@ -584,3 +584,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-13: Rustの実験用array-portal内でREAD/WRITE/EXCHANGEのone-hot payloadと既知0 clear省略を採用（既定OFF・selfhost未変更）。page選択後にMODEを一度だけ展開しCall引数とpage搬送の増加を回避。bf8006f比自己入力RLE−0.002445%／−0.007850%、素BF−97,999／−105,064文字、stage2 byte一致、526 tests／clippy／fmt。評価: optimize_logs/RUST_ARRAY_PORTAL_ONE_HOT_EVALUATION_20261013.md。
 
 2026-10-13: Rust実験用array-portalで未使用local portal workspaceの拡大を修正し、固定helperの不要なnibble再分解を回避（既定OFF・selfhost未変更）。従来比RLE＋43.0%→＋1.65%／三option＋13.2%→＋6.66%、素BF−8.62%／−7.51%、native op＋0.20%／＋0.17%。直接stageは素BF約5割増で撤回。自己入力oracle一致、フラグOFF BF全byte一致、449 compiler tests／clippy／fmt。評価: optimize_logs/RUST_ARRAY_PORTAL_REGRESSION_EVALUATION_20261013.md。
+
+2026-10-13: Rust実験用array-portalのlocal request workspaceをアクセス中のhelperへ移し、callerのmode/zero常設slotと不要なroute予約を除去（既定OFF・selfhost未変更）。直前比自己入力RLE−20.34%／三option−1.10%、従来比−19.02%／＋5.48%、素BF−2.05%／−1.95%。mixed local Aggregate fallback・再帰・fixed配置・native/RLE count・oracle・OFF BF一致、451 compiler tests／clippy／fmt。評価: optimize_logs/RUST_ARRAY_PORTAL_TRANSIENT_FRAME_EVALUATION_20261013.md。

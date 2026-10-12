@@ -181,7 +181,10 @@ CLIと`AbiCodegenOptions::default()`でbit-PCを使う。selfhost compiler側の
 `--experimental-array-portal`（APIでは`AbiCodegenOptions::array_portal`）で、
 配列ごとのaccessorをread／write／exchangeで共有する試作を選べる。既定OFF、frontier bit-PC専用。
 通常のCallで小さいaccessor frameとcallerへの保存resume PCを用意し、
-配列先頭には別のreturn-entry PC、index workspace、request headerを各1 chunk予約する。
+global配列先頭には別のreturn-entry PC、index workspace、request headerを各1 chunk予約する。
+local配列はpayloadだけを常設し、アクセス中だけhelperのfree packet windowを作業領域として借りる。
+helperを通常Callで確保するため、作業領域は再帰するcallerのactivationへ追加しない。
+MODEと省略された引数の0もcalleeへ直接書き、callerに専用のmode／zeroセルを持たせない。
 selectorはdispatcherの選択括弧の外で共有し、その内部ではdispatcherを跨がない。
 
 入力は`RESTORE`、返却値は`VALUE`。readは`target → (VALUE, RESTORE)`、
@@ -192,15 +195,19 @@ payload leafは3つの破壊ifで処理する。page搬送とCall引数は従来
 消費済みtargetと未使用VALUEは0なので、最後のtransferで重複clearは行わない。
 動的accessorからglobalへnibble搬送するときはpage high／low、payload high／lowの順に
 破壊bit treeで選ぶ。固定accessorとlocalはbyte countdownを使い、不要な添字分解を避ける。
-rootのPCはpage移動に同行させず、帰路は2桁のpage番号で戻る。
+global rootのPCはpage移動に同行させず、帰路は2桁のpage番号で戻る。
+localではhelperにPCを保持する。複数pageは配列直前と選択pageのallocation headを一時的に0にし、
+配列内Scanで往復する。dispatcherを再開する前に元の1へ戻す。
 
-multi-cell Aggregate操作は既存protocolへ戻す。同じ配列で両経路を使えるよう、
-この試作では各pageにも3 metadata chunksを置く。callerのliveなABI返値は必要時だけ退避する。
-動的アクセスのないローカル構造体は従来の1 metadata chunkを維持し、再帰frameを広げない。
+multi-cell Aggregate操作は既存protocolへ戻す。globalでは各pageにも3 metadata chunksを置く。
+localで既存経路を併用する配列だけは従来の1 header/pageを残し、scalar resolverと配置を合わせる。
+その他のlocal aggregateにはheaderを置かない。callerのliveなABI返値は必要時だけ退避する。
+実験フラグだけを理由としたroute chunkの予約も行わず、既存portal／nibble搬送で必要な場合に限る。
 公開CIRの出力は変えず、CIR入力にもBF生成時の同じ試作を適用できる。
-現状はcompiler全体のRLEで不利なため、既定にはしない。
+compiler自己入力では従来比のRLEが通常設定で−19.02%、三option併用で＋5.48%なので、既定にはしない。
 [初版の構成](../../optimize_logs/RUST_ARRAY_PORTAL_CALL_EVALUATION_20261013.md)と
-[frame拡大の修正・再評価](../../optimize_logs/RUST_ARRAY_PORTAL_REGRESSION_EVALUATION_20261013.md)を参照。
+[frame拡大の修正・再評価](../../optimize_logs/RUST_ARRAY_PORTAL_REGRESSION_EVALUATION_20261013.md)、
+[作業領域の一時化](../../optimize_logs/RUST_ARRAY_PORTAL_TRANSIENT_FRAME_EVALUATION_20261013.md)を参照。
 
 ## 名前の近い処理
 

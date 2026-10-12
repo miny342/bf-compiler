@@ -57,9 +57,10 @@ impl AbiConfig {
         self.chunk_cells + 1
     }
 
-    /// Chunks occupied by array portal metadata. The experimental scalar
+    /// Chunks occupied by global array portal metadata. The experimental scalar
     /// protocol reserves PC/index/header at every page to share one geometry
     /// with the legacy aggregate fallback; otherwise bit PCs stay on the stack.
+    /// Local aggregate layouts select zero or one header separately.
     pub const fn portal_chunks(self) -> usize {
         if self.array_portal {
             3
@@ -236,6 +237,7 @@ pub struct FrameLayout {
 struct FrameAggregateLayout {
     descriptor: FrameAggregateDescriptor,
     config: AbiConfig,
+    portal_chunks: usize,
     base_chunk: usize,
     chunks: usize,
 }
@@ -304,11 +306,21 @@ impl FrameLayout {
                     aggregate: descriptor.id(),
                 });
             }
-            let chunks = aggregate_region_chunks(descriptor.cells(), config)?;
+            // Experimental global portals use three metadata chunks, but
+            // local arrays start as payload only. Legacy local users add their
+            // one-header geometry after the private portal plan is known.
+            let portal_chunks = if config.array_portal() {
+                0
+            } else {
+                config.portal_chunks()
+            };
+            let chunks =
+                aggregate_region_chunks_with_portals(descriptor.cells(), config, portal_chunks)?;
             let base_chunk = aggregate_chunks;
             aggregate_layouts.push(FrameAggregateLayout {
                 descriptor: *descriptor,
                 config,
+                portal_chunks,
                 base_chunk,
                 chunks,
             });
@@ -418,27 +430,37 @@ impl FrameLayout {
         self.return_buffer.is_some()
     }
 
-    /// Array-local portal workspace is only needed by aggregates addressed
-    /// dynamically. Plain local structs retain the ordinary one-chunk header;
-    /// widening every struct would increase all scans through recursive frames.
-    pub(crate) fn compact_unused_array_portals(
+    /// Scalar portals borrow transient helper workspace; their local arrays
+    /// contain only payload chunks. Multi-cell legacy accesses retain their
+    /// original single header per page, independently of global geometry.
+    pub(crate) fn set_local_array_portals(
         &mut self,
-        dynamic: &BTreeSet<FrameAggregateId>,
+        legacy: &BTreeSet<FrameAggregateId>,
     ) -> Result<(), FrameLayoutError> {
         let mut chunks = 0usize;
         for aggregate in &mut self.frame_aggregates {
-            if !dynamic.contains(&aggregate.descriptor.id()) {
-                aggregate.config = self.config.with_array_portal(false);
-            }
+            aggregate.config = self.config.with_array_portal(false);
+            aggregate.portal_chunks = usize::from(legacy.contains(&aggregate.descriptor.id()));
             aggregate.base_chunk = chunks;
-            aggregate.chunks =
-                aggregate_region_chunks(aggregate.descriptor.cells(), aggregate.config)?;
+            aggregate.chunks = aggregate_region_chunks_with_portals(
+                aggregate.descriptor.cells(),
+                aggregate.config,
+                aggregate.portal_chunks,
+            )?;
             chunks = chunks
                 .checked_add(aggregate.chunks)
                 .ok_or(FrameLayoutError::SizeOverflow)?;
         }
         self.frame_chunks = self.frame_chunks - self.aggregate_chunks + chunks;
         self.aggregate_chunks = chunks;
+        let minimum_tape_cells = self.minimum_main_tape_cells(0)?;
+        if minimum_tape_cells > TAPE_CELLS {
+            return Err(FrameLayoutError::FrameTooLarge {
+                frame_chunks: self.frame_chunks,
+                minimum_tape_cells,
+                tape_cells: TAPE_CELLS,
+            });
+        }
         debug_assert!(self.regions_do_not_overlap());
         Ok(())
     }
@@ -901,7 +923,8 @@ impl FrameLayout {
             });
         }
         Ok(self.aggregate_base_offset(aggregate)?
-            + aggregate_element_physical_offset(index, layout.config)? as isize)
+            + aggregate_element_offset_with_portals(index, layout.config, layout.portal_chunks)?
+                as isize)
     }
 
     /// Offset of a protocol field in an aligned aggregate portal.
@@ -1169,6 +1192,14 @@ pub(crate) fn aggregate_region_chunks(
     cells: usize,
     config: AbiConfig,
 ) -> Result<usize, FrameLayoutError> {
+    aggregate_region_chunks_with_portals(cells, config, config.portal_chunks())
+}
+
+fn aggregate_region_chunks_with_portals(
+    cells: usize,
+    config: AbiConfig,
+    portal_chunks: usize,
+) -> Result<usize, FrameLayoutError> {
     if cells == 0 {
         return Ok(0);
     }
@@ -1178,7 +1209,7 @@ pub(crate) fn aggregate_region_chunks(
         .map(|rounded| rounded / PAGE_CELLS)
         .ok_or(FrameLayoutError::SizeOverflow)?;
     pages
-        .checked_mul(config.portal_chunks())
+        .checked_mul(portal_chunks)
         .and_then(|portal_chunks| data_chunks.checked_add(portal_chunks))
         .ok_or(FrameLayoutError::SizeOverflow)
 }
@@ -1188,6 +1219,14 @@ pub(crate) fn aggregate_element_physical_offset(
     index: usize,
     config: AbiConfig,
 ) -> Result<usize, FrameLayoutError> {
+    aggregate_element_offset_with_portals(index, config, config.portal_chunks())
+}
+
+fn aggregate_element_offset_with_portals(
+    index: usize,
+    config: AbiConfig,
+    portal_chunks: usize,
+) -> Result<usize, FrameLayoutError> {
     let page = index / PAGE_CELLS;
     let within_page = index % PAGE_CELLS;
     let page_chunks = PAGE_CELLS
@@ -1195,11 +1234,11 @@ pub(crate) fn aggregate_element_physical_offset(
         .map(|rounded| rounded / config.chunk_cells())
         .ok_or(FrameLayoutError::SizeOverflow)?;
     let page_span = page_chunks
-        .checked_add(config.portal_chunks())
+        .checked_add(portal_chunks)
         .ok_or(FrameLayoutError::SizeOverflow)?;
     let chunk = page
         .checked_mul(page_span)
-        .and_then(|offset| offset.checked_add(config.portal_chunks()))
+        .and_then(|offset| offset.checked_add(portal_chunks))
         .and_then(|offset| offset.checked_add(within_page / config.chunk_cells()))
         .ok_or(FrameLayoutError::SizeOverflow)?;
     chunk
@@ -1368,25 +1407,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn array_portal_workspace_does_not_widen_plain_local_structs() {
+    fn array_portal_workspace_is_not_reserved_in_local_activations() {
         let config = AbiConfig::default()
             .with_bit_pc(true)
             .with_array_portal(true);
         let plain = FrameAggregateId::new(0);
         let dynamic = FrameAggregateId::new(1);
+        let legacy = FrameAggregateId::new(2);
         let descriptors = [
             FrameAggregateDescriptor::new(plain, 3),
             FrameAggregateDescriptor::new(dynamic, 257),
+            FrameAggregateDescriptor::new(legacy, 257),
         ];
         let mut frame = FrameLayout::with_aggregates(config, 8, &descriptors, 0).unwrap();
         let before = frame.frame_chunks();
         frame
-            .compact_unused_array_portals(&BTreeSet::from([dynamic]))
+            .set_local_array_portals(&BTreeSet::from([legacy]))
             .unwrap();
-        assert_eq!(frame.frame_chunks(), before - 2);
-        assert_eq!(frame.aggregate_chunk_count(plain), Ok(2));
-        assert_eq!(frame.aggregate_chunk_count(dynamic), Ok(23));
-        for (aggregate, geometry) in [(plain, config.with_array_portal(false)), (dynamic, config)] {
+        assert_eq!(frame.frame_chunks(), before + 2);
+        assert_eq!(frame.aggregate_chunk_count(plain), Ok(1));
+        assert_eq!(frame.aggregate_chunk_count(dynamic), Ok(17));
+        assert_eq!(frame.aggregate_chunk_count(legacy), Ok(19));
+        for (aggregate, portals) in [(plain, 0), (dynamic, 0), (legacy, 1)] {
             let base = frame.aggregate_base_offset(aggregate).unwrap();
             for index in 0..frame
                 .aggregate_layout(aggregate)
@@ -1396,11 +1438,31 @@ mod tests {
             {
                 assert_eq!(
                     frame.aggregate_element_offset(aggregate, index),
-                    Ok(base + aggregate_element_physical_offset(index, geometry).unwrap() as isize)
+                    Ok(base
+                        + aggregate_element_offset_with_portals(index, config, portals).unwrap()
+                            as isize)
                 );
             }
         }
         assert!(frame.regions_do_not_overlap());
+    }
+
+    #[test]
+    fn transient_array_workspace_does_not_reject_a_large_payload_frame() {
+        let config = AbiConfig::default()
+            .with_bit_pc(true)
+            .with_frontier(true)
+            .with_array_portal(true);
+        let aggregate = FrameAggregateId::new(0);
+        let descriptors = [FrameAggregateDescriptor::new(aggregate, 28_000)];
+        let mut frame = FrameLayout::with_aggregates(config, 0, &descriptors, 0).unwrap();
+        frame.set_local_array_portals(&BTreeSet::new()).unwrap();
+        assert_eq!(frame.aggregate_chunk_count(aggregate), Ok(1_750));
+        // Capacity must be checked again when legacy accesses add headers.
+        assert!(matches!(
+            frame.set_local_array_portals(&BTreeSet::from([aggregate])),
+            Err(FrameLayoutError::FrameTooLarge { .. })
+        ));
     }
 
     #[test]

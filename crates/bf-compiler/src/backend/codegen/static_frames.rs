@@ -298,8 +298,23 @@ impl<'a> AbiEmitter<'a> {
         let return_id = fixed.return_ids[&(return_to, callee)];
         let frame = self.layout(callee)?.frame.clone();
         let mut copies = Vec::new();
+        let constants = self
+            .array_portal
+            .and_then(|p| p.constants.get(&call).copied());
+        let mut constant_parameters = Vec::new();
         let mut remaining = HashMap::<Location, usize>::new();
-        for (&argument, &parameter) in arguments.iter().zip(function.parameter_locations()) {
+        for (parameter_index, (&argument, &parameter)) in arguments
+            .iter()
+            .zip(function.parameter_locations())
+            .enumerate()
+        {
+            if let Some(value) = constants.and_then(|c| c[parameter_index]) {
+                let ParameterLocation::Cell(slot) = parameter else {
+                    unreachable!("private portal constants are scalar parameters")
+                };
+                constant_parameters.push((frame.frame_offset(slot), value));
+                continue;
+            }
             if let ParameterLocation::Cell(slot) = parameter
                 && direct.is_some_and(|p| p.borrowed.contains(&Address::Frame(slot)))
             {
@@ -407,6 +422,12 @@ impl<'a> AbiEmitter<'a> {
         // where every field has a constant relative offset. Doing these stores
         // from a dynamic caller would scan its stack twice for EACH field/head.
         self.emit_context_to_global(callee_base, frame.context_chunks());
+        for (offset, value) in constant_parameters {
+            if value != 0 {
+                self.move_to(offset);
+                self.adjust(value);
+            }
+        }
         if direct.is_some_and(|p| p.frameless) {
             // Every return is directly resumed, so no dispatcher sees this
             // fixed context. Previous cleanup supplies its zeroed ABI scratch.

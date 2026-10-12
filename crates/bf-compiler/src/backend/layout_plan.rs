@@ -51,7 +51,7 @@ pub(crate) fn build_layouts_for_codegen(
         program,
         config,
         regions,
-        has_global_portal(program) || boundary_nibbles || config.array_portal(),
+        has_global_portal(program) || boundary_nibbles,
     )?;
     if inplace_compare {
         let mut operands: HashMap<FunctionId, BTreeSet<usize>> = HashMap::new();

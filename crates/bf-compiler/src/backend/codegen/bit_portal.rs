@@ -9,6 +9,7 @@ struct Group {
     cells: usize,
     digits: bool,
     kind: PortalAccessKind,
+    local_pages: bool,
 }
 
 impl AbiEmitter<'_> {
@@ -54,40 +55,51 @@ impl AbiEmitter<'_> {
         for digits in [false, true] {
             let mut gate_index = 0;
             for small in [true, false] {
-                let mut accessors = Vec::new();
-                for &accessor in &self.portal.accessors {
-                    if self.use_bit_portal_digits(accessor) == digits
-                        && (self.bit_portal_region_cells(accessor)? <= 256) == small
-                    {
-                        accessors.push(accessor);
-                    }
-                }
-                for chunk in accessors.chunks(128) {
-                    // Seven origin bits fit the portal's zero unwind fields.
-                    // Extreme numbers retain the bound-accessor fallback.
-                    let Some(&gate) = gates.get(gate_index) else {
-                        break;
-                    };
-                    gate_index += 1;
-                    let mut cells = 0;
-                    for &accessor in chunk {
-                        cells = cells.max(self.bit_portal_region_cells(accessor)?);
-                    }
-                    let first = chunk[0].kind;
-                    let kind = if chunk.iter().all(|a| a.kind == first) {
-                        first
-                    } else {
-                        PortalAccessKind::Runtime {
-                            exchange: chunk.iter().any(|a| a.kind == PortalAccessKind::Exchange),
+                for local_pages in [false, true] {
+                    let mut accessors = Vec::new();
+                    for &accessor in &self.portal.accessors {
+                        if self.use_bit_portal_digits(accessor) == digits
+                            && (self.bit_portal_region_cells(accessor)? <= 256) == small
+                            && (self.array_portal.is_some()
+                                && matches!(
+                                    accessor.bit_context.unwrap().0,
+                                    AggregateRegion::Frame(_)
+                                ))
+                                == local_pages
+                        {
+                            accessors.push(accessor);
                         }
-                    };
-                    groups.push(Group {
-                        gate,
-                        accessors: chunk.to_vec(),
-                        cells,
-                        digits,
-                        kind,
-                    });
+                    }
+                    for chunk in accessors.chunks(128) {
+                        // Seven origin bits fit the portal's zero unwind fields.
+                        // Extreme numbers retain the bound-accessor fallback.
+                        let Some(&gate) = gates.get(gate_index) else {
+                            break;
+                        };
+                        gate_index += 1;
+                        let mut cells = 0;
+                        for &accessor in chunk {
+                            cells = cells.max(self.bit_portal_region_cells(accessor)?);
+                        }
+                        let first = chunk[0].kind;
+                        let kind = if chunk.iter().all(|a| a.kind == first) {
+                            first
+                        } else {
+                            PortalAccessKind::Runtime {
+                                exchange: chunk
+                                    .iter()
+                                    .any(|a| a.kind == PortalAccessKind::Exchange),
+                            }
+                        };
+                        groups.push(Group {
+                            gate,
+                            accessors: chunk.to_vec(),
+                            cells,
+                            digits,
+                            kind,
+                            local_pages,
+                        });
+                    }
                 }
             }
         }
@@ -287,11 +299,16 @@ impl AbiEmitter<'_> {
             let previous = emitter.bit_portal_cells.replace(group.cells);
             let mut resolver = group.accessors[0];
             resolver.kind = group.kind;
+            let original_config = emitter.config;
+            if group.local_pages {
+                emitter.config = emitter.config.with_array_portal(false);
+            }
             let result = if group.digits {
                 emitter.emit_aggregate_digit_accessor(resolver)
             } else {
                 emitter.emit_aggregate_accessor(resolver)
             };
+            emitter.config = original_config;
             emitter.bit_portal_cells = previous;
             result?;
             emitter.with_profile_site(

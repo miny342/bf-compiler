@@ -307,8 +307,22 @@ impl<'a> AbiEmitter<'a> {
         // An aggregate parameter can overlap a later scalar parameter (or
         // vice versa). Only the first write is guaranteed to see a zero cell.
         let mut copies = Vec::new();
+        let constants = call.and_then(|call| self.array_portal?.constants.get(&call).copied());
+        let mut constant_parameters = Vec::new();
         let mut remaining = HashMap::<Location, usize>::new();
-        for (&argument, &(parameter, parameter_cells)) in arguments.iter().zip(&parameters) {
+        for (parameter_index, (&argument, &(parameter, parameter_cells))) in
+            arguments.iter().zip(&parameters).enumerate()
+        {
+            if let Some(value) = constants.and_then(|c| c[parameter_index]) {
+                let ParameterLocation::Cell(slot) = parameter else {
+                    unreachable!("private portal constants are scalar parameters")
+                };
+                constant_parameters.push((
+                    callee_context_delta + callee_frame.frame_offset(slot),
+                    value,
+                ));
+                continue;
+            }
             for index in 0..parameter_cells.unwrap_or(1) {
                 let address = match argument {
                     ValueOperand::Cell(address) => address,
@@ -349,6 +363,14 @@ impl<'a> AbiEmitter<'a> {
                 self.move_location_to_zero(src, dst);
             } else {
                 self.copy_locations_to_zeroed_destination(src, dst, restore);
+            }
+        }
+        // Portal mode and absent operands are compile-time constants. Write
+        // them after snapshots, without allocating permanent caller locals.
+        for (offset, value) in constant_parameters {
+            if value != 0 {
+                self.move_to(offset);
+                self.adjust(value);
             }
         }
 

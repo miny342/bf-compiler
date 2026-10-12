@@ -1,8 +1,12 @@
 //! Experimental scalar portals. The backend's private call descriptors keep
 //! ordinary return packets and return lanes; they are never exported as CIR.
-//! Array roots reserve PC | index workspace | request header. The resolver
-//! runs after the main dispatch brackets close, preserving the root PC.
+//! Global array roots reserve PC | index workspace | request header. Local
+//! arrays instead borrow the helper's free packet window during the access.
+//! Resolvers run after the main dispatch brackets close, preserving the PC.
 use super::*;
+
+#[path = "array_portal_local.rs"]
+mod local;
 
 const PENDING: isize = 35;
 const MODE: isize = 36;
@@ -44,7 +48,8 @@ pub(super) struct Accessor {
 pub(super) struct Plan {
     pub program: ContinuationProgram,
     pub accessors: Vec<Accessor>,
-    pub dynamic_locals: HashMap<FunctionId, std::collections::BTreeSet<crate::FrameAggregateId>>,
+    pub legacy_locals: HashMap<FunctionId, std::collections::BTreeSet<crate::FrameAggregateId>>,
+    pub constants: HashMap<ContinuationId, [Option<u8>; 4]>,
 }
 
 struct Request {
@@ -143,8 +148,11 @@ fn request(t: &Terminator) -> Option<Request> {
 
 impl Plan {
     pub fn new(original: &ContinuationProgram) -> Result<Self, AbiCodegenError> {
-        let mut dynamic_locals = HashMap::<_, std::collections::BTreeSet<_>>::new();
+        let mut legacy_locals = HashMap::<_, std::collections::BTreeSet<_>>::new();
         for c in original.continuations() {
+            if request(c.terminator()).is_some() {
+                continue;
+            }
             let region = match *c.terminator() {
                 Terminator::ArrayLoad { array, .. } | Terminator::ArrayStore { array, .. } => array,
                 Terminator::AggregateLoad { source, .. } => source,
@@ -153,13 +161,13 @@ impl Plan {
                 _ => continue,
             };
             if let AggregateRegion::Frame(a) = region {
-                dynamic_locals.entry(c.function()).or_default().insert(a);
+                legacy_locals.entry(c.function()).or_default().insert(a);
             }
         }
         let mut functions = original.functions().to_vec();
         let mut continuations = Vec::new();
         let mut accessors = Vec::<Accessor>::new();
-        let mut temporaries = HashMap::new();
+        let mut constants = HashMap::new();
         let mut saved_values = HashMap::new();
         let lifetime = lifetime::Plan::new(original);
         let mut slots = functions
@@ -281,15 +289,6 @@ impl Plan {
                 ));
                 a
             };
-            let &mut (mode, zero) = temporaries.entry(c.function()).or_insert_with(|| {
-                let count = slots.get_mut(&c.function()).unwrap();
-                let result = (
-                    Address::Frame(FrameSlot::new(*count)),
-                    Address::Frame(FrameSlot::new(*count + 1)),
-                );
-                *count += 2;
-                result
-            });
             let preserve_value = r.output != Some(Address::AbiValue)
                 && !lifetime.terminal_dead(c.id(), Address::AbiValue);
             let saved = preserve_value.then(|| {
@@ -307,18 +306,26 @@ impl Plan {
                     dst: saved,
                 });
             }
-            body.push(FrameInstruction::Set {
-                dst: mode,
-                value: r.mode,
-            });
-            body.push(FrameInstruction::Set {
-                dst: zero,
-                value: 0,
-            });
+            constants.insert(
+                c.id(),
+                [
+                    None,
+                    r.high.is_none().then_some(0),
+                    Some(r.mode),
+                    r.input.is_none().then_some(0),
+                ],
+            );
             let resume = allocate()?;
-            let args = [r.low, r.high.unwrap_or(zero), mode, r.input.unwrap_or(zero)]
-                .map(ValueOperand::Cell)
-                .to_vec();
+            // Private CIR needs typed operands, while native call emission
+            // writes these constant parameters directly into the callee.
+            let args = [
+                r.low,
+                r.high.unwrap_or(r.low),
+                r.low,
+                r.input.unwrap_or(r.low),
+            ]
+            .map(ValueOperand::Cell)
+            .to_vec();
             continuations.push(
                 Continuation::new(
                     c.id(),
@@ -374,7 +381,8 @@ impl Plan {
         Ok(Self {
             program,
             accessors,
-            dynamic_locals,
+            legacy_locals,
+            constants,
         })
     }
 }
@@ -385,15 +393,8 @@ impl AbiEmitter<'_> {
             AggregateRegion::Global(g) => {
                 Location::Global(self.static_layout.aggregate_base_head(g)?)
             }
-            AggregateRegion::Frame(aggregate) => {
-                let owner = a.owner.unwrap();
-                let offset = self.layout(owner)?.frame.aggregate_base_offset(aggregate)?;
-                if let Some(base) = self.fixed.and_then(|p| p.contexts.get(&owner)) {
-                    Location::Global((*base as isize + offset) as usize)
-                } else {
-                    let size = self.layout(a.function)?.frame.frame_chunks() * self.config.stride();
-                    Location::Relative(offset - size as isize)
-                }
+            AggregateRegion::Frame(_) => {
+                unreachable!("local portals use transient helper workspace")
             }
             AggregateRegion::Outbox => unreachable!(),
         })
@@ -405,6 +406,9 @@ impl AbiEmitter<'_> {
             .and_then(|p| p.contexts.get(&a.function))
             .copied();
         self.frontier_origin = true;
+        if a.owner.is_some() {
+            return self.array_local_enter(a);
+        }
         let root = self.array_portal_base(a)?;
         self.with_profile_site(
             "abi",
@@ -467,16 +471,8 @@ impl AbiEmitter<'_> {
                     Location::Relative(p) => e.migrate_context(p),
                 }
                 e.fixed_context = None;
-                if a.owner.is_some() {
-                    // Local aggregate heads normally belong to the activation.
-                    // Temporarily make the main dispatch's unwind window zero.
-                    e.clear(17);
-                    e.clear(34);
-                }
-                if a.owner.is_none() {
-                    e.move_to(0);
-                    e.adjust(1);
-                }
+                e.move_to(0);
+                e.adjust(1);
                 e.set_bit_code_to_zero(Location::Relative(0), a.resume);
                 e.set(PENDING, if digits { 2 } else { 1 });
                 e.move_to(0);
@@ -486,6 +482,9 @@ impl AbiEmitter<'_> {
     }
 
     pub(super) fn emit_array_portal_resume(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
+        if a.owner.is_some() {
+            return self.array_local_resume(a);
+        }
         let context = self
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
@@ -497,15 +496,7 @@ impl AbiEmitter<'_> {
             "array-local return",
             |e| {
                 let root = e.array_portal_base(a)?;
-                // The root PC was consumed. Reinstate all three local heads;
-                // globals keep their root PC head zero between requests.
-                if a.owner.is_some() {
-                    for head in [0, 17, 34] {
-                        e.move_to(head);
-                        e.adjust(1);
-                    }
-                    e.move_to(0);
-                }
+                // The global root PC and its head were consumed by dispatch.
                 e.fixed_context = context;
                 let dst = e.layout(a.function)?.frame.frame_offset(FrameSlot::new(4));
                 match root {
@@ -540,6 +531,7 @@ impl AbiEmitter<'_> {
         self.array_portal?
             .accessors
             .iter()
+            .filter(|a| a.owner.is_none())
             .filter(|a| {
                 (self.nibble_transfer
                     && matches!(a.region, AggregateRegion::Global(_))
@@ -556,7 +548,7 @@ impl AbiEmitter<'_> {
         let has_bytes = self.array_portal_max_cells(false).is_some();
         let has_digits = self.array_portal_max_cells(true).is_some();
         if !has_bytes && !has_digits {
-            return Ok(());
+            return self.emit_array_local_kernel();
         }
         self.fixed_context = None;
         self.frontier_origin = true;
@@ -595,7 +587,7 @@ impl AbiEmitter<'_> {
         })?;
         self.emit_loop(body);
         self.move_to(0);
-        Ok(())
+        self.emit_array_local_kernel()
     }
 
     fn emit_array_portal_resolver(&mut self, digits: bool) -> Result<(), AbiCodegenError> {
