@@ -362,7 +362,7 @@ fn portal_high_zero_test_preserves_every_byte_and_all_live_protocol_fields() {
 }
 
 #[test]
-fn compact_boolean_vector_transfer_preserves_guards_and_logical_counters() {
+fn boolean_vector_transfer_preserves_guards_and_logical_counters() {
     let program = crate::lower_source("void main() {}").unwrap();
     let config = AbiConfig::default();
     let layouts = build_layouts(&program, config).unwrap();
@@ -371,7 +371,7 @@ fn compact_boolean_vector_transfer_preserves_guards_and_logical_counters() {
     let patterns = [0, 0xffff, 0xaaaa, 0x5555, 0x8001, 0x00ff, 0xff00]
         .into_iter()
         .chain((0..16).map(|i| 1_u16 << i));
-    for delta in [-323, -64, 64, 323] {
+    for delta in [-16_385isize, -16_384, -323, -64, 64, 323, 16_384, 16_385] {
         for pattern in patterns.clone() {
             let mut emitter = AbiEmitter::new(
                 &program,
@@ -381,7 +381,7 @@ fn compact_boolean_vector_transfer_preserves_guards_and_logical_counters() {
                 config,
                 ProfileGranularity::Abi,
             );
-            emitter.migrate_context(400);
+            emitter.migrate_context(delta.unsigned_abs() as isize + 64);
             for i in 0..16 {
                 emitter.set(18 + i, ((pattern >> i) & 1) as u8);
             }
@@ -404,15 +404,18 @@ fn compact_boolean_vector_transfer_preserves_guards_and_logical_counters() {
                     });
                 }
             }
-            let source =
+            let program =
                 optimize_annotated_bf(&AnnotatedBfProgram::new(emitter.output, emitter.sites))
-                    .to_source();
+                    .into_plain();
+            let mut source = Vec::new();
+            program.write_compressed_source(&mut source).unwrap();
             let run = |rle| {
                 bf_interpreter::run_with_options(
-                    source.as_bytes(),
+                    &source,
                     &[],
                     bf_interpreter::RunOptions {
                         collect_stats: true,
+                        unbounded_tape: true,
                         disable_clear: rle,
                         disable_scan: rle,
                         disable_transfer: rle,

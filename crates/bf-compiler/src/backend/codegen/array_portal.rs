@@ -15,6 +15,9 @@ mod shared;
 #[path = "array_portal_bits.rs"]
 mod bits;
 
+#[path = "array_portal_bytes.rs"]
+mod bytes;
+
 #[path = "array_portal_caller.rs"]
 mod caller;
 
@@ -596,9 +599,15 @@ impl AbiEmitter<'_> {
             if digits {
                 "caller bits to retained bit index"
             } else {
-                "byte input to retained bit index"
+                "byte index countdown"
             },
-            |e| e.array_portal_bits(digits),
+            |e| {
+                if digits {
+                    e.array_portal_bits()
+                } else {
+                    e.array_portal_bytes()
+                }
+            },
         )
     }
 

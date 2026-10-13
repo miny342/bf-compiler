@@ -1,6 +1,6 @@
 //! Keep the 16-bit index in the existing page workspace through navigation.
-//! Only byte/digit input conversion counts down; selection and the return path
-//! consume Boolean cells. Page zero's resume packet is never borrowed.
+//! Caller conversion counts down; selection and the return path consume
+//! Boolean cells. Page zero's resume packet is never borrowed.
 use super::*;
 
 const INDEX: isize = 18;
@@ -8,20 +8,15 @@ const PAGE_BITS: isize = INDEX + 8;
 const SAVED_BITS: isize = LOW;
 
 impl AbiEmitter<'_> {
-    fn array_portal_decode_bits(&mut self, source: isize, first: isize, width: usize) {
-        // The countdown depth determines every bit transition at compile
-        // time. Emit those constant +/-1 updates without runtime carry scans.
-        self.decompose_zeroed_bits(source, first, width);
-        self.move_to(0);
-    }
-
     fn array_portal_carry_bits(&mut self, delta: isize, value: bool, first: isize) {
         if delta == 0 {
             return;
         }
         let carried: &[isize] = if value { &[VALUE] } else { &[MODE, RESTORE] };
         for &cell in carried {
-            self.move_value(cell, cell + delta);
+            // Every page lane is zero until this request arrives; the return
+            // trip revisits cells consumed on the outward trip.
+            self.move_static_value(cell, cell + delta, 1);
         }
         let remaining = match (value, first) {
             // The selected high digit is already consumed; carry payload and
@@ -84,18 +79,13 @@ impl AbiEmitter<'_> {
         Ok(())
     }
 
-    pub(super) fn array_portal_bits(&mut self, digits: bool) -> Result<(), AbiCodegenError> {
-        let maximum_cells = self.array_portal_max_cells(digits).unwrap();
+    pub(super) fn array_portal_bits(&mut self) -> Result<(), AbiCodegenError> {
+        let maximum_cells = self.array_portal_max_cells(true).unwrap();
         let maximum_page = (maximum_cells - 1) / 256;
         let page = aggregate_page_portal_offset(1, self.config)? as isize;
         // Live incoming bits were staged before the root, away from old
         // dispatcher guards. Move them only after those brackets have closed.
-        if digits {
-            self.move_boolean_vector(-17, 16, 35);
-        } else {
-            self.array_portal_decode_bits(HIGH, PAGE_BITS, 8);
-            self.array_portal_decode_bits(LOW, INDEX, 8);
-        }
+        self.move_boolean_vector(-17, 16, 35);
         if maximum_page >= 16 {
             self.array_portal_bit_page(PAGE_BITS + 4, (maximum_page / 16) as u8, 16 * page, false)?;
         }

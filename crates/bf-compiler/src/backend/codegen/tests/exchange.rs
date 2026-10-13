@@ -1,5 +1,90 @@
 use super::*;
 
+#[test]
+fn scalar_portal_repeated_page_roundtrips_preserve_neighbours_and_counters() {
+    let program = crate::lower_source(
+        "cell[256][256] arena;
+         void main() {
+             arena[0][0] = 53;
+             arena[255][255] = 107;
+             while (input()) {
+                 cell page = input(); cell slot = input(); cell value = input();
+                 arena[page][slot] = value;
+                 output(arena[page][slot]);
+                 arena[page][slot] += 1;
+                 output(arena[page][slot]);
+                 output(page); output(slot);
+             }
+             output(arena[0][0]); output(arena[255][255]);
+         }",
+    )
+    .unwrap();
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for page in [0u8, 1, 15, 16, 17, 127, 128, 254, 255]
+        .into_iter()
+        .chain([255, 128, 16, 15, 0])
+    {
+        let slot = page.wrapping_mul(137).wrapping_add(42);
+        let value = page.wrapping_mul(73);
+        input.extend([1, page, slot, value]);
+        expected.extend([value, value.wrapping_add(1), page, slot]);
+    }
+    input.push(0);
+    expected.extend([53, 107]);
+    for bit_pc in [false, true] {
+        for array_portal in [false, true] {
+            if array_portal && !bit_pc {
+                continue;
+            }
+            for static_frames in [false, true] {
+                for extras in [false, true] {
+                    let options = AbiCodegenOptions {
+                        bit_pc,
+                        array_portal,
+                        static_frames,
+                        nibble_transfer: extras,
+                        anchor_bank: extras,
+                        unlimited_tape: true,
+                        ..Default::default()
+                    };
+                    let bf = lower_continuations_with_codegen_options(&program, options).unwrap();
+                    let mut source = Vec::new();
+                    bf.write_compressed_source(&mut source).unwrap();
+                    let mut counts = None;
+                    for disabled in [false, true] {
+                        let run = bf_interpreter::run_with_options(
+                            &source,
+                            &input,
+                            bf_interpreter::RunOptions {
+                                collect_stats: true,
+                                unbounded_tape: true,
+                                disable_clear: disabled,
+                                disable_scan: disabled,
+                                disable_transfer: disabled,
+                                disable_countdown: disabled,
+                                disable_remote_transfer: disabled,
+                                disable_compare: disabled,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        assert_eq!(run.output, expected, "{options:?}, RLE={disabled}");
+                        let actual = (
+                            run.stats.executed_rle_instructions,
+                            run.stats.executed_instructions,
+                        );
+                        if let Some(previous) = counts {
+                            assert_eq!(actual, previous, "{options:?}");
+                        }
+                        counts = Some(actual);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn exchange_program(global: bool, cells: usize, index: usize) -> ContinuationProgram {
     let main = FunctionId::new(0);
     let aggregate = crate::FrameAggregateId::new(0);

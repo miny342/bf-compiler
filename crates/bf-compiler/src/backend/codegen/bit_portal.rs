@@ -316,7 +316,7 @@ impl AbiEmitter<'_> {
                 "abi.portal.shared.return",
                 "shared resolver return",
                 |e| {
-                    e.set_abi_field(AbiField::Branch, 1)?;
+                    e.add_abi_field(AbiField::Branch, 1)?;
                     e.emit_bit_portal_return_level(&group.accessors, 0)?;
                     e.move_to(0);
                     if !e.config.frontier() {

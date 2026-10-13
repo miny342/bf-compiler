@@ -222,7 +222,8 @@ impl<'a> AbiEmitter<'a> {
         });
         self.emit_loop(body);
         self.move_location_to_context(src);
-        self.move_location(restore, src);
+        // The first transfer consumed src, so restoring it never needs a clear.
+        self.move_location_to_zero(restore, src);
     }
 
     /// Copy one static byte into the current frame without crossing the live
@@ -503,9 +504,20 @@ impl<'a> AbiEmitter<'a> {
     /// The cell just after the source must also be zero. Biasing each source
     /// by one lets the outer loop advance over zero bits; a 255 sentinel wraps
     /// to zero at the end. Both the source and sentinel are zero on exit.
-    /// This emits only one pair of long moves regardless of vector length.
+    /// Short transfers use individual loops: zero bits skip immediately and
+    /// native transfer folding stays available. Long transfers share one pair
+    /// of moves regardless of vector length to bound emitted BF size.
     pub(super) fn move_boolean_vector(&mut self, first: isize, len: usize, delta: isize) {
         debug_assert!(len > 0 && delta.unsigned_abs() > len);
+        // The 4K/16K experiments saved nearly the same RLE; 16K also covers
+        // short high-page jumps without multiplying distant caller moves.
+        if delta.unsigned_abs() <= 16_384 {
+            for i in 0..len as isize {
+                self.move_static_value(first + i, first + i + delta, 1);
+            }
+            self.move_to(0);
+            return;
+        }
         let sentinel = first + len as isize;
         self.move_to(sentinel);
         self.adjust(255);
@@ -757,6 +769,12 @@ impl<'a> AbiEmitter<'a> {
     pub(super) fn copy(&mut self, src: isize, dst: isize, restore: isize) {
         self.clear(dst);
         self.clear(restore);
+        self.copy_to_zeroed(src, dst, restore);
+    }
+
+    /// Copy into zero destination/scratch cells and consume the scratch again.
+    /// The first transfer empties src, so its restoration needs no clear.
+    pub(super) fn copy_to_zeroed(&mut self, src: isize, dst: isize, restore: isize) {
         self.move_to(src);
         let body = self.capture_infallible(|emitter| {
             emitter.adjust(255);
@@ -767,7 +785,7 @@ impl<'a> AbiEmitter<'a> {
             emitter.move_to(src);
         });
         self.emit_loop(body);
-        self.move_value(restore, src);
+        self.move_static_value(restore, src, 1);
         self.move_to(0);
     }
 

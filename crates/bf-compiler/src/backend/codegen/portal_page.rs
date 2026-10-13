@@ -193,7 +193,8 @@ impl<'a> AbiEmitter<'a> {
         carried: &[AbiField],
     ) -> Result<(), AbiCodegenError> {
         let maximum = self.page_digit_limit(delta)?;
-        self.set_abi_field(AbiField::Branch, 1)?;
+        // Entered from a consumed page gate, or a consumed previous selector.
+        self.add_abi_field(AbiField::Branch, 1)?;
         self.emit_page_portal_jump_level(counter, delta, carried, maximum, 0)
     }
 
@@ -262,7 +263,9 @@ impl<'a> AbiEmitter<'a> {
         delta: isize,
     ) -> Result<(), AbiCodegenError> {
         let field = self.current_abi_offset(field)?;
-        self.move_value(field, delta + field);
+        // Only one uninterrupted request occupies page headers. Outward
+        // transfers empty the origin; returns revisit those emptied lanes.
+        self.move_static_value(field, delta + field, 1);
         Ok(())
     }
 }

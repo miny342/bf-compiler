@@ -594,3 +594,9 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-13: Rust実験array-portalでuniformな固定callerの引数を共有entryから直接pullし、返値をoutgoing laneへ直結（既定OFF・selfhost未変更）。実験版比RLE−2.140%／三option−6.623%、整理済み従来比−0.099%／−0.319%。従来比素BF＋1.688%／＋0.507%、native op＋0.462%／＋0.330%。oracle／OFF BF一致、alias・fixed/dynamic・native/RLE count・532 workspace tests／clippy。評価: optimize_logs/RUST_ARRAY_PORTAL_SHARED_PULL_EVALUATION_20261013.md。
 
 2026-10-13: Rust通常nibble搬送（実験OFFも対象）をslide＋packingからlow/high直接静的countdownへ変更、距離32超だけscratchへstage。自己入力RLE−1.674%、native op−8.498%、展開BF＋3.318%、pointer不変、圧縮BF本体7.03→19.57MBの費用あり。既存nibbleフラグ内、通常OFF BF／oracle一致、535 tests／clippy。selfhost未移植。評価: optimize_logs/RUST_NIBBLE_STATIC_DECOMPOSITION_EVALUATION_20261013.md。
+
+2026-10-13: Rustの共通copy復元、1-cell read scratch、page間搬送とresolver終了時の既知0 clearを省略して既定採用。従来portal自己入力RLE−0.175%／三option−0.269%、native op−2.404%／−1.531%、BF−1.595%／−1.327%、pointer不変。selfhost未移植、536 tests／clippy／oracle。評価: optimize_logs/RUST_SCALAR_PORTAL_NATIVE_RLE_EVALUATION_20261013.md。
+
+2026-10-13: Rust実験array-portalのnibble OFFはbyte／numeric page digitsを保持しcountdownで選択、ONはcaller bit＋btreeを維持。通常自己入力native op−31.696%／RLE＋0.874%、BF−0.375%、frame不変。backend切替flagは維持、selfhost未移植。評価: optimize_logs/RUST_SCALAR_PORTAL_NATIVE_RLE_EVALUATION_20261013.md。
+
+2026-10-13: Rust Boolean搬送を16K以内で個別zero-target transfer、遠距離は共有compact loopへ。実験＋nibble内の全変更比自己入力RLE−1.145%／native op−2.121%／BF−0.601%、frame不変、境界・native/RLE counter一致。新規flagなし、selfhost未移植。評価: optimize_logs/RUST_SCALAR_PORTAL_NATIVE_RLE_EVALUATION_20261013.md。

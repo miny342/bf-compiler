@@ -134,7 +134,7 @@ impl AbiEmitter<'_> {
             "abi.portal.payload.nibbles",
             "two nibble payload selector",
             |e| {
-                e.set_abi_field(AbiField::Branch, 1)?;
+                e.add_abi_field(AbiField::Branch, 1)?;
                 e.emit_payload_high_nibble(0, maximum, kind)
             },
         )

@@ -790,17 +790,16 @@ impl<'a> AbiEmitter<'a> {
         // resolver, which moves only the request fields between page-local
         // protocol prefixes.
         self.emit_direct_or_page_accessor(accessor.kind)?;
-        for field in [
-            AbiField::Index,
-            AbiField::Condition,
-            AbiField::Restore,
-            AbiField::Branch,
-            AbiField::Scratch0,
-            AbiField::Scratch1,
-            AbiField::Scratch2,
-            AbiField::Scratch3,
-        ] {
-            self.clear_abi_field(field)?;
+        // Index/page selectors and their gates are consumed, copies drain
+        // their restore lane, and the direct test consumes Scratch1. Retain
+        // the explicit phase-gate reset and drain any unused high byte.
+        self.clear_abi_field(AbiField::Condition)?;
+        if self
+            .bit_portal_cells
+            .is_some_and(|cells| cells <= PAGE_CELLS)
+        {
+            // The bound direct path never examines an incoming high byte.
+            self.clear_abi_field(AbiField::Scratch0)?;
         }
         Ok(())
     }
@@ -886,7 +885,8 @@ impl<'a> AbiEmitter<'a> {
             "abi.portal.payload.direct",
             "direct payload countdown",
             |emitter| {
-                emitter.set_abi_field(AbiField::Branch, 1)?;
+                // The enclosing direct/page gate has already been consumed.
+                emitter.add_abi_field(AbiField::Branch, 1)?;
                 emitter.emit_direct_payload_countdown_level(0, maximum, kind)
             },
         )
@@ -941,10 +941,12 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         debug_assert!(payload != value && payload != scratch && value != scratch);
         match kind {
-            PortalAccessKind::Load => self.copy(payload, value, scratch),
+            // Value starts zero on reads. Scratch2 was the zero-test guard
+            // or a consumed page digit, and all requests drain it on return.
+            PortalAccessKind::Load => self.copy_to_zeroed(payload, value, scratch),
             PortalAccessKind::Store => self.move_value(value, payload),
             PortalAccessKind::Exchange => {
-                self.move_value(payload, scratch);
+                self.move_static_value(payload, scratch, 1);
                 // Both destinations are zero from their preceding move. The
                 // mailbox has to be emptied before the old payload can enter.
                 self.move_static_value(value, payload, 1);
@@ -976,7 +978,7 @@ impl<'a> AbiEmitter<'a> {
                     self.move_to(read);
                     let load = self.capture_infallible(|e| {
                         e.adjust(255);
-                        e.copy(payload, value, scratch);
+                        e.copy_to_zeroed(payload, value, scratch);
                         e.move_to(read);
                     });
                     self.emit_loop(load);
