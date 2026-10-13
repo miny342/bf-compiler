@@ -6,6 +6,7 @@
 
 | 案 | 判断 | 根拠と制約 |
 |---|---|---|
+| Rust実験array portalのcaller bit引数・共有搬送 | 採用（実験＋nibble内、既定OFF） | callerでlow/highをbit分解し、helper bufferからarrayへ共有搬送。byte再合成／resolver再分解を省略。6953f5a比RLE-4.029%／展開BF-6.951%、native op＋4.377%。通常caller frame不変、helper＋1chunk・root-only ingress＋1chunk。slide分解はRLE増で非採用、静的countdownを使用。selfhost未変更。[評価](optimize_logs/RUST_ARRAY_PORTAL_CALLER_BITS_EVALUATION_20261013.md)。 |
 | Rust実験array portalの16bit index／compact vector搬送 | 採用（実験フラグ内、既定OFF） | resolver到着後だけbyte/digitを一度bit化し、page/帰路をbtree化。countdown深さでbit更新を定数化、既存3chunkを再利用。直前比自己入力RLE−0.917%／三option−2.974%、展開BF−0.654%／−0.525%、frame/pointer不変。native op＋43.16%／＋28.12%のため既定化せず、selfhost未変更。[評価](optimize_logs/RUST_ARRAY_PORTAL_BIT_INDEX_EVALUATION_20261013.md)。 |
 | Rustの破壊的選択BFの共通化 | 採用（codegen整理、命令数不変） | bit木とcountdownの骨格のみ共有し、ABI・葉・navigation・範囲外処理・profileは個別に保持。48条件とcompiler byte/bitでBF・profile map・論理/native counter一致、selfhost本体は変更なし。[記録](optimize_logs/RUST_DESTRUCTIVE_SELECTION_REFACTOR_20261011.md)。 |
 | Rust dispatcherの疎PC用fallback除去 | 採用（Rust backend整理） | high-byte pageとpage内low byteの非連続表は内部ABIエラー。等値scan・空きcase・専用copy helperを削除し、密なcompilerのbyte/bit BFを旧版と照合。残存fallbackは容量・最適化条件別に記録。[記録](optimize_logs/RUST_DISPATCH_FALLBACK_AUDIT_20261011.md)。 |

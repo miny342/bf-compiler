@@ -313,6 +313,9 @@ impl<'a> AbiEmitter<'a> {
             .zip(function.parameter_locations())
             .enumerate()
         {
+            if parameter_index < 2 && self.array_portal_caller_bits(callee) {
+                continue;
+            }
             if let Some(value) = constants.and_then(|c| c[parameter_index]) {
                 let ParameterLocation::Cell(slot) = parameter else {
                     unreachable!("private portal constants are scalar parameters")

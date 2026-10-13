@@ -24,6 +24,7 @@ pub struct StaticLayout {
     config: AbiConfig,
     globals: Vec<GlobalLayout>,
     scalar_cells: usize,
+    aggregate_ingress_cells: usize,
     remote_copy_scratch_start: Option<usize>,
     anchor_head: usize,
     anchor_bank_base: usize,
@@ -62,14 +63,14 @@ impl StaticLayout {
         config: AbiConfig,
         descriptors: &[GlobalDescriptor],
     ) -> Result<Self, StaticLayoutError> {
-        Self::new_with_capacity_check(config, descriptors, true, false)
+        Self::new_with_capacity_check(config, descriptors, true, false, false)
     }
 
     pub(crate) fn new_unbounded(
         config: AbiConfig,
         descriptors: &[GlobalDescriptor],
     ) -> Result<Self, StaticLayoutError> {
-        Self::new_with_capacity_check(config, descriptors, false, false)
+        Self::new_with_capacity_check(config, descriptors, false, false, false)
     }
 
     pub(crate) fn new_with_anchor_bank(
@@ -77,7 +78,19 @@ impl StaticLayout {
         descriptors: &[GlobalDescriptor],
         check_capacity: bool,
     ) -> Result<Self, StaticLayoutError> {
-        Self::new_with_capacity_check(config, descriptors, check_capacity, true)
+        Self::new_with_capacity_check(config, descriptors, check_capacity, true, false)
+    }
+
+    /// A root-only ingress chunk keeps live index bits outside the main
+    /// dispatcher's zero landing window. It does not enlarge page strides or
+    /// any function activation, and is consumed before page navigation.
+    pub(crate) fn new_with_array_portal_ingress(
+        config: AbiConfig,
+        descriptors: &[GlobalDescriptor],
+        check_capacity: bool,
+        anchor_bank: bool,
+    ) -> Result<Self, StaticLayoutError> {
+        Self::new_with_capacity_check(config, descriptors, check_capacity, anchor_bank, true)
     }
 
     fn new_with_capacity_check(
@@ -85,6 +98,7 @@ impl StaticLayout {
         descriptors: &[GlobalDescriptor],
         check_capacity: bool,
         anchor_bank: bool,
+        portal_ingress: bool,
     ) -> Result<Self, StaticLayoutError> {
         validate_descriptors(descriptors)?;
 
@@ -109,6 +123,11 @@ impl StaticLayout {
         // bases move. With D=16, the near-anchor group holds up to 16 cells.
         aggregates.sort_by_key(|(_, cells)| *cells <= config.chunk_cells());
         for (descriptor, cells) in aggregates {
+            if portal_ingress && cells > 0 {
+                next_head = next_head
+                    .checked_add(config.stride())
+                    .ok_or(StaticLayoutError::SizeOverflow)?;
+            }
             let chunks = aggregate_region_chunks(cells, config)
                 .map_err(|_| StaticLayoutError::SizeOverflow)?;
             let physical_cells = chunks
@@ -158,6 +177,7 @@ impl StaticLayout {
             config,
             globals,
             scalar_cells,
+            aggregate_ingress_cells: if portal_ingress { config.stride() } else { 0 },
             remote_copy_scratch_start,
             anchor_head: next_head,
             anchor_bank_base,
@@ -236,7 +256,9 @@ impl StaticLayout {
             .filter_map(|global| match global {
                 GlobalLayout::Aggregate {
                     cells, base_head, ..
-                } if *cells > 0 && *cells <= self.config.chunk_cells() => Some(*base_head),
+                } if *cells > 0 && *cells <= self.config.chunk_cells() => {
+                    Some(*base_head - self.aggregate_ingress_cells)
+                }
                 _ => None,
             })
             .min()
@@ -604,6 +626,30 @@ mod tests {
     }
 
     #[test]
+    fn portal_ingress_stays_with_near_aggregate_when_fixed_storage_moves() {
+        let descriptors = mixed_descriptors();
+        let config = AbiConfig::default()
+            .with_bit_pc(true)
+            .with_frontier(true)
+            .with_array_portal(true);
+        for bank in [false, true] {
+            let mut layout =
+                StaticLayout::new_with_array_portal_ingress(config, &descriptors, true, bank)
+                    .unwrap();
+            let root = layout.aggregate_base_head(GlobalId::new(0)).unwrap();
+            let large = layout.aggregate_base_head(GlobalId::new(2)).unwrap();
+            let start = layout.reserve_internal_cells(37).unwrap();
+            let shift = layout.place_internal_before_near_globals(37);
+            assert_eq!(start - shift, root - config.stride());
+            assert_eq!(
+                layout.aggregate_base_head(GlobalId::new(0)).unwrap(),
+                root + 37
+            );
+            assert_eq!(layout.aggregate_base_head(GlobalId::new(2)).unwrap(), large);
+        }
+    }
+
+    #[test]
     fn fixed_storage_can_keep_near_globals_and_scratch_next_to_anchor() {
         let descriptors = mixed_descriptors();
         for bank in [false, true] {
@@ -612,6 +658,7 @@ mod tests {
                 &descriptors,
                 true,
                 bank,
+                false,
             )
             .unwrap();
             let before = layout.clone();

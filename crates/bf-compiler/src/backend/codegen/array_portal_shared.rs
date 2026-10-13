@@ -120,6 +120,9 @@ impl AbiEmitter<'_> {
                             let caller_base = e.fixed.unwrap().contexts[&request.caller];
                             let restore = Location::Relative(flag);
                             for (i, dst) in [(0, LOW), (1, HIGH), (3, RESTORE)] {
+                                if e.nibble_transfer && i < 2 {
+                                    continue;
+                                }
                                 let Some(address) = request.sources[i] else {
                                     continue;
                                 };

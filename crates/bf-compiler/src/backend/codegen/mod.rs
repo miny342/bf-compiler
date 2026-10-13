@@ -297,7 +297,7 @@ fn lower_continuations_annotated_with_plans(
         return Err(AbiCodegenError::ArrayPortalRequiresFrontier);
     }
     let array_portal = (options.array_portal && config.frontier())
-        .then(|| array_portal::Plan::new(program))
+        .then(|| array_portal::Plan::new(program, options.nibble_transfer))
         .transpose()?;
     let program = array_portal.as_ref().map_or(program, |p| &p.program);
     let config = config.with_array_portal(
@@ -313,7 +313,18 @@ fn lower_continuations_annotated_with_plans(
             regions.regions.remove(&accessor.entry);
         }
     }
-    let static_layout = if options.anchor_bank {
+    let static_layout = if options.nibble_transfer
+        && array_portal
+            .as_ref()
+            .is_some_and(|p| p.accessors.iter().any(|a| a.owner.is_none()))
+    {
+        StaticLayout::new_with_array_portal_ingress(
+            config,
+            program.globals(),
+            check_capacity,
+            options.anchor_bank,
+        )?
+    } else if options.anchor_bank {
         StaticLayout::new_with_anchor_bank(config, program.globals(), check_capacity)?
     } else if check_capacity {
         StaticLayout::new(config, program.globals())?

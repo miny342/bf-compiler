@@ -231,6 +231,10 @@ impl<'a> AbiEmitter<'a> {
             BTreeMap::new()
         };
         self.with_profile_attributes("abi", "abi.call", "ABI call", attributes, |emitter| {
+            if emitter.array_portal_caller_bits(callee) {
+                emitter.materialize_direct_bindings(caller)?;
+                emitter.emit_array_portal_caller_bits(call, caller, callee, arguments)?;
+            }
             let direct =
                 emitter.plan_direct_call_entry(call, caller, callee, arguments, return_to)?;
             let setup = direct.as_ref().map(|p| &p.setup);
@@ -313,6 +317,9 @@ impl<'a> AbiEmitter<'a> {
         for (parameter_index, (&argument, &(parameter, parameter_cells))) in
             arguments.iter().zip(&parameters).enumerate()
         {
+            if parameter_index < 2 && self.array_portal_caller_bits(callee) {
+                continue;
+            }
             if let Some(value) = constants.and_then(|c| c[parameter_index]) {
                 let ParameterLocation::Cell(slot) = parameter else {
                     unreachable!("private portal constants are scalar parameters")

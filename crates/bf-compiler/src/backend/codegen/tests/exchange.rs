@@ -1157,6 +1157,128 @@ fn experimental_array_portal_shared_pull_preserves_aliases_and_rejects_mixed_rec
 }
 
 #[test]
+fn experimental_array_portal_caller_bits_preserve_live_indices_and_all_byte_patterns() {
+    let main = FunctionId::new(0);
+    let array = AggregateRegion::Global(GlobalId::new(0));
+    let low = Address::Frame(FrameSlot::new(0));
+    let high = Address::Frame(FrameSlot::new(1));
+    let result = Address::Frame(FrameSlot::new(2));
+    // Both indices remain live after the store and load. The low index must
+    // be rebuilt from its bits; the zero high byte must stay zero.
+    let program = ContinuationProgram::new_with_globals(
+        main,
+        vec![crate::GlobalDescriptor::aggregate(GlobalId::new(0), 256)],
+        vec![FunctionDescriptor::new(
+            main,
+            vec![],
+            3,
+            ValueType::Void,
+            id(1),
+        )],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![
+                    FrameInstruction::Input { dst: low },
+                    FrameInstruction::Copy {
+                        src: low,
+                        dst: result,
+                    },
+                ],
+                Terminator::AggregateStore {
+                    destination: array,
+                    offset: LogicalOffset::new(low, high),
+                    source: ValueOperand::Cell(result),
+                    cells: 1,
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                vec![],
+                Terminator::AggregateLoad {
+                    source: array,
+                    offset: LogicalOffset::new(low, high),
+                    destination: ValueOperand::Cell(result),
+                    cells: 1,
+                    return_to: id(3),
+                },
+            ),
+            Continuation::new(
+                id(3),
+                main,
+                vec![
+                    FrameInstruction::Output { src: result },
+                    FrameInstruction::Output { src: low },
+                    FrameInstruction::Output { src: high },
+                ],
+                Terminator::Halt,
+            ),
+        ],
+    )
+    .unwrap();
+    for static_frames in [false, true] {
+        let bf = lower_continuations_with_codegen_options(
+            &program,
+            AbiCodegenOptions {
+                array_portal: true,
+                static_frames,
+                nibble_transfer: true,
+                anchor_bank: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut source = Vec::new();
+        crate::optimize_bf(&bf)
+            .write_compressed_source(&mut source)
+            .unwrap();
+        for value in 0..=u8::MAX {
+            let native = bf_interpreter::run_with_options(
+                &source,
+                &[value],
+                bf_interpreter::RunOptions {
+                    collect_stats: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let rle = bf_interpreter::run_with_options(
+                &source,
+                &[value],
+                bf_interpreter::RunOptions {
+                    collect_stats: true,
+                    disable_clear: true,
+                    disable_scan: true,
+                    disable_transfer: true,
+                    disable_countdown: true,
+                    disable_remote_transfer: true,
+                    disable_compare: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                native.output,
+                [value, value, 0],
+                "fixed={static_frames}, value={value}"
+            );
+            assert_eq!(rle.output, native.output);
+            assert_eq!(
+                native.stats.executed_rle_instructions,
+                rle.stats.executed_rle_instructions
+            );
+            assert_eq!(
+                native.stats.executed_instructions,
+                rle.stats.executed_instructions
+            );
+        }
+    }
+}
+
+#[test]
 fn experimental_array_portal_reuses_free_ids_at_u16_limit() {
     let original = exchange_program(true, 17, 16);
     let f = original.function(original.main()).unwrap();
@@ -1192,18 +1314,21 @@ fn experimental_array_portal_reuses_free_ids_at_u16_limit() {
         continuations,
     )
     .unwrap();
-    let bf = lower_continuations_with_codegen_options(
-        &program,
-        AbiCodegenOptions {
-            array_portal: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let mut source = Vec::new();
-    bf.write_compressed_source(&mut source).unwrap();
-    assert_eq!(
-        bf_interpreter::run(&source, &[16, 0, 255]).unwrap(),
-        [211, 255, 255, 0, 77, 16, 0]
-    );
+    for nibble_transfer in [false, true] {
+        let bf = lower_continuations_with_codegen_options(
+            &program,
+            AbiCodegenOptions {
+                array_portal: true,
+                nibble_transfer,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut source = Vec::new();
+        bf.write_compressed_source(&mut source).unwrap();
+        assert_eq!(
+            bf_interpreter::run(&source, &[16, 0, 255]).unwrap(),
+            [211, 255, 255, 0, 77, 16, 0]
+        );
+    }
 }

@@ -1,7 +1,8 @@
 //! Experimental scalar portals. The backend's private call descriptors keep
 //! ordinary return packets and return lanes; they are never exported as CIR.
-//! Global array roots reserve PC | index workspace | request header. Local
-//! arrays instead borrow the helper's free packet window during the access.
+//! Global array roots reserve PC | index workspace | request header.
+//! In nibble mode a root-only ingress chunk precedes those three chunks.
+//! Local arrays instead borrow the helper's free packet window during the access.
 //! Resolvers run after the main dispatch brackets close, preserving the PC.
 use super::*;
 
@@ -13,6 +14,9 @@ mod shared;
 
 #[path = "array_portal_bits.rs"]
 mod bits;
+
+#[path = "array_portal_caller.rs"]
+mod caller;
 
 const PENDING: isize = 35;
 const MODE: isize = 36;
@@ -154,7 +158,10 @@ fn request(t: &Terminator) -> Option<Request> {
 }
 
 impl Plan {
-    pub fn new(original: &ContinuationProgram) -> Result<Self, AbiCodegenError> {
+    pub fn new(
+        original: &ContinuationProgram,
+        nibble_transfer: bool,
+    ) -> Result<Self, AbiCodegenError> {
         let mut legacy_locals = HashMap::<_, std::collections::BTreeSet<_>>::new();
         for c in original.continuations() {
             if request(c.terminator()).is_some() {
@@ -253,10 +260,21 @@ impl Plan {
                 };
                 accessors.push(a);
                 functions.push(
-                    FunctionDescriptor::new(
+                    FunctionDescriptor::new_aggregates(
                         function,
-                        (0..4).map(FrameSlot::new).collect(),
+                        (0..4)
+                            .map(|i| ParameterLocation::Cell(FrameSlot::new(i)))
+                            .collect(),
                         4,
+                        if nibble_transfer && owner.is_none() {
+                            vec![crate::FrameAggregateDescriptor::new(
+                                crate::FrameAggregateId::new(0),
+                                16,
+                            )]
+                        } else {
+                            vec![]
+                        },
+                        0,
                         ValueType::Cell,
                         entry,
                     )
@@ -429,11 +447,7 @@ impl AbiEmitter<'_> {
                         .frame
                         .frame_offset(FrameSlot::new(i))
                 });
-                // Only global crossings already doing nibble transport retain the
-                // digits. Local accesses and fixed direct bytes avoid decomposition.
-                let digits = e.nibble_transfer
-                    && e.fixed_context.is_none()
-                    && matches!(a.region, AggregateRegion::Global(_));
+                let digits = e.nibble_transfer;
                 if let Some(requests) = &shared {
                     let Location::Global(root) = root else {
                         unreachable!()
@@ -441,24 +455,14 @@ impl AbiEmitter<'_> {
                     e.emit_shared_array_portal_request(a, requests, root)?;
                 } else {
                     for (i, dst) in [(0, LOW), (1, HIGH)] {
+                        if digits {
+                            continue; // Caller supplied native bits in the helper argument.
+                        }
                         let target = match root {
                             Location::Global(p) => Location::Global(p + dst as usize),
                             Location::Relative(p) => Location::Relative(p + dst),
                         };
-                        if digits && let Location::Global(p) = target {
-                            let high = if i == 0 { PAGE_LOW } else { PAGE_HIGH };
-                            // LOW/PAGE_LOW hold low-byte low/high digits; HIGH/PAGE_HIGH
-                            // hold the page byte's low/high digits.
-                            e.relative_to_global_digits(
-                                params[i],
-                                p,
-                                Some(p - dst as usize + high as usize),
-                                false,
-                                "abi.portal.scalar.index",
-                            )?;
-                        } else {
-                            e.move_location_to_zero(Location::Relative(params[i]), target);
-                        }
+                        e.move_location_to_zero(Location::Relative(params[i]), target);
                     }
                     for (i, dst) in [(2, MODE), (3, RESTORE)] {
                         let target = match root {
@@ -481,6 +485,12 @@ impl AbiEmitter<'_> {
                         }
                     }
                 }
+                if digits {
+                    let Location::Global(root) = root else {
+                        unreachable!()
+                    };
+                    e.emit_array_portal_helper_bits(a, root)?;
+                }
                 match root {
                     Location::Global(p) => e.emit_context_to_global(p, 0),
                     Location::Relative(p) => e.migrate_context(p),
@@ -489,7 +499,7 @@ impl AbiEmitter<'_> {
                 e.move_to(0);
                 e.adjust(1);
                 e.set_bit_code_to_zero(Location::Relative(0), a.resume);
-                e.set(PENDING, if digits { 2 } else { 1 });
+                e.set(PENDING, 1);
                 e.move_to(0);
                 Ok(())
             },
@@ -547,55 +557,26 @@ impl AbiEmitter<'_> {
             .iter()
             .filter(|a| a.owner.is_none())
             .filter(|a| {
-                (self.nibble_transfer
-                    && matches!(a.region, AggregateRegion::Global(_))
-                    && !self
-                        .fixed
-                        .is_some_and(|p| p.contexts.contains_key(&a.function)))
-                    == digits
+                (self.nibble_transfer && matches!(a.region, AggregateRegion::Global(_))) == digits
             })
             .map(|a| a.cells)
             .max()
     }
 
     pub(super) fn emit_array_portal_kernel(&mut self) -> Result<(), AbiCodegenError> {
-        let has_bytes = self.array_portal_max_cells(false).is_some();
-        let has_digits = self.array_portal_max_cells(true).is_some();
-        if !has_bytes && !has_digits {
+        let incoming_bits = self.nibble_transfer;
+        if self.array_portal_max_cells(incoming_bits).is_none() {
             return self.emit_array_local_kernel();
         }
+        // All global accessors use the same compile-time-selected input format;
+        // locals have their own transient kernel below. No runtime format switch.
         self.fixed_context = None;
         self.frontier_origin = true;
         self.move_to(PENDING);
         let body = self.capture(|e| {
             e.adjust(255);
-            if has_bytes && has_digits {
-                e.move_to(PENDING);
-                let digits = e.capture(|e| {
-                    e.adjust(255);
-                    e.move_to(0);
-                    e.emit_array_portal_resolver(true)?;
-                    e.set(TEMP, 1);
-                    e.move_to(PENDING);
-                    Ok(())
-                })?;
-                e.emit_loop(digits);
-                e.set(FLAG, 1);
-                e.move_to(TEMP);
-                let skip = e.capture_infallible(|e| {
-                    e.adjust(255);
-                    e.clear(FLAG);
-                    e.move_to(TEMP);
-                });
-                e.emit_loop(skip);
-                e.emit_consuming_case(FLAG, |e| e.emit_array_portal_resolver(false))?;
-            } else {
-                if has_digits {
-                    e.adjust(255);
-                }
-                e.move_to(0);
-                e.emit_array_portal_resolver(has_digits)?;
-            }
+            e.move_to(0);
+            e.emit_array_portal_resolver(incoming_bits)?;
             e.move_to(PENDING);
             Ok(())
         })?;
@@ -613,7 +594,7 @@ impl AbiEmitter<'_> {
                 "abi.portal.scalar.bits.bytes"
             },
             if digits {
-                "nibble input to retained bit index"
+                "caller bits to retained bit index"
             } else {
                 "byte input to retained bit index"
             },

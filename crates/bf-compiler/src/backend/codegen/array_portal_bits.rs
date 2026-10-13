@@ -15,7 +15,7 @@ impl AbiEmitter<'_> {
         self.move_to(0);
     }
 
-    fn array_portal_bit_increment_level(
+    pub(super) fn array_portal_bit_increment_level(
         &mut self,
         source: isize,
         first: isize,
@@ -111,15 +111,10 @@ impl AbiEmitter<'_> {
         let maximum_cells = self.array_portal_max_cells(digits).unwrap();
         let maximum_page = (maximum_cells - 1) / 256;
         let page = aggregate_page_portal_offset(1, self.config)? as isize;
-        // Arrival happens after dispatch unwinding: its old guards also use
-        // this workspace, so entry must keep the numeric index in the header.
-        // Convert it exactly once, retaining page bits through the return.
-        // Fixed input supplies two bytes; nibble input supplies four digits.
+        // Live incoming bits were staged before the root, away from old
+        // dispatcher guards. Move them only after those brackets have closed.
         if digits {
-            self.array_portal_decode_bits(PAGE_HIGH, PAGE_BITS + 4, 4);
-            self.array_portal_decode_bits(HIGH, PAGE_BITS, 4);
-            self.array_portal_decode_bits(PAGE_LOW, INDEX + 4, 4);
-            self.array_portal_decode_bits(LOW, INDEX, 4);
+            self.move_boolean_vector(-17, 16, 35);
         } else {
             self.array_portal_decode_bits(HIGH, PAGE_BITS, 8);
             self.array_portal_decode_bits(LOW, INDEX, 8);
