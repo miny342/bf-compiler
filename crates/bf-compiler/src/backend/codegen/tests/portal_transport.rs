@@ -441,88 +441,114 @@ fn compact_boolean_vector_transfer_preserves_guards_and_logical_counters() {
 }
 
 #[test]
-fn sliding_byte_decomposition_preserves_guards_for_every_byte() {
+fn byte_decomposition_preserves_guards_for_every_byte() {
     let program = crate::lower_source("void main() {}").unwrap();
     let config = AbiConfig::default();
     let layouts = build_layouts(&program, config).unwrap();
     let static_layout = StaticLayout::new(config, program.globals()).unwrap();
     let portal = PortalPlan::new(&program).unwrap();
-    for source in [1, 300] {
-        let mut emitter = AbiEmitter::new(
-            &program,
-            &layouts,
-            &static_layout,
-            &portal,
-            config,
-            ProfileGranularity::Abi,
-        );
-        let zero = 8;
-        let bits = std::array::from_fn(|index| zero + 1 + index as isize);
-        // Nonzero neighbours catch either slide crossing the scratch boundary.
-        emitter.set(zero - 1, 53);
-        emitter.set(bits[7] + 1, 107);
-        emitter.move_to(0);
-        emitter.emit_operation(AnnotatedBfOperation::Input);
-        let body = emitter.capture_infallible(|emitter| {
-            emitter.move_to(source);
-            emitter.emit_operation(AnnotatedBfOperation::Input);
-            for offset in std::iter::once(zero).chain(bits) {
-                emitter.set(offset, 173);
-                emitter.clear(offset);
-            }
-            emitter.move_to(source);
-            let decompose = emitter.capture_infallible(|emitter| {
-                emitter.adjust(255);
-                emitter.increment_contiguous_byte_bits(&bits, zero, source);
-            });
-            emitter.emit_loop(decompose);
-            emitter.move_to(0);
-            for index in 1..4 {
-                emitter.move_static_value(bits[index], bits[0], 1 << index);
-            }
-            for index in 5..8 {
-                emitter.move_static_value(bits[index], bits[4], 1 << (index - 4));
-            }
-            for offset in [source, zero]
-                .into_iter()
-                .chain(bits)
-                .chain([zero - 1, bits[7] + 1])
-            {
-                emitter.move_to(offset);
-                emitter.emit_operation(AnnotatedBfOperation::Output);
-            }
-            emitter.move_to(0);
-            emitter.emit_operation(AnnotatedBfOperation::Input);
-        });
-        emitter.emit_loop(body);
-        let bf = optimize_annotated_bf(&AnnotatedBfProgram::new(emitter.output, emitter.sites))
-            .to_source();
-        let mut input = Vec::new();
-        let mut expected = Vec::new();
-        for value in 0..=255u8 {
-            input.extend([1, value]);
-            expected.extend([0, 0, value % 16, 0, 0, 0, value / 16, 0, 0, 0, 53, 107]);
-        }
-        input.push(0);
-        for disabled in [false, true] {
-            let result = bf_interpreter::run_with_options(
-                bf.as_bytes(),
-                &input,
-                bf_interpreter::RunOptions {
-                    disable_clear: disabled,
-                    disable_scan: disabled,
-                    disable_transfer: disabled,
-                    disable_countdown: disabled,
-                    disable_remote_transfer: disabled,
-                    disable_compare: disabled,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            assert_eq!(
-                result.output, expected,
-                "source={source}, rle_only={disabled}"
+    for source in [1, 40, 41, 300] {
+        for strategy in 0..5 {
+            let mut emitter = AbiEmitter::new(
+                &program,
+                &layouts,
+                &static_layout,
+                &portal,
+                config,
+                ProfileGranularity::Abi,
             );
+            let zero = 8;
+            let bits = std::array::from_fn(|index| zero + 1 + index as isize);
+            // Nonzero neighbours catch either slide crossing the scratch boundary.
+            emitter.set(zero - 1, 53);
+            emitter.set(bits[7] + 1, 107);
+            emitter.move_to(0);
+            emitter.emit_operation(AnnotatedBfOperation::Input);
+            let body = emitter.capture_infallible(|emitter| {
+                emitter.move_to(source);
+                emitter.emit_operation(AnnotatedBfOperation::Input);
+                for offset in std::iter::once(zero).chain(bits) {
+                    emitter.set(offset, 173);
+                    emitter.clear(offset);
+                }
+                match strategy {
+                    0 => {
+                        emitter.move_to(source);
+                        let decompose = emitter.capture_infallible(|emitter| {
+                            emitter.adjust(255);
+                            emitter.increment_contiguous_byte_bits(&bits, zero, source);
+                        });
+                        emitter.emit_loop(decompose);
+                    }
+                    1 => emitter.decompose_zeroed_bits(source, bits[0], 8),
+                    2 => {
+                        emitter.move_static_value(source, zero, 1);
+                        emitter.decompose_zeroed_bits(zero, bits[0], 8);
+                    }
+                    3 => emitter.decompose_zeroed_nibbles(source, bits[0], bits[4]),
+                    _ => emitter.decompose_transport_nibbles(source, zero, bits[0], bits[4]),
+                }
+                emitter.move_to(0);
+                if strategy < 3 {
+                    for index in 1..4 {
+                        emitter.move_static_value(bits[index], bits[0], 1 << index);
+                    }
+                    for index in 5..8 {
+                        emitter.move_static_value(bits[index], bits[4], 1 << (index - 4));
+                    }
+                }
+                for offset in [source, zero]
+                    .into_iter()
+                    .chain(bits)
+                    .chain([zero - 1, bits[7] + 1])
+                {
+                    emitter.move_to(offset);
+                    emitter.emit_operation(AnnotatedBfOperation::Output);
+                }
+                emitter.move_to(0);
+                emitter.emit_operation(AnnotatedBfOperation::Input);
+            });
+            emitter.emit_loop(body);
+            let bf = optimize_annotated_bf(&AnnotatedBfProgram::new(emitter.output, emitter.sites))
+                .to_source();
+            let mut input = Vec::new();
+            let mut expected = Vec::new();
+            for value in 0..=255u8 {
+                input.extend([1, value]);
+                expected.extend([0, 0, value % 16, 0, 0, 0, value / 16, 0, 0, 0, 53, 107]);
+            }
+            input.push(0);
+            let mut native_stats = None;
+            for disabled in [false, true] {
+                let result = bf_interpreter::run_with_options(
+                    bf.as_bytes(),
+                    &input,
+                    bf_interpreter::RunOptions {
+                        collect_stats: true,
+                        disable_clear: disabled,
+                        disable_scan: disabled,
+                        disable_transfer: disabled,
+                        disable_countdown: disabled,
+                        disable_remote_transfer: disabled,
+                        disable_compare: disabled,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                if let Some((rle, raw)) = native_stats {
+                    assert_eq!(result.stats.executed_rle_instructions, rle);
+                    assert_eq!(result.stats.executed_instructions, raw);
+                } else {
+                    native_stats = Some((
+                        result.stats.executed_rle_instructions,
+                        result.stats.executed_instructions,
+                    ));
+                }
+                assert_eq!(
+                    result.output, expected,
+                    "source={source}, strategy={strategy}, rle_only={disabled}"
+                );
+            }
         }
     }
 }
@@ -728,9 +754,9 @@ fn request_transport_preserves_every_byte_and_profile_structure() {
             assert_eq!(run.stats.optimization.remote_transfer_fallbacks, 0);
         }
         let json = artifact.map.to_json_pretty().unwrap();
+        assert!(!json.contains("abi.portal.route.pack")); // Digits are produced directly.
         for key in [
             "abi.portal.route.decompose",
-            "abi.portal.route.pack",
             "abi.portal.route.transport.nibble.1",
             "abi.portal.route.transport.unary",
         ] {

@@ -55,7 +55,7 @@ impl AbiEmitter<'_> {
                     // Static countdown levels encode the known bit flips.
                     // The transport.rs slide increment was evaluated here too,
                     // but its runtime carry scan executes more logical RLE.
-                    e.array_portal_bit_increment_level(source, bits[0], 8, 0);
+                    e.decompose_zeroed_bits(source, bits[0], 8);
                     if preserve {
                         // Rebuild a live byte from eight Boolean tests, without
                         // packing or counting down its numeric value again.

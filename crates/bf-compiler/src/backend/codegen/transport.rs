@@ -226,10 +226,9 @@ impl<'a> AbiEmitter<'a> {
     }
 
     /// Copy one static byte into the current frame without crossing the live
-    /// stack once per source unit. Nine shared static cells hold a zero guard
-    /// and eight binary digits. The bits are folded into two nibbles,
-    /// bounding stack crossings by the sum of those digits (at most 30)
-    /// instead of expanding eight separate navigation templates.
+    /// stack once per source unit. The existing nine-cell scratch holds a
+    /// byte counter and two direct nibble counters; its other lanes stay zero.
+    /// Stack crossings are bounded by the digit sum (at most 30).
     pub(super) fn copy_global_to_relative_bits(&mut self, source: usize, destination: isize) {
         self.clear(destination);
         self.emit_context_to_global(source, self.navigation_context_chunks());
@@ -295,23 +294,10 @@ impl<'a> AbiEmitter<'a> {
             self.clear(bit);
         }
 
-        // Consume the source into an eight-bit counter.  All movement here is
-        // within static storage; bit slides never scan the live stack.
-        self.move_to(source);
-        let decompose = self.capture_infallible(|emitter| {
-            emitter.adjust(255);
-            emitter.increment_contiguous_byte_bits(&bits, zero, source);
-        });
-        self.emit_loop(decompose);
-
-        // Fold the binary digits into low/high nibble counters while staying
-        // in static storage.  Reuse bit 0 and bit 4 as the digit cells.
-        for index in 1..4 {
-            self.move_static_value(bits[index], bits[0], 1_u8 << index);
-        }
-        for index in 5..8 {
-            self.move_static_value(bits[index], bits[4], 1_u8 << (index - 4));
-        }
+        // Produce the two digits directly. A distant source is moved into
+        // the unused zero lane first, keeping long moves outside the 255-level
+        // countdown. Packing a temporary bit vector is unnecessary here.
+        self.decompose_transport_nibbles(source, zero, bits[0], bits[4]);
 
         // Only these two loop bodies contain stack-navigation code.
         for (digit, contribution) in [(bits[0], 1_u8), (bits[4], 16_u8)] {
@@ -337,9 +323,9 @@ impl<'a> AbiEmitter<'a> {
     }
 
     /// Destructively move one frame-relative byte into a zero static cell.
-    /// The otherwise unused lanes in the D=16 route chunk hold a zero guard and
-    /// eight bits, bounding live-stack crossings by two nibble values (at
-    /// most 30) instead of the source byte (at most 255).
+    /// The otherwise unused D=16 route lanes hold a byte counter and two
+    /// nibbles, bounding live-stack crossings by the digit sum (at most 30)
+    /// instead of the source byte (at most 255).
     pub(super) fn move_relative_to_global_nibbles(
         &mut self,
         source: isize,
@@ -388,26 +374,8 @@ impl<'a> AbiEmitter<'a> {
                     emitter.clear(bit);
                 }
 
-                emitter.move_to(source);
-                let decompose = emitter.capture_infallible(|emitter| {
-                    emitter.adjust(255);
-                    emitter.increment_contiguous_byte_bits(&bits, zero, source);
-                });
-                emitter.emit_loop(decompose);
+                emitter.decompose_transport_nibbles(source, zero, bits[0], bits[4]);
                 emitter.move_to(0);
-            },
-        );
-        self.with_profile_site_infallible(
-            "abi",
-            format!("{profile_prefix}.pack"),
-            "nibble packing",
-            |emitter| {
-                for index in 1..4 {
-                    emitter.move_static_value(bits[index], bits[0], 1_u8 << index);
-                }
-                for index in 5..8 {
-                    emitter.move_static_value(bits[index], bits[4], 1_u8 << (index - 4));
-                }
             },
         );
         let context_chunks = self.navigation_context_chunks();
@@ -460,6 +428,77 @@ impl<'a> AbiEmitter<'a> {
         self.move_to(0);
     }
 
+    /// Consume a byte into two zero nibble cells. Near sources avoid a byte
+    /// bridge; distant sources use the zero lane as a counter so its long
+    /// movement appears once rather than at every static countdown level.
+    pub(super) fn decompose_transport_nibbles(
+        &mut self,
+        source: isize,
+        zero: isize,
+        low: isize,
+        high: isize,
+    ) {
+        // A 32-cell direct budget preserves the RLE benefit for nearby scalar
+        // operands without copying long frame/global distances 255 times.
+        let counter = if source.abs_diff(zero) > 32 {
+            self.move_static_value(source, zero, 1);
+            zero
+        } else {
+            source
+        };
+        self.emit_nibble_countdown_level(counter, low, high, 0);
+    }
+
+    #[cfg(test)]
+    pub(super) fn decompose_zeroed_nibbles(&mut self, source: isize, low: isize, high: isize) {
+        self.emit_nibble_countdown_level(source, low, high, 0);
+    }
+
+    fn emit_nibble_countdown_level(&mut self, source: isize, low: isize, high: isize, level: u8) {
+        self.move_to(source);
+        let body = self.capture_infallible(|e| {
+            e.adjust(255);
+            let next = level + 1;
+            e.move_to(low);
+            e.adjust(if next.is_multiple_of(16) { 241 } else { 1 });
+            if next.is_multiple_of(16) {
+                e.move_to(high);
+                e.adjust(1);
+            }
+            if next < u8::MAX {
+                e.emit_nibble_countdown_level(source, low, high, next);
+            }
+            e.move_to(source);
+        });
+        self.emit_loop(body);
+    }
+
+    /// Consume a bounded value into initially-zero little-endian Boolean cells.
+    /// Each countdown depth implies its exact bit flips, avoiding runtime carry
+    /// scans. The 2^width - 1 nested levels trade emitted size for fewer RLE ops.
+    /// Source must be disjoint from the destination and below 2^width.
+    pub(super) fn decompose_zeroed_bits(&mut self, source: isize, first: isize, width: usize) {
+        debug_assert!((1..=8).contains(&width));
+        self.emit_bit_countdown_level(source, first, width, 0);
+    }
+
+    fn emit_bit_countdown_level(&mut self, source: isize, first: isize, width: usize, level: u16) {
+        self.move_to(source);
+        let body = self.capture_infallible(|e| {
+            e.adjust(255);
+            let next = level + 1;
+            for i in 0..=level.trailing_ones() {
+                e.move_to(first + i as isize);
+                e.adjust(if next & (1 << i) == 0 { 255 } else { 1 });
+            }
+            if next < (1 << width) - 1 {
+                e.emit_bit_countdown_level(source, first, width, next);
+            }
+            e.move_to(source);
+        });
+        self.emit_loop(body);
+    }
+
     /// Consume contiguous 0/1 cells into a disjoint zero destination vector.
     /// The cell just after the source must also be zero. Biasing each source
     /// by one lets the outer loop advance over zero bits; a 255 sentinel wraps
@@ -494,6 +533,7 @@ impl<'a> AbiEmitter<'a> {
     /// clears the trailing ones, exiting at the zero guard before bit zero.
     /// The counter must be below 255: byte decomposition starts at zero and
     /// increments at most 255 times, so the scan never leaves the eight bits.
+    #[cfg(test)]
     pub(super) fn increment_contiguous_byte_bits(
         &mut self,
         bits: &[isize; 8],

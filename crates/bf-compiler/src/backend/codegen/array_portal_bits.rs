@@ -11,31 +11,8 @@ impl AbiEmitter<'_> {
     fn array_portal_decode_bits(&mut self, source: isize, first: isize, width: usize) {
         // The countdown depth determines every bit transition at compile
         // time. Emit those constant +/-1 updates without runtime carry scans.
-        self.array_portal_bit_increment_level(source, first, width, 0);
+        self.decompose_zeroed_bits(source, first, width);
         self.move_to(0);
-    }
-
-    pub(super) fn array_portal_bit_increment_level(
-        &mut self,
-        source: isize,
-        first: isize,
-        width: usize,
-        level: u16,
-    ) {
-        self.move_to(source);
-        let body = self.capture_infallible(|e| {
-            e.adjust(255);
-            let next = level + 1;
-            for i in 0..=level.trailing_ones() {
-                e.move_to(first + i as isize);
-                e.adjust(if next & (1 << i) == 0 { 255 } else { 1 });
-            }
-            if next < (1 << width) - 1 {
-                e.array_portal_bit_increment_level(source, first, width, next);
-            }
-            e.move_to(source);
-        });
-        self.emit_loop(body);
     }
 
     fn array_portal_carry_bits(&mut self, delta: isize, value: bool, first: isize) {
