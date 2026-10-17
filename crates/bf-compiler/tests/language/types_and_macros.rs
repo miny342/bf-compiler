@@ -91,6 +91,8 @@ fn execute_with_global_region_canaries(
         AbiCodegenOptions {
             bit_pc,
             static_frames: false,
+            // Probes use StaticLayout's legacy chunked payload geometry.
+            array_portal: false,
             ..Default::default()
         },
     )
@@ -218,6 +220,9 @@ fn overlapping_dynamic_copy_preserves_value_and_region_non_payload_cells() {
             output(root[source].bytes[6]);
         }
     "#;
+
+    // Check the current default independently of legacy physical canaries.
+    assert_both(source, &[], b"AFZAFZXZ");
 
     // Packet 2 occupies flattened offsets 14..=20. Thus its dynamic aggregate
     // copy crosses a payload chunk boundary for D=16, and byte 6

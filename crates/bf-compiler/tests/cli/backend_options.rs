@@ -1,6 +1,132 @@
 use super::*;
 
 #[test]
+fn array_portal_defaults_cover_source_cir_aliases_and_legacy_opt_out() {
+    let root = test_root().with_file_name(format!("array-portal-default-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.bfc"),
+        "struct S{cell a;cell b;cell c;} S[16] values; void main(){cell i=input();S s;s.a=input();s.b=0;s.c=255;values[i]=s;S got=values[i];output(got.a);output(got.b);output(got.c);}").unwrap();
+    // --cir-input accepts the public selfhost wire format, independently of
+    // the compiler's textual --cir-output inspection format.
+    use SelfhostCirInstruction as I;
+    let wire = SelfhostCirProgram::new(
+        48,
+        0,
+        vec![SelfhostCirFunction {
+            id: 0,
+            entry: 1,
+            frame_cells: 5,
+            return_type: SelfhostCirReturnType::Void,
+            parameters: vec![],
+        }],
+        vec![SelfhostCirContinuation {
+            id: 1,
+            function: 0,
+            instructions: vec![
+                I::Input { destination: 0 },
+                I::Copy {
+                    destination: 3,
+                    source: 0,
+                },
+                I::Input { destination: 1 },
+                I::Set {
+                    destination: 2,
+                    value: 0,
+                },
+                I::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Store,
+                    data: 1,
+                    offset_low: 0,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 48,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                I::Copy {
+                    destination: 0,
+                    source: 3,
+                },
+                I::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Load,
+                    data: 1,
+                    offset_low: 0,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 48,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                I::Output { source: 1 },
+                I::Output { source: 2 },
+                I::Set {
+                    destination: 4,
+                    value: 255,
+                },
+                I::Output { source: 4 },
+            ],
+            terminator: SelfhostCirTerminator::Halt,
+        }],
+    )
+    .unwrap();
+    fs::write(root.join("main.cir"), wire.encode().unwrap()).unwrap();
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        let mut default = None;
+        for (selection, new) in [
+            (None, true),
+            (Some("--enable-array-portal"), true),
+            (Some("--experimental-array-portal"), true),
+            (Some("--disable-array-portal"), false),
+            (Some("--disable-bit-pc"), false),
+        ] {
+            let mut args = vec![
+                "--compressed-bf",
+                "--profile-map-output",
+                "portal.json",
+                "--profile-granularity",
+                "abi",
+            ];
+            args.extend(selection);
+            args.extend_from_slice(&input);
+            let result = run_bfc(&root, &args);
+            assert!(
+                result.status.success(),
+                "args={args:?}: {:?}",
+                result.stderr
+            );
+            let map = bf_profiling::ProfileMap::from_json(
+                &fs::read_to_string(root.join("portal.json")).unwrap(),
+            )
+            .unwrap();
+            map.validate_for_source(&result.stdout).unwrap();
+            assert_eq!(
+                map.sites
+                    .iter()
+                    .any(|s| s.stable_key == "abi.portal.scalar.enter"),
+                new,
+                "args={args:?}"
+            );
+            assert_eq!(
+                bf_interpreter::run(&result.stdout, &[15, 211]).unwrap(),
+                [211, 0, 255]
+            );
+            if new {
+                if let Some(expected) = &default {
+                    assert_eq!(&result.stdout, expected);
+                } else {
+                    default = Some(result.stdout);
+                }
+            }
+        }
+    }
+    assert!(run_bfc(&root, &["--run-ir", "main.bfc"]).status.success());
+    assert!(
+        !run_bfc(&root, &["--disable-array-portal", "--run-ir", "main.bfc"])
+            .status
+            .success()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn default_bit_pc_supports_source_public_cir_profiles_and_rle_only() {
     let root = test_root().with_file_name(format!("bit-pc-cli-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
@@ -292,7 +418,10 @@ fn transport_flags_are_opt_in_for_dynamic_source_cir_and_all_output_formats() {
                     assert!(profiled.status.success(), "{:?}", profiled.stderr);
                     assert_eq!(bf_profiling::bf_identity(&profiled.stdout), identity);
                     let map_json = fs::read_to_string(root.join("map.json")).unwrap();
-                    assert_eq!(map_json.contains("abi.portal.route.decompose"), nibble);
+                    assert_eq!(
+                        map_json.contains("abi.portal.scalar.index.decompose"),
+                        nibble
+                    );
                     let map = bf_profiling::ProfileMap::from_json(&map_json).unwrap();
                     map.validate_for_source(&profiled.stdout).unwrap();
                     assert_eq!(

@@ -1,7 +1,28 @@
-//! Experimental scalar portals. The backend's private call descriptors keep
-//! ordinary return packets and return lanes; they are never exported as CIR.
+//! Default scalar and bounded aggregate portals. The backend's private call descriptors keep
+//! ordinary return packets and return lanes in the reference protocol; these
+//! descriptors are never exported as CIR. The default protocol is local-combined.
+//! BFC_EVAL_ARRAY_PORTAL_PROTOCOL=dedicated
+//! selects a global-only protocol with no runtime helper activation.
+//! dedicated-shared uses the static helper context as a mailbox for shared
+//! request/response transport, still without ordinary Call/Return.
+//! local-shared selects the return mailbox locally and dispatches its saved
+//! site PC in place, without a global array-return gate or PC relocation.
+//! local-fused bypasses the response relay for uniform fixed destinations;
+//! local-bidirectional removes the nibble ingress copy with a local outward
+//! selector. local-combined enables both, keeping the baseline selectable.
+//! Eligible nibble/static mailboxes share one sliding wire packet by default;
+//! BFC_EVAL_ARRAY_PACKET_SLIDE=0 retains the separate field transports.
+//! BFC_EVAL_ARRAY_PORTAL_AGGREGATE=1 additionally batches global 2..=64-cell
+//! requests under a local-return protocol with static mailboxes enabled. Its
+//! per-page buffer and duplicated payload leaves remain an opt-in experiment.
+//! The value "iterative" instead retains a root-only bit cursor and repeats
+//! one shared scalar resolver, with nibble transfer enabled. Only that route
+//! adds root workspace; page geometry and ordinary caller frames stay compact.
+//! The default value "slide" uses a dense page buffer and a moving marker loop per
+//! contiguous payload segment; a page crossing needs two loops, not N leaves.
 //! Global array roots reserve PC | index workspace | request header.
 //! In nibble mode a root-only ingress chunk precedes those three chunks.
+//! The dedicated protocol additionally keeps a saved PC chunk before the root.
 //! Local arrays instead borrow the helper's free packet window during the access.
 //! Resolvers run after the main dispatch brackets close, preserving the PC.
 use super::*;
@@ -21,6 +42,37 @@ mod bytes;
 #[path = "array_portal_caller.rs"]
 mod caller;
 
+#[path = "array_portal_shifted.rs"]
+mod shifted;
+use shifted::ShiftedIndex;
+
+#[path = "array_portal_dedicated.rs"]
+mod dedicated;
+
+#[path = "array_portal_mailbox.rs"]
+mod mailbox;
+
+#[path = "array_portal_local_return.rs"]
+mod local_return;
+
+#[path = "array_portal_response.rs"]
+mod response;
+
+#[path = "array_portal_aggregate.rs"]
+mod aggregate;
+
+#[path = "array_portal_iterative.rs"]
+mod iterative;
+
+#[path = "array_portal_slide.rs"]
+mod slide;
+
+#[path = "array_portal_packet.rs"]
+mod packet;
+
+// Bound this first prototype's duplicated payload leaves and per-page buffer.
+// Wider requests and local aggregates retain the existing snapshot portal.
+const MAX_AGGREGATE_CELLS: usize = 64;
 const PENDING: isize = 35;
 const MODE: isize = 36;
 const RESTORE: isize = 37;
@@ -40,6 +92,10 @@ const READ: isize = FLAG;
 const WRITE: isize = 46;
 const EXCHANGE: isize = TEMP;
 const BIT_FLAG: isize = 28;
+// A local return closes the resolver's PENDING bracket at saved_pc+35.
+// The mailbox is at least two chunks past that PC, so lane 2 cannot alias
+// either this guard or the dispatcher's following zero landing chunk.
+const MAILBOX_VALUE: isize = 2;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Accessor {
@@ -49,13 +105,38 @@ pub(super) struct Accessor {
     pub region: AggregateRegion,
     pub owner: Option<FunctionId>,
     pub cells: usize,
+    pub width: usize,
+    pub exchange: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DedicatedResume {
+    id: ContinuationId,
+    caller: FunctionId,
+    region: AggregateRegion,
+    accessor: FunctionId,
+    request: ContinuationId,
+    output: Option<Address>,
+    aggregate_output: Option<ValueOperand>,
 }
 
 pub(super) struct Plan {
+    pub dedicated: bool,
+    pub shared_transport: bool,
+    pub local_return: bool,
+    pub fused_response: bool,
+    pub bidirectional: bool,
+    pub iterative_aggregate: bool,
+    pub slide_aggregate: bool,
+    pub slide_page_transport: bool,
+    pub slide_request_packet: bool,
+    pub dedicated_requests: HashMap<ContinuationId, Terminator>,
+    pub dedicated_resumes: HashMap<ContinuationId, DedicatedResume>,
     pub program: ContinuationProgram,
     pub accessors: Vec<Accessor>,
     pub legacy_locals: HashMap<FunctionId, std::collections::BTreeSet<crate::FrameAggregateId>>,
     pub constants: HashMap<ContinuationId, [Option<u8>; 4]>,
+    pub shifted_indices: HashMap<ContinuationId, ShiftedIndex>,
 }
 
 struct Request {
@@ -64,6 +145,8 @@ struct Request {
     high: Option<Address>,
     input: Option<Address>,
     output: Option<Address>,
+    width: usize,
+    aggregate_output: Option<ValueOperand>,
     mode: u8,
     return_to: ContinuationId,
 }
@@ -88,7 +171,43 @@ fn cell(operand: ValueOperand) -> Address {
     }
 }
 
-fn request(t: &Terminator) -> Option<Request> {
+fn request(t: &Terminator, aggregate: bool) -> Option<Request> {
+    if aggregate {
+        let bulk = match *t {
+            Terminator::AggregateLoad {
+                source: region @ AggregateRegion::Global(_),
+                offset,
+                destination,
+                cells,
+                return_to,
+            } if (2..=MAX_AGGREGATE_CELLS).contains(&cells) => {
+                Some((region, offset, Some(destination), cells, 0, return_to))
+            }
+            Terminator::AggregateStore {
+                destination: region @ AggregateRegion::Global(_),
+                offset,
+                cells,
+                return_to,
+                ..
+            } if (2..=MAX_AGGREGATE_CELLS).contains(&cells) => {
+                Some((region, offset, None, cells, 1, return_to))
+            }
+            _ => None,
+        };
+        if let Some((region, offset, output, width, mode, return_to)) = bulk {
+            return Some(Request {
+                region,
+                low: offset.low,
+                high: Some(offset.high),
+                input: None,
+                output: None,
+                width,
+                aggregate_output: output,
+                mode,
+                return_to,
+            });
+        }
+    }
     let (region, low, high, input, output, mode, return_to) = match *t {
         Terminator::ArrayLoad {
             array,
@@ -155,6 +274,8 @@ fn request(t: &Terminator) -> Option<Request> {
         high,
         input,
         output,
+        width: 1,
+        aggregate_output: None,
         mode,
         return_to,
     })
@@ -164,10 +285,34 @@ impl Plan {
     pub fn new(
         original: &ContinuationProgram,
         nibble_transfer: bool,
+        static_frames: bool,
     ) -> Result<Self, AbiCodegenError> {
+        let protocol = std::env::var("BFC_EVAL_ARRAY_PORTAL_PROTOCOL")
+            .unwrap_or_else(|_| "local-combined".into());
+        let fused_response = matches!(protocol.as_str(), "local-fused" | "local-combined");
+        let bidirectional = matches!(protocol.as_str(), "local-bidirectional" | "local-combined");
+        let local_return =
+            fused_response || matches!(protocol.as_str(), "local-shared" | "local-bidirectional");
+        let shared_transport = local_return || protocol == "dedicated-shared";
+        let dedicated = shared_transport || protocol == "dedicated";
+        let aggregate_style =
+            std::env::var("BFC_EVAL_ARRAY_PORTAL_AGGREGATE").unwrap_or_else(|_| "slide".into());
+        let iterative_aggregate =
+            local_return && static_frames && nibble_transfer && aggregate_style == "iterative";
+        let slide_aggregate = local_return && static_frames && aggregate_style == "slide";
+        let aggregate = local_return
+            && static_frames
+            && (aggregate_style == "1" || iterative_aggregate || slide_aggregate);
+        let slide_request_packet = bidirectional
+            && nibble_transfer
+            && static_frames
+            && !iterative_aggregate
+            && std::env::var("BFC_EVAL_ARRAY_PACKET_SLIDE").as_deref() != Ok("0");
+        let mut dedicated_requests = HashMap::new();
+        let mut dedicated_resumes = HashMap::new();
         let mut legacy_locals = HashMap::<_, std::collections::BTreeSet<_>>::new();
         for c in original.continuations() {
-            if request(c.terminator()).is_some() {
+            if request(c.terminator(), aggregate).is_some() {
                 continue;
             }
             let region = match *c.terminator() {
@@ -185,8 +330,16 @@ impl Plan {
         let mut continuations = Vec::new();
         let mut accessors = Vec::<Accessor>::new();
         let mut constants = HashMap::new();
+        let mut shifted_indices = HashMap::new();
         let mut saved_values = HashMap::new();
         let lifetime = lifetime::Plan::new(original);
+        let shifted_enabled =
+            nibble_transfer && std::env::var("BFC_EVAL_SHIFTED_PORTAL_INDEX").as_deref() != Ok("0");
+        let stable_zeros = if shifted_enabled {
+            shifted::stable_zeros(original)
+        } else {
+            HashMap::new()
+        };
         let mut slots = functions
             .iter()
             .map(|f| (f.id(), f.frame_slots()))
@@ -218,7 +371,7 @@ impl Plan {
         };
         let mut next_function = functions.iter().map(|f| f.id().index()).max().unwrap_or(0) + 1;
         for c in original.continuations() {
-            let Some(r) = request(c.terminator()) else {
+            let Some(r) = request(c.terminator(), aggregate) else {
                 continuations.push(c.clone());
                 continue;
             };
@@ -244,9 +397,10 @@ impl Plan {
             }
             let owner = matches!(r.region, AggregateRegion::Frame(_)).then_some(c.function());
             let accessor = if let Some(a) = accessors
-                .iter()
-                .find(|a| a.region == r.region && a.owner == owner)
+                .iter_mut()
+                .find(|a| a.region == r.region && a.owner == owner && a.width == r.width)
             {
+                a.exchange |= r.mode == 2;
                 *a
             } else {
                 let function = FunctionId::new(next_function);
@@ -260,6 +414,8 @@ impl Plan {
                     region: r.region,
                     owner,
                     cells,
+                    width: r.width,
+                    exchange: r.mode == 2,
                 };
                 accessors.push(a);
                 functions.push(
@@ -269,16 +425,40 @@ impl Plan {
                             .map(|i| ParameterLocation::Cell(FrameSlot::new(i)))
                             .collect(),
                         4,
-                        if nibble_transfer && owner.is_none() {
-                            vec![crate::FrameAggregateDescriptor::new(
+                        if owner.is_none()
+                            && (local_return || nibble_transfer && (!dedicated || shared_transport))
+                        {
+                            let mut buffers = vec![crate::FrameAggregateDescriptor::new(
                                 crate::FrameAggregateId::new(0),
-                                16,
-                            )]
+                                if slide_request_packet && (r.width == 1 || slide_aggregate) {
+                                    // Dense wire packet, including header holes,
+                                    // and one zero sentinel after its last byte.
+                                    let wire = if r.width == 1 { 20 } else { 34 + r.width };
+                                    // A second dense span holds one-shot source
+                                    // markers. No ordinary activation grows.
+                                    (2 * wire + 3).div_ceil(17) * 16
+                                } else if r.width == 1 {
+                                    16
+                                } else {
+                                    32
+                                },
+                            )];
+                            if r.width > 1 {
+                                buffers.push(crate::FrameAggregateDescriptor::new(
+                                    crate::FrameAggregateId::new(1),
+                                    r.width,
+                                ));
+                            }
+                            buffers
                         } else {
                             vec![]
                         },
                         0,
-                        ValueType::Cell,
+                        if dedicated && owner.is_none() {
+                            ValueType::Void
+                        } else {
+                            ValueType::Cell
+                        },
                         entry,
                     )
                     .with_name(format!(
@@ -312,12 +492,18 @@ impl Plan {
                     function,
                     vec![],
                     Terminator::Return {
-                        value: Some(ValueOperand::Cell(Address::AbiValue)),
+                        value: if dedicated && owner.is_none() {
+                            None
+                        } else {
+                            Some(ValueOperand::Cell(Address::AbiValue))
+                        },
                     },
                 ));
                 a
             };
-            let preserve_value = r.output != Some(Address::AbiValue)
+            let special = dedicated && owner.is_none();
+            let preserve_value = !special
+                && r.output != Some(Address::AbiValue)
                 && !lifetime.terminal_dead(c.id(), Address::AbiValue);
             let saved = preserve_value.then(|| {
                 *saved_values.entry(c.function()).or_insert_with(|| {
@@ -328,17 +514,35 @@ impl Plan {
                 })
             });
             let mut body = c.body().to_vec();
+            let mut body_sources = c.body_sources().to_vec();
+            let shifted = shifted_enabled
+                .then(|| {
+                    shifted::match_shifted_index(
+                        c,
+                        &r,
+                        original.function(c.function()).unwrap().frame_slots(),
+                        &lifetime,
+                        &stable_zeros[&c.function()],
+                    )
+                })
+                .flatten();
+            if let Some(index) = shifted {
+                body.pop();
+                body_sources.pop();
+                shifted_indices.insert(c.id(), index);
+            }
             if let Some(saved) = saved {
                 body.push(FrameInstruction::Copy {
                     src: Address::AbiValue,
                     dst: saved,
                 });
+                body_sources.push(None);
             }
             constants.insert(
                 c.id(),
                 [
                     None,
-                    r.high.is_none().then_some(0),
+                    (r.high.is_none() || shifted.is_some()).then_some(0),
                     Some(r.mode),
                     r.input.is_none().then_some(0),
                 ],
@@ -347,7 +551,7 @@ impl Plan {
             // Private CIR needs typed operands, while native call emission
             // writes these constant parameters directly into the callee.
             let args = [
-                r.low,
+                shifted.map_or(r.low, |index| index.source),
                 r.high.unwrap_or(r.low),
                 r.low,
                 r.input.unwrap_or(r.low),
@@ -365,21 +569,39 @@ impl Plan {
                         return_to: resume,
                     },
                 )
-                .with_source_spans(c.body_sources().to_vec(), c.terminator_source()),
+                .with_source_spans(body_sources, c.terminator_source()),
             );
-            let mut resume_body = r
-                .output
-                .map(|dst| FrameInstruction::Copy {
-                    src: Address::AbiValue,
-                    dst,
-                })
-                .into_iter()
-                .collect::<Vec<_>>();
+            let mut resume_body = if special {
+                vec![]
+            } else {
+                r.output
+                    .map(|dst| FrameInstruction::Copy {
+                        src: Address::AbiValue,
+                        dst,
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            };
             if let Some(saved) = saved {
                 resume_body.push(FrameInstruction::Copy {
                     src: saved,
                     dst: Address::AbiValue,
                 });
+            }
+            if special {
+                dedicated_requests.insert(c.id(), c.terminator().clone());
+                dedicated_resumes.insert(
+                    resume,
+                    DedicatedResume {
+                        id: resume,
+                        caller: c.function(),
+                        region: r.region,
+                        accessor: accessor.function,
+                        request: c.id(),
+                        output: r.output,
+                        aggregate_output: r.aggregate_output,
+                    },
+                );
             }
             continuations.push(
                 Continuation::new(
@@ -406,11 +628,25 @@ impl Plan {
         )
         .expect("backend private portal calls must be valid")
         .with_source_files(original.source_files().to_vec());
+        let iterative_aggregate = iterative_aggregate && accessors.iter().any(|a| a.width > 1);
         Ok(Self {
+            dedicated,
+            shared_transport,
+            local_return,
+            fused_response,
+            bidirectional,
+            iterative_aggregate,
+            slide_aggregate,
+            slide_page_transport: slide_aggregate
+                && std::env::var("BFC_EVAL_ARRAY_PAGE_SLIDE").as_deref() != Ok("0"),
+            slide_request_packet,
+            dedicated_resumes,
+            dedicated_requests,
             program,
             accessors,
             legacy_locals,
             constants,
+            shifted_indices,
         })
     }
 }
@@ -429,6 +665,12 @@ impl AbiEmitter<'_> {
     }
 
     pub(super) fn emit_array_portal_enter(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
+        if self.array_portal.unwrap().dedicated
+            && a.owner.is_none()
+            && !self.shared_dedicated_array_transport(a)
+        {
+            return self.emit_dedicated_array_enter(a);
+        }
         self.fixed_context = self
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
@@ -451,57 +693,66 @@ impl AbiEmitter<'_> {
                         .frame_offset(FrameSlot::new(i))
                 });
                 let digits = e.nibble_transfer;
-                if let Some(requests) = &shared {
-                    let Location::Global(root) = root else {
-                        unreachable!()
-                    };
-                    e.emit_shared_array_portal_request(a, requests, root)?;
-                } else {
-                    for (i, dst) in [(0, LOW), (1, HIGH)] {
-                        if digits {
-                            continue; // Caller supplied native bits in the helper argument.
-                        }
-                        let target = match root {
-                            Location::Global(p) => Location::Global(p + dst as usize),
-                            Location::Relative(p) => Location::Relative(p + dst),
+                if !e.stage_array_slide_packet(a, root, shared.as_deref())? {
+                    if let Some(requests) = &shared {
+                        let Location::Global(root) = root else {
+                            unreachable!()
                         };
-                        e.move_location_to_zero(Location::Relative(params[i]), target);
-                    }
-                    for (i, dst) in [(2, MODE), (3, RESTORE)] {
-                        let target = match root {
-                            Location::Global(p) => Location::Global(p + dst as usize),
-                            Location::Relative(p) => Location::Relative(p + dst),
-                        };
-                        if i == 3
-                            && e.nibble_transfer
-                            && e.fixed_context.is_none()
-                            && let Location::Global(p) = target
-                        {
-                            e.relative_to_global_nibbles(
-                                params[i],
-                                p,
-                                false,
-                                "abi.portal.scalar.input",
-                            )?;
-                        } else {
+                        e.emit_shared_array_portal_request(a, requests, root)?;
+                    } else {
+                        for (i, dst) in [(0, LOW), (1, HIGH)] {
+                            if digits {
+                                continue; // Caller supplied native bits in the helper argument.
+                            }
+                            let target = match root {
+                                Location::Global(p) => Location::Global(p + dst as usize),
+                                Location::Relative(p) => Location::Relative(p + dst),
+                            };
                             e.move_location_to_zero(Location::Relative(params[i]), target);
                         }
+                        for (i, dst) in [(2, MODE), (3, RESTORE)] {
+                            let target = match root {
+                                Location::Global(p) => Location::Global(p + dst as usize),
+                                Location::Relative(p) => Location::Relative(p + dst),
+                            };
+                            if i == 3
+                                && e.nibble_transfer
+                                && e.fixed_context.is_none()
+                                && let Location::Global(p) = target
+                            {
+                                e.relative_to_global_nibbles(
+                                    params[i],
+                                    p,
+                                    false,
+                                    "abi.portal.scalar.input",
+                                )?;
+                            } else {
+                                e.move_location_to_zero(Location::Relative(params[i]), target);
+                            }
+                        }
                     }
+                    if digits {
+                        let Location::Global(root) = root else {
+                            unreachable!()
+                        };
+                        e.emit_array_portal_helper_bits(a, root)?;
+                    }
+                    e.stage_array_aggregate_request(a)?;
                 }
-                if digits {
-                    let Location::Global(root) = root else {
-                        unreachable!()
-                    };
-                    e.emit_array_portal_helper_bits(a, root)?;
-                }
-                match root {
-                    Location::Global(p) => e.emit_context_to_global(p, 0),
-                    Location::Relative(p) => e.migrate_context(p),
+                if !e.array_bidirectional_transport() {
+                    match root {
+                        Location::Global(p) => e.emit_context_to_global(p, 0),
+                        Location::Relative(p) => e.migrate_context(p),
+                    }
                 }
                 e.fixed_context = None;
                 e.move_to(0);
                 e.adjust(1);
-                e.set_bit_code_to_zero(Location::Relative(0), a.resume);
+                if e.local_shared_array_transport(a) {
+                    e.set_array_local_return(a);
+                } else {
+                    e.set_bit_code_to_zero(Location::Relative(0), a.resume);
+                }
                 e.set(PENDING, 1);
                 e.move_to(0);
                 Ok(())
@@ -512,6 +763,9 @@ impl AbiEmitter<'_> {
     pub(super) fn emit_array_portal_resume(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
         if a.owner.is_some() {
             return self.array_local_resume(a);
+        }
+        if self.shared_dedicated_array_transport(a) {
+            return self.emit_shared_dedicated_array_return(a);
         }
         let context = self
             .fixed
@@ -566,6 +820,27 @@ impl AbiEmitter<'_> {
             .max()
     }
 
+    fn array_portal_width_cells(&self, width: usize) -> usize {
+        self.array_portal
+            .unwrap()
+            .accessors
+            .iter()
+            .filter(|a| a.owner.is_none() && a.width == width)
+            .map(|a| a.cells)
+            .max()
+            .unwrap()
+    }
+
+    fn array_portal_global_exchange(&self, width: usize) -> bool {
+        // One resolver serves every global array. An exchange in any of its
+        // accessors keeps the operation available for the whole shared kernel.
+        self.array_portal
+            .unwrap()
+            .accessors
+            .iter()
+            .any(|a| a.owner.is_none() && a.width == width && a.exchange)
+    }
+
     pub(super) fn emit_array_portal_kernel(&mut self) -> Result<(), AbiCodegenError> {
         let incoming_bits = self.nibble_transfer;
         if self.array_portal_max_cells(incoming_bits).is_none() {
@@ -579,7 +854,9 @@ impl AbiEmitter<'_> {
         let body = self.capture(|e| {
             e.adjust(255);
             e.move_to(0);
-            e.emit_array_portal_resolver(incoming_bits)?;
+            e.emit_array_local_outward()?;
+            e.emit_array_aggregate_resolvers(incoming_bits)?;
+            e.emit_array_local_returns()?;
             e.move_to(PENDING);
             Ok(())
         })?;
@@ -588,7 +865,11 @@ impl AbiEmitter<'_> {
         self.emit_array_local_kernel()
     }
 
-    fn emit_array_portal_resolver(&mut self, digits: bool) -> Result<(), AbiCodegenError> {
+    fn emit_array_portal_resolver(
+        &mut self,
+        digits: bool,
+        width: usize,
+    ) -> Result<(), AbiCodegenError> {
         self.with_profile_site(
             "abi",
             if digits {
@@ -603,15 +884,18 @@ impl AbiEmitter<'_> {
             },
             |e| {
                 if digits {
-                    e.array_portal_bits()
+                    e.array_portal_bits(width)
                 } else {
-                    e.array_portal_bytes()
+                    e.array_portal_bytes(width)
                 }
             },
         )
     }
 
-    fn array_portal_operation_flags(&mut self) -> Result<(), AbiCodegenError> {
+    fn array_portal_operation_flags(
+        &mut self,
+        allow_exchange: bool,
+    ) -> Result<(), AbiCodegenError> {
         // All operation flags are zero here. Carry MODE alone until after
         // page selection, then decode once outside the duplicated leaves.
         self.move_to(READ);
@@ -623,16 +907,18 @@ impl AbiEmitter<'_> {
             e.adjust(255);
             e.move_to(WRITE);
             e.adjust(1);
-            e.move_to(MODE);
-            let exchange = e.capture_infallible(|e| {
-                e.adjust(255);
-                e.move_to(WRITE);
-                e.adjust(255);
-                e.move_to(EXCHANGE);
-                e.adjust(1);
+            if allow_exchange {
                 e.move_to(MODE);
-            });
-            e.emit_loop(exchange);
+                let exchange = e.capture_infallible(|e| {
+                    e.adjust(255);
+                    e.move_to(WRITE);
+                    e.adjust(255);
+                    e.move_to(EXCHANGE);
+                    e.adjust(1);
+                    e.move_to(MODE);
+                });
+                e.emit_loop(exchange);
+            }
             e.move_to(MODE);
         });
         self.emit_loop(nonread);
@@ -640,7 +926,29 @@ impl AbiEmitter<'_> {
         Ok(())
     }
 
-    fn array_portal_payload(&mut self, index: usize) -> Result<(), AbiCodegenError> {
+    fn array_portal_payload(
+        &mut self,
+        index: usize,
+        allow_exchange: bool,
+        width: usize,
+    ) -> Result<(), AbiCodegenError> {
+        self.with_profile_site(
+            "abi",
+            "abi.portal.detail.payload",
+            "selected payload operation",
+            |e| e.array_portal_payload_inner(index, allow_exchange, width),
+        )
+    }
+
+    fn array_portal_payload_inner(
+        &mut self,
+        index: usize,
+        allow_exchange: bool,
+        width: usize,
+    ) -> Result<(), AbiCodegenError> {
+        if width > 1 {
+            return self.array_aggregate_payload(index, width);
+        }
         let target = aggregate_element_physical_offset(index, self.config)? as isize;
         // Exactly one flag is 1. Each destructive if consumes its flag; all
         // operation lanes are zero before page return and the next request.
@@ -661,11 +969,13 @@ impl AbiEmitter<'_> {
             e.clear(target);
             Ok(())
         })?;
-        self.emit_consuming_case(EXCHANGE, |e| {
-            // VALUE was drained by the previous array-return entry.
-            e.move_static_value(target, VALUE, 1);
-            Ok(())
-        })?;
+        if allow_exchange {
+            self.emit_consuming_case(EXCHANGE, |e| {
+                // VALUE was drained by the previous array-return entry.
+                e.move_static_value(target, VALUE, 1);
+                Ok(())
+            })?;
+        }
         // Every selected operation leaves target zero: read/exchange consume
         // it, write clears it. No second destination clear is necessary.
         self.move_static_value(RESTORE, target, 1);

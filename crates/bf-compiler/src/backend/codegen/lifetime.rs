@@ -214,6 +214,32 @@ pub(super) struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     pub(super) fn new(p: &'a ContinuationProgram) -> Self {
+        Self::with_portal_requests(p, &HashMap::new())
+    }
+
+    /// Private scalar portal calls preserve the original request's effects:
+    /// they define its actual destination and do not clobber ABI Value.
+    pub(super) fn with_portal_requests(
+        p: &'a ContinuationProgram,
+        requests: &HashMap<ContinuationId, Terminator>,
+    ) -> Self {
+        Self::with_portal_index_reads(p, requests, &HashMap::new())
+    }
+
+    pub(super) fn with_portal_index_reads(
+        p: &'a ContinuationProgram,
+        requests: &HashMap<ContinuationId, Terminator>,
+        indices: &HashMap<ContinuationId, Address>,
+    ) -> Self {
+        Self::with_portal_payload_reads(p, requests, indices, &HashMap::new())
+    }
+
+    pub(super) fn with_portal_payload_reads(
+        p: &'a ContinuationProgram,
+        requests: &HashMap<ContinuationId, Terminator>,
+        indices: &HashMap<ContinuationId, Address>,
+        payloads: &HashMap<ContinuationId, AggregateRegion>,
+    ) -> Self {
         let mut plan = Self {
             out: HashMap::new(),
             terminal_out: HashMap::new(),
@@ -229,7 +255,18 @@ impl<'a> Plan<'a> {
             let mut nodes = (0..cs.len()).map(|_| Node::default()).collect::<Vec<_>>();
             for c in cs {
                 let mut terminal = Node::default();
-                effects::terminator(c.terminator(), |e| terminal.effect(e, f, p));
+                effects::terminator(requests.get(&c.id()).unwrap_or(c.terminator()), |e| {
+                    terminal.effect(e, f, p)
+                });
+                if let Some(&source) = indices.get(&c.id()) {
+                    terminal.effect(Effect::Read(ValueOperand::Cell(source)), f, p);
+                }
+                if let Some(&region) = payloads.get(&c.id()) {
+                    // A private local accessor borrows its caller's array.
+                    // The synthesized Call has no ordinary aggregate argument
+                    // describing that read, so retain the implicit payload.
+                    terminal.effect(Effect::Read(ValueOperand::Array(region)), f, p);
+                }
                 terminal
                     .next
                     .extend(c.terminator().edges().map(|(id, _)| entries[&id]));
@@ -279,7 +316,14 @@ impl<'a> Plan<'a> {
                     plan.out.insert(instruction, live_out(node, &live));
                 }
                 if let Some(origin) = node.origin {
-                    plan.terminal_out.insert(origin, live_out(node, &live));
+                    let mut out = live_out(node, &live);
+                    if let Some(&region) = payloads.get(&origin) {
+                        // Argument setup precedes the actual payload access.
+                        // An aliased index/input must survive that setup even
+                        // when it is dead after the portal resumes.
+                        out.insert(ValueOperand::Array(region), f);
+                    }
+                    plan.terminal_out.insert(origin, out);
                 }
             }
         }

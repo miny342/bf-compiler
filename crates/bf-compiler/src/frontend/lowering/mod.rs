@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 
 mod local_frame;
+mod record_alignment;
 mod structured_frame;
 
 use crate::cir::ir::{
@@ -88,6 +89,16 @@ fn lower_hir_with_slot_reuse(
 pub(crate) fn lower_hir_unallocated(
     program: &HirProgram,
 ) -> Result<ContinuationProgram, ContinuationLoweringError> {
+    lower_hir_unallocated_with_alignment(
+        program,
+        std::env::var("BFC_EVAL_GLOBAL_RECORD_ALIGNMENT").as_deref() == Ok("power2"),
+    )
+}
+
+fn lower_hir_unallocated_with_alignment(
+    program: &HirProgram,
+    record_alignment: bool,
+) -> Result<ContinuationProgram, ContinuationLoweringError> {
     validate_program_shape(program)?;
 
     let reachable = crate::frontend::reachability::ReachableFunctions::analyze(program);
@@ -112,9 +123,18 @@ pub(crate) fn lower_hir_unallocated(
         .globals
         .iter()
         .map(|global| {
+            let value_type = record_alignment::layout(program, global.ty, record_alignment)
+                .map_or_else(
+                    || value_type(program, global.ty),
+                    |layout| {
+                        Ok(ValueType::Aggregate {
+                            cells: layout.storage_cells(),
+                        })
+                    },
+                )?;
             Ok(GlobalDescriptor::new(
                 ContinuationGlobalId::new(global.id.index()),
-                value_type(program, global.ty)?,
+                value_type,
             ))
         })
         .collect::<Result<Vec<_>, ContinuationLoweringError>>()?;
@@ -133,6 +153,7 @@ pub(crate) fn lower_hir_unallocated(
             lowered.entry,
             &function_map,
             &mut ids,
+            record_alignment,
         )?;
         lowerer.lower()?;
         let descriptor = lowerer
@@ -331,6 +352,7 @@ struct FunctionLowerer<'a, 'ids> {
     outbox_cells: usize,
     function_map: &'a [Option<LoweredFunction>],
     current_source: Option<SourceSpan>,
+    record_alignment: bool,
 }
 
 impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
@@ -341,6 +363,7 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         entry: ContinuationId,
         function_map: &'a [Option<LoweredFunction>],
         ids: &'ids mut IdAllocator,
+        record_alignment: bool,
     ) -> Result<Self, ContinuationLoweringError> {
         let mut next_slot = 0;
         let mut frame_aggregates = Vec::new();
@@ -378,6 +401,7 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
             outbox_cells: 0,
             function_map,
             current_source: None,
+            record_alignment,
         })
     }
 
@@ -1318,36 +1342,63 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         result_cells: usize,
     ) -> Result<ValueLocation, ContinuationLoweringError> {
         let root_cells = self.program.types.cells(_root_type);
+        let layout = self.global_record_layout(region);
         let mut constant_offset = 0usize;
+        let mut storage_offset = 0usize;
         let mut dynamic = Vec::new();
-        for projection in projections {
+        for (projection_index, projection) in projections.iter().enumerate() {
             match projection {
                 Projection::Field { cell_offset } => {
                     constant_offset =
                         constant_offset.checked_add(*cell_offset).ok_or_else(|| {
                             invalid_hir(Some(self.source.id), "projection offset overflows")
                         })?;
+                    storage_offset = storage_offset.checked_add(*cell_offset).ok_or_else(|| {
+                        invalid_hir(Some(self.source.id), "projection storage offset overflows")
+                    })?;
                 }
                 Projection::Index {
                     index,
                     length,
                     element_cells,
-                } => match index {
-                    ArrayIndex::Constant(index) => {
-                        let contribution = usize::from(*index)
-                            .checked_mul(*element_cells)
-                            .ok_or_else(|| {
-                                invalid_hir(Some(self.source.id), "projection stride overflows")
-                            })?;
-                        constant_offset =
-                            constant_offset.checked_add(contribution).ok_or_else(|| {
-                                invalid_hir(Some(self.source.id), "projection offset overflows")
-                            })?;
+                } => {
+                    let stride = if projection_index == 0 {
+                        layout.map_or(*element_cells, |layout| layout.stride)
+                    } else {
+                        *element_cells
+                    };
+                    match index {
+                        ArrayIndex::Constant(index) => {
+                            let contribution = usize::from(*index)
+                                .checked_mul(*element_cells)
+                                .ok_or_else(|| {
+                                    invalid_hir(Some(self.source.id), "projection stride overflows")
+                                })?;
+                            constant_offset =
+                                constant_offset.checked_add(contribution).ok_or_else(|| {
+                                    invalid_hir(Some(self.source.id), "projection offset overflows")
+                                })?;
+                            storage_offset = storage_offset
+                                .checked_add(usize::from(*index).checked_mul(stride).ok_or_else(
+                                    || {
+                                        invalid_hir(
+                                            Some(self.source.id),
+                                            "projection storage stride overflows",
+                                        )
+                                    },
+                                )?)
+                                .ok_or_else(|| {
+                                    invalid_hir(
+                                        Some(self.source.id),
+                                        "projection storage offset overflows",
+                                    )
+                                })?;
+                        }
+                        ArrayIndex::Dynamic(index) => {
+                            dynamic.push((index.as_ref(), *length, stride));
+                        }
                     }
-                    ArrayIndex::Dynamic(index) => {
-                        dynamic.push((index.as_ref(), *length, *element_cells));
-                    }
-                },
+                }
             }
         }
         if dynamic.is_empty() {
@@ -1357,6 +1408,10 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
                 cells: result_cells,
             }));
         }
+        // The source-level offsets above remain logical for statically
+        // addressed AggregateRefs. Dynamic portals instead receive the flat
+        // storage offset directly, while the original element index is known.
+        let constant_offset = storage_offset;
         let low = self.temporary_cell();
         let high = self.temporary_cell();
         self.emit(FrameInstruction::Set {
@@ -1659,7 +1714,7 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         }
         Ok(Address::ArrayElement {
             array: aggregate.region,
-            index: aggregate.offset + relative,
+            index: self.global_record_index(aggregate.region, aggregate.offset + relative),
         })
     }
 
@@ -1668,7 +1723,7 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
             self.emit(FrameInstruction::Set {
                 dst: Address::ArrayElement {
                     array: aggregate.region,
-                    index: aggregate.offset + index,
+                    index: self.global_record_index(aggregate.region, aggregate.offset + index),
                 },
                 value: 0,
             });
@@ -1680,7 +1735,11 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         if source.cells == 0 || source == destination {
             return;
         }
-        if source.offset == 0 && destination.offset == 0 {
+        if source.offset == 0
+            && destination.offset == 0
+            && self.global_record_layout(source.region).is_none()
+            && self.global_record_layout(destination.region).is_none()
+        {
             self.emit(FrameInstruction::AggregateCopy {
                 src: source.region,
                 dst: destination.region,
@@ -1693,11 +1752,11 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         for index in 0..source.cells {
             let source_address = Address::ArrayElement {
                 array: source.region,
-                index: source.offset + index,
+                index: self.global_record_index(source.region, source.offset + index),
             };
             let destination_address = Address::ArrayElement {
                 array: destination.region,
-                index: destination.offset + index,
+                index: self.global_record_index(destination.region, destination.offset + index),
             };
             self.copy_cell(source_address, destination_address);
         }

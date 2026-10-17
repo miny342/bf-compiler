@@ -30,7 +30,7 @@ impl AbiEmitter<'_> {
         if !plan
             .accessors
             .iter()
-            .any(|a| a.function == callee && a.owner.is_none())
+            .any(|a| a.function == callee && a.owner.is_none() && a.width == 1)
             || !self.fixed.is_some_and(|p| p.contexts.contains_key(&callee))
         {
             return Ok(None);
@@ -144,6 +144,7 @@ impl AbiEmitter<'_> {
                                 e.adjust(mode);
                                 e.move_location_to_context(Location::Global(root + MODE as usize));
                             }
+                            e.finish_array_response_pull(a, request.caller, mode);
                             Ok(())
                         },
                     )

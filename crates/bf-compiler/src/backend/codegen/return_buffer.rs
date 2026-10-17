@@ -102,19 +102,27 @@ fn body(instructions: &[FrameInstruction], mut live: u8, conflict: &mut bool) ->
 }
 impl ReturnBufferPlan {
     pub fn new(program: &ContinuationProgram) -> Self {
+        Self::with_portal_requests(program, &HashMap::new())
+    }
+
+    pub(super) fn with_portal_requests(
+        program: &ContinuationProgram,
+        requests: &HashMap<ContinuationId, Terminator>,
+    ) -> Self {
         let mut plan = Self::default();
         let mut live = HashMap::<ContinuationId, u8>::new();
         // Only two logical cells are tracked, so each node can grow twice.
         loop {
             let mut changed = false;
             for c in program.continuations().iter().rev() {
+                let terminal = requests.get(&c.id()).unwrap_or(c.terminator());
                 let after = c
                     .terminator()
                     .edges()
                     .fold(0, |v, (id, _)| v | live.get(&id).copied().unwrap_or(0));
                 let mut before = after;
                 let mut conflict = false;
-                if let Terminator::Call { callee, .. } = c.terminator() {
+                if let Terminator::Call { callee, .. } = terminal {
                     before &= !SCALAR;
                     match program.function(*callee).unwrap().return_type() {
                         ValueType::Array(n) | ValueType::Aggregate { cells: n } if n > 0 => {
@@ -123,11 +131,7 @@ impl ReturnBufferPlan {
                         _ => {}
                     }
                 }
-                before = transfer(
-                    before,
-                    |v| effects::terminator(c.terminator(), v),
-                    &mut conflict,
-                );
+                before = transfer(before, |v| effects::terminator(terminal, v), &mut conflict);
                 before = body(c.body(), before, &mut conflict);
                 let entry = live.entry(c.id()).or_default();
                 let next = *entry | before;
@@ -140,9 +144,10 @@ impl ReturnBufferPlan {
         }
         let mut conflict = false;
         for c in program.continuations() {
+            let terminal = requests.get(&c.id()).unwrap_or(c.terminator());
             let after = c.terminator().edges().fold(0, |v, (id, _)| v | live[&id]);
             let mut before = after;
-            if let Terminator::Call { callee, .. } = c.terminator() {
+            if let Terminator::Call { callee, .. } = terminal {
                 before &= !SCALAR;
                 match program.function(*callee).unwrap().return_type() {
                     ValueType::Cell => {
@@ -170,11 +175,7 @@ impl ReturnBufferPlan {
                     }
                 }
             }
-            before = transfer(
-                before,
-                |v| effects::terminator(c.terminator(), v),
-                &mut conflict,
-            );
+            before = transfer(before, |v| effects::terminator(terminal, v), &mut conflict);
             body(c.body(), before, &mut conflict);
             // Explicit reads and writes need a lane even without a scalar call.
             let declared = program.function(c.function()).unwrap().outbox_cells();
@@ -214,9 +215,9 @@ impl ReturnBufferPlan {
                 }
             }
             scan(c.body(), &mut mark);
-            effects::terminator(c.terminator(), mark);
+            effects::terminator(terminal, mark);
             if matches!(
-                c.terminator(),
+                terminal,
                 Terminator::ArrayLoad { .. }
                     | Terminator::AggregateLoad { .. }
                     | Terminator::AggregateExchange { .. }

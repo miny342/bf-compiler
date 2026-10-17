@@ -200,6 +200,14 @@ impl<'a> AbiEmitter<'a> {
         arguments: &[ValueOperand],
         return_to: ContinuationId,
     ) -> Result<(), AbiCodegenError> {
+        if self.array_portal.is_some_and(|p| {
+            p.dedicated
+                && p.accessors
+                    .iter()
+                    .any(|a| a.function == callee && a.owner.is_none())
+        }) {
+            return self.emit_dedicated_array_call(call, caller, callee, arguments, return_to);
+        }
         let attributes = if self.config.frontier() {
             BTreeMap::from([
                 ("caller".into(), caller.index().to_string()),

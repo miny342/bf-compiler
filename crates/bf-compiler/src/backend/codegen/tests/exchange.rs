@@ -586,6 +586,94 @@ fn portal_exchange_returns_old_value_to_a_distinct_cell_and_preserves_live_input
 }
 
 #[test]
+fn experimental_array_portal_shared_kernel_keeps_exchange_for_other_arrays() {
+    let original = exchange_program(true, 257, 256);
+    let other = AggregateRegion::Global(GlobalId::new(1));
+    let mut globals = original.globals().to_vec();
+    globals.push(crate::GlobalDescriptor::aggregate(GlobalId::new(1), 257));
+    let mut continuations = original.continuations().to_vec();
+    for c in &mut continuations {
+        let mut terminator = c.terminator().clone();
+        if c.id() == id(5)
+            && let Terminator::AggregateStore { destination, .. } = &mut terminator
+        {
+            *destination = other;
+        }
+        if c.id() == id(6)
+            && let Terminator::AggregateLoad { source, .. } = &mut terminator
+        {
+            *source = other;
+        }
+        *c = Continuation::new(c.id(), c.function(), c.body().to_vec(), terminator);
+    }
+    // Discover the read/write-only array before the array that uses exchange.
+    // Both arrays still execute through the same global resolver.
+    continuations.sort_by_key(|c| !matches!(c.id().get(), 5 | 6));
+    let program = ContinuationProgram::new_with_globals(
+        original.main(),
+        globals,
+        original.functions().to_vec(),
+        continuations,
+    )
+    .unwrap();
+    for static_frames in [false, true] {
+        for nibble_transfer in [false, true] {
+            let bf = lower_continuations_with_codegen_options(
+                &program,
+                AbiCodegenOptions {
+                    array_portal: true,
+                    static_frames,
+                    nibble_transfer,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut source = Vec::new();
+            bf.write_compressed_source(&mut source).unwrap();
+            for value in [0, 255] {
+                let input = [0, 1, value];
+                let mut expected = Vec::new();
+                crate::run_continuations_with_io(
+                    &program,
+                    &mut &input[..],
+                    &mut expected,
+                    Default::default(),
+                    |_| {},
+                )
+                .unwrap();
+                let mut counts = None;
+                for disabled in [false, true] {
+                    let run = bf_interpreter::run_with_options(
+                        &source,
+                        &input,
+                        bf_interpreter::RunOptions {
+                            collect_stats: true,
+                            disable_clear: disabled,
+                            disable_scan: disabled,
+                            disable_transfer: disabled,
+                            disable_countdown: disabled,
+                            disable_remote_transfer: disabled,
+                            disable_compare: disabled,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(run.output, expected);
+                    let current = (
+                        run.stats.executed_rle_instructions,
+                        run.stats.executed_instructions,
+                    );
+                    if let Some(previous) = counts {
+                        assert_eq!(current, previous);
+                    }
+                    counts = Some(current);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn experimental_array_portal_exchange_smoke() {
     for (cells, index) in [
         (1, 0),
@@ -1043,6 +1131,16 @@ fn experimental_array_portal_preserves_abi_value_and_rle_counts() {
                     body.insert(
                         0,
                         FrameInstruction::Set {
+                            dst: Address::ArrayElement {
+                                array: AggregateRegion::Outbox,
+                                index: 0,
+                            },
+                            value: 77,
+                        },
+                    );
+                    body.insert(
+                        0,
+                        FrameInstruction::Set {
                             dst: Address::AbiValue,
                             value: 143,
                         },
@@ -1051,13 +1149,33 @@ fn experimental_array_portal_preserves_abi_value_and_rle_counts() {
                 body.push(FrameInstruction::Output {
                     src: Address::AbiValue,
                 });
+                body.push(FrameInstruction::Output {
+                    src: Address::ArrayElement {
+                        array: AggregateRegion::Outbox,
+                        index: 0,
+                    },
+                });
                 Continuation::new(c.id(), c.function(), body, c.terminator().clone())
             })
             .collect();
         let program = ContinuationProgram::new_with_globals(
             original.main(),
             original.globals().to_vec(),
-            original.functions().to_vec(),
+            original
+                .functions()
+                .iter()
+                .map(|f| {
+                    FunctionDescriptor::new_aggregates(
+                        f.id(),
+                        f.parameter_locations().to_vec(),
+                        f.frame_slots(),
+                        f.frame_aggregates().to_vec(),
+                        1,
+                        f.return_type(),
+                        f.entry(),
+                    )
+                })
+                .collect(),
             continuations,
         )
         .unwrap();
@@ -1190,7 +1308,9 @@ fn experimental_array_portal_shared_pull_preserves_aliases_and_rejects_mixed_rec
                 .sites
                 .iter()
                 .any(|s| s.stable_key.starts_with("abi.portal.scalar.request.pull."));
-            assert_eq!(pulls, static_frames && !nonuniform);
+            let dedicated =
+                std::env::var("BFC_EVAL_ARRAY_PORTAL_PROTOCOL").as_deref() == Ok("dedicated");
+            assert_eq!(pulls, static_frames && !nonuniform && !dedicated);
             for value in [0, 255] {
                 let input = [16, 0, value];
                 let mut expected = Vec::new();
@@ -1364,6 +1484,310 @@ fn experimental_array_portal_caller_bits_preserve_live_indices_and_all_byte_patt
 }
 
 #[test]
+fn experimental_array_portal_uniform_response_preserves_zero_store_and_aliases() {
+    for uniform in [false, true] {
+        for stores in [false, true] {
+            for destination in [2, 3] {
+                let original = exchange_program(true, 256, 16);
+                let slot = |n| Address::Frame(FrameSlot::new(n));
+                let nodes = original
+                    .continuations()
+                    .iter()
+                    .map(|c| {
+                        let body = c
+                            .body()
+                            .iter()
+                            .map(|i| match i {
+                                FrameInstruction::Output { src } if uniform && *src == slot(3) => {
+                                    FrameInstruction::Output {
+                                        src: slot(destination),
+                                    }
+                                }
+                                other => other.clone(),
+                            })
+                            .chain(
+                                (c.id() == id(6))
+                                    .then_some(FrameInstruction::Output { src: slot(2) }),
+                            )
+                            .collect();
+                        let mut t = c.terminator().clone();
+                        match &mut t {
+                            Terminator::AggregateLoad {
+                                destination: dst, ..
+                            } if uniform => *dst = ValueOperand::Cell(slot(destination)),
+                            Terminator::AggregateExchange {
+                                destination: dst, ..
+                            } if uniform => *dst = slot(destination),
+                            Terminator::AggregateStore { return_to, .. } if !stores => {
+                                t = Terminator::Goto { target: *return_to }
+                            }
+                            _ => {}
+                        }
+                        Continuation::new(c.id(), c.function(), body, t)
+                    })
+                    .collect();
+                let program = ContinuationProgram::new_with_globals(
+                    original.main(),
+                    original.globals().to_vec(),
+                    original.functions().to_vec(),
+                    nodes,
+                )
+                .unwrap();
+                for static_frames in [false, true] {
+                    for nibble_transfer in [false, true] {
+                        let annotated = lower_continuations_with_profile_and_codegen_options(
+                            &program,
+                            ProfileGranularity::Abi,
+                            AbiCodegenOptions {
+                                array_portal: true,
+                                static_frames,
+                                nibble_transfer,
+                                anchor_bank: true,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
+                        let fusion = matches!(
+                            std::env::var("BFC_EVAL_ARRAY_PORTAL_PROTOCOL")
+                                .unwrap_or_else(|_| "local-combined".into())
+                                .as_str(),
+                            "local-fused" | "local-combined"
+                        );
+                        assert_eq!(
+                            artifact
+                                .map
+                                .sites
+                                .iter()
+                                .any(|s| s.stable_key == "abi.portal.scalar.response.direct"),
+                            fusion && uniform && static_frames
+                        );
+                        for value in [0, 255] {
+                            let input = [16, 0, value];
+                            let mut expected = Vec::new();
+                            crate::run_continuations_with_io(
+                                &program,
+                                &mut &input[..],
+                                &mut expected,
+                                Default::default(),
+                                |_| {},
+                            )
+                            .unwrap();
+                            let mut counts = None;
+                            for disabled in [false, true] {
+                                let result = bf_interpreter::run_with_options(
+                                    artifact.source.as_bytes(),
+                                    &input,
+                                    bf_interpreter::RunOptions {
+                                        collect_stats: true,
+                                        disable_clear: disabled,
+                                        disable_scan: disabled,
+                                        disable_transfer: disabled,
+                                        disable_countdown: disabled,
+                                        disable_remote_transfer: disabled,
+                                        disable_compare: disabled,
+                                        ..Default::default()
+                                    },
+                                )
+                                .unwrap();
+                                assert_eq!(
+                                    result.output, expected,
+                                    "uniform={uniform}, stores={stores}, dst={destination}, fixed={static_frames}, nibble={nibble_transfer}"
+                                );
+                                let logical = (
+                                    result.stats.executed_rle_instructions,
+                                    result.stats.executed_instructions,
+                                );
+                                if let Some(previous) = counts {
+                                    assert_eq!(logical, previous);
+                                }
+                                counts = Some(logical);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn experimental_array_portal_many_mailboxes_reuse_saved_pcs_and_zero_landings() {
+    // Nine arrays exercise a four-bit, non-power-of-two local return tree.
+    // Repeated requests reuse every mailbox's saved PC and response packet.
+    let mut source = String::new();
+    for i in 0..9 {
+        source.push_str(&format!("cell[17] data{i}; "));
+    }
+    source.push_str("void main() { cell go=input(); while(go) { cell i=input(); cell v=input(); ");
+    for i in 0..9 {
+        source.push_str(&format!("data{i}[i]=v+{i}; output(data{i}[i]); "));
+    }
+    source.push_str("go=input(); } }");
+    let program = crate::lower_source(&source).unwrap();
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for (index, value) in [(0, 0u8), (16, 255), (3, 17), (0, 255), (16, 0)] {
+        input.extend([1, index, value]);
+        expected.extend((0..9).map(|i| value.wrapping_add(i)));
+    }
+    input.push(0);
+    for static_frames in [false, true] {
+        for nibble_transfer in [false, true] {
+            let annotated = lower_continuations_with_profile_and_codegen_options(
+                &program,
+                ProfileGranularity::Abi,
+                AbiCodegenOptions {
+                    array_portal: true,
+                    static_frames,
+                    nibble_transfer,
+                    anchor_bank: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
+            let mut logical = None;
+            for disabled in [false, true] {
+                let result = bf_interpreter::run_with_options(
+                    artifact.source.as_bytes(),
+                    &input,
+                    bf_interpreter::RunOptions {
+                        collect_stats: true,
+                        disable_clear: disabled,
+                        disable_scan: disabled,
+                        disable_transfer: disabled,
+                        disable_countdown: disabled,
+                        disable_remote_transfer: disabled,
+                        disable_compare: disabled,
+                        profile: Some(bf_interpreter::ProfileOptions {
+                            map: artifact.map.clone(),
+                            mode: bf_interpreter::ProfileMode::Counters,
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    result.output, expected,
+                    "fixed={static_frames}, bits={nibble_transfer}"
+                );
+                let counts = (
+                    result.stats.executed_rle_instructions,
+                    result.stats.executed_instructions,
+                );
+                if let Some(previous) = logical {
+                    assert_eq!(counts, previous);
+                }
+                logical = Some(counts);
+                if static_frames
+                    && std::env::var("BFC_EVAL_ARRAY_PORTAL_PROTOCOL").as_deref()
+                        == Ok("local-shared")
+                {
+                    let profile = result.profile.unwrap();
+                    let total = |key: &str| {
+                        profile
+                            .sites
+                            .iter()
+                            .filter(|s| {
+                                artifact
+                                    .map
+                                    .sites
+                                    .iter()
+                                    .find(|m| m.id == s.site)
+                                    .unwrap()
+                                    .stable_key
+                                    == key
+                            })
+                            .map(|s| s.counters.rle_instructions)
+                            .sum::<u64>()
+                    };
+                    assert!(total("abi.portal.scalar.local.return") > 0);
+                    assert_eq!(total("abi.portal.scalar.mailbox.return"), 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn experimental_array_portal_saved_sixteen_bit_pc_dispatches_in_place() {
+    let original = exchange_program(true, 17, 16);
+    let mut continuations = original.continuations().to_vec();
+    // Keep enough real dispatcher entries to require all sixteen PC bits.
+    // Sparse logical IDs alone would still receive a short dense encoding.
+    let used = continuations.iter().map(|c| c.id()).collect::<HashSet<_>>();
+    for n in 1..=32768 {
+        if !used.contains(&id(n)) {
+            continuations.push(Continuation::new(
+                id(n),
+                original.main(),
+                vec![],
+                Terminator::Halt,
+            ));
+        }
+    }
+    let program = ContinuationProgram::new_with_globals(
+        original.main(),
+        original.globals().to_vec(),
+        original.functions().to_vec(),
+        continuations,
+    )
+    .unwrap();
+    let annotated = lower_continuations_with_profile_and_codegen_options(
+        &program,
+        ProfileGranularity::Abi,
+        AbiCodegenOptions {
+            array_portal: true,
+            static_frames: true,
+            region_emission: false,
+            nibble_transfer: true,
+            anchor_bank: true,
+            unlimited_tape: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
+    assert!(
+        artifact
+            .map
+            .sites
+            .iter()
+            .any(|s| s.stable_key == "abi.dispatch.bits"
+                && s.attributes.get("pc_bits").is_some_and(|bits| bits == "16"))
+    );
+    let mut counts = None;
+    for disabled in [false, true] {
+        let result = bf_interpreter::run_with_options(
+            artifact.source.as_bytes(),
+            &[16, 0, 255],
+            bf_interpreter::RunOptions {
+                collect_stats: true,
+                unbounded_tape: true,
+                disable_clear: disabled,
+                disable_scan: disabled,
+                disable_transfer: disabled,
+                disable_countdown: disabled,
+                disable_remote_transfer: disabled,
+                disable_compare: disabled,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.output, [211, 255, 255, 0, 77, 16, 0]);
+        let logical = (
+            result.stats.executed_rle_instructions,
+            result.stats.executed_instructions,
+        );
+        if let Some(previous) = counts {
+            assert_eq!(logical, previous);
+        }
+        counts = Some(logical);
+    }
+}
+
+#[test]
 fn experimental_array_portal_reuses_free_ids_at_u16_limit() {
     let original = exchange_program(true, 17, 16);
     let f = original.function(original.main()).unwrap();
@@ -1415,5 +1839,79 @@ fn experimental_array_portal_reuses_free_ids_at_u16_limit() {
             bf_interpreter::run(&source, &[16, 0, 255]).unwrap(),
             [211, 255, 255, 0, 77, 16, 0]
         );
+    }
+}
+
+#[test]
+fn scalar_portal_region_terminal_arms_keep_their_fixed_caller_origin() {
+    let p = crate::lower_source(
+        "cell[32] a; cell[32] b;
+         void visit(cell i) {
+             if (i) { a[i] = i; } else { b[i] = i + 17; }
+             output(a[i]); output(b[i]); output(i);
+         }
+         void main() { visit(input()); visit(input()); }",
+    )
+    .unwrap();
+    for static_frames in [false, true] {
+        for extras in [false, true] {
+            let bf = lower_continuations_with_codegen_options(
+                &p,
+                AbiCodegenOptions {
+                    array_portal: true,
+                    static_frames,
+                    nibble_transfer: extras,
+                    anchor_bank: extras,
+                    inplace_compare: extras,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut code = Vec::new();
+            crate::optimize_bf(&bf)
+                .write_compressed_source(&mut code)
+                .unwrap();
+            for input in [[0, 31], [31, 0], [1, 2]] {
+                let mut expected = Vec::new();
+                crate::run_continuations_with_io(
+                    &p,
+                    &mut &input[..],
+                    &mut expected,
+                    Default::default(),
+                    |_| {},
+                )
+                .unwrap();
+                let mut counts = None;
+                for rle in [false, true] {
+                    let run = bf_interpreter::run_with_options(
+                        &code,
+                        &input,
+                        bf_interpreter::RunOptions {
+                            collect_stats: true,
+                            disable_clear: rle,
+                            disable_scan: rle,
+                            disable_transfer: rle,
+                            disable_countdown: rle,
+                            disable_remote_transfer: rle,
+                            disable_compare: rle,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        run.output, expected,
+                        "static={static_frames}, extras={extras}, input={input:?}, rle={rle}"
+                    );
+                    let current = (
+                        run.stats.executed_rle_instructions,
+                        run.stats.executed_instructions,
+                    );
+                    if let Some(previous) = counts {
+                        assert_eq!(current, previous);
+                    }
+                    counts = Some(current);
+                }
+            }
+        }
     }
 }

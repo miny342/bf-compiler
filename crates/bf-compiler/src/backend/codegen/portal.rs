@@ -939,6 +939,21 @@ impl<'a> AbiEmitter<'a> {
         value: isize,
         scratch: isize,
     ) -> Result<(), AbiCodegenError> {
+        self.with_profile_site(
+            "abi",
+            "abi.portal.detail.payload",
+            "legacy selected payload operation",
+            |e| e.emit_portal_payload_exchange_inner(kind, payload, value, scratch),
+        )
+    }
+
+    fn emit_portal_payload_exchange_inner(
+        &mut self,
+        kind: PortalAccessKind,
+        payload: isize,
+        value: isize,
+        scratch: isize,
+    ) -> Result<(), AbiCodegenError> {
         debug_assert!(payload != value && payload != scratch && value != scratch);
         match kind {
             // Value starts zero on reads. Scratch2 was the zero-test guard

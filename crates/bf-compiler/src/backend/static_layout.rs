@@ -63,14 +63,14 @@ impl StaticLayout {
         config: AbiConfig,
         descriptors: &[GlobalDescriptor],
     ) -> Result<Self, StaticLayoutError> {
-        Self::new_with_capacity_check(config, descriptors, true, false, false)
+        Self::new_with_capacity_check(config, descriptors, true, false, 0)
     }
 
     pub(crate) fn new_unbounded(
         config: AbiConfig,
         descriptors: &[GlobalDescriptor],
     ) -> Result<Self, StaticLayoutError> {
-        Self::new_with_capacity_check(config, descriptors, false, false, false)
+        Self::new_with_capacity_check(config, descriptors, false, false, 0)
     }
 
     pub(crate) fn new_with_anchor_bank(
@@ -78,7 +78,7 @@ impl StaticLayout {
         descriptors: &[GlobalDescriptor],
         check_capacity: bool,
     ) -> Result<Self, StaticLayoutError> {
-        Self::new_with_capacity_check(config, descriptors, check_capacity, true, false)
+        Self::new_with_capacity_check(config, descriptors, check_capacity, true, 0)
     }
 
     /// A root-only ingress chunk keeps live index bits outside the main
@@ -90,7 +90,27 @@ impl StaticLayout {
         check_capacity: bool,
         anchor_bank: bool,
     ) -> Result<Self, StaticLayoutError> {
-        Self::new_with_capacity_check(config, descriptors, check_capacity, anchor_bank, true)
+        Self::new_with_capacity_check(config, descriptors, check_capacity, anchor_bank, 1)
+    }
+
+    /// Dedicated scalar accessors keep a saved resume packet and, optionally,
+    /// native index bits before the root. Neither enlarges any page stride.
+    /// Iterative aggregates add their cursor/count/buffer prefix here as well,
+    /// reserving it once per root rather than once per page.
+    pub(crate) fn new_with_array_portal_packets(
+        config: AbiConfig,
+        descriptors: &[GlobalDescriptor],
+        check_capacity: bool,
+        anchor_bank: bool,
+        index_bits: bool,
+    ) -> Result<Self, StaticLayoutError> {
+        Self::new_with_capacity_check(
+            config,
+            descriptors,
+            check_capacity,
+            anchor_bank,
+            1 + usize::from(index_bits) + config.array_portal_root_chunks(),
+        )
     }
 
     fn new_with_capacity_check(
@@ -98,7 +118,7 @@ impl StaticLayout {
         descriptors: &[GlobalDescriptor],
         check_capacity: bool,
         anchor_bank: bool,
-        portal_ingress: bool,
+        portal_ingress: usize,
     ) -> Result<Self, StaticLayoutError> {
         validate_descriptors(descriptors)?;
 
@@ -123,9 +143,14 @@ impl StaticLayout {
         // bases move. With D=16, the near-anchor group holds up to 16 cells.
         aggregates.sort_by_key(|(_, cells)| *cells <= config.chunk_cells());
         for (descriptor, cells) in aggregates {
-            if portal_ingress && cells > 0 {
+            if portal_ingress > 0 && cells > 0 {
                 next_head = next_head
-                    .checked_add(config.stride())
+                    .checked_add(
+                        config
+                            .stride()
+                            .checked_mul(portal_ingress)
+                            .ok_or(StaticLayoutError::SizeOverflow)?,
+                    )
                     .ok_or(StaticLayoutError::SizeOverflow)?;
             }
             let chunks = aggregate_region_chunks(cells, config)
@@ -177,7 +202,7 @@ impl StaticLayout {
             config,
             globals,
             scalar_cells,
-            aggregate_ingress_cells: if portal_ingress { config.stride() } else { 0 },
+            aggregate_ingress_cells: portal_ingress * config.stride(),
             remote_copy_scratch_start,
             anchor_head: next_head,
             anchor_bank_base,
@@ -633,19 +658,30 @@ mod tests {
             .with_frontier(true)
             .with_array_portal(true);
         for bank in [false, true] {
-            let mut layout =
-                StaticLayout::new_with_array_portal_ingress(config, &descriptors, true, bank)
-                    .unwrap();
-            let root = layout.aggregate_base_head(GlobalId::new(0)).unwrap();
-            let large = layout.aggregate_base_head(GlobalId::new(2)).unwrap();
-            let start = layout.reserve_internal_cells(37).unwrap();
-            let shift = layout.place_internal_before_near_globals(37);
-            assert_eq!(start - shift, root - config.stride());
-            assert_eq!(
-                layout.aggregate_base_head(GlobalId::new(0)).unwrap(),
-                root + 37
-            );
-            assert_eq!(layout.aggregate_base_head(GlobalId::new(2)).unwrap(), large);
+            for packets in 1..=2 {
+                let mut layout = if packets == 1 {
+                    StaticLayout::new_with_array_portal_ingress(config, &descriptors, true, bank)
+                } else {
+                    StaticLayout::new_with_array_portal_packets(
+                        config,
+                        &descriptors,
+                        true,
+                        bank,
+                        true,
+                    )
+                }
+                .unwrap();
+                let root = layout.aggregate_base_head(GlobalId::new(0)).unwrap();
+                let large = layout.aggregate_base_head(GlobalId::new(2)).unwrap();
+                let start = layout.reserve_internal_cells(37).unwrap();
+                let shift = layout.place_internal_before_near_globals(37);
+                assert_eq!(start - shift, root - packets * config.stride());
+                assert_eq!(
+                    layout.aggregate_base_head(GlobalId::new(0)).unwrap(),
+                    root + 37
+                );
+                assert_eq!(layout.aggregate_base_head(GlobalId::new(2)).unwrap(), large);
+            }
         }
     }
 
@@ -658,7 +694,7 @@ mod tests {
                 &descriptors,
                 true,
                 bank,
-                false,
+                0,
             )
             .unwrap();
             let before = layout.clone();
@@ -950,6 +986,77 @@ mod tests {
                     index: 299,
                     cells: 299,
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn experimental_global_pages_pack_payload_without_local_allocation_heads() {
+        let global = GlobalId::new(0);
+        for buffer in [0, 3, 64] {
+            let config = AbiConfig::default()
+                .with_bit_pc(true)
+                .with_frontier(true)
+                .with_array_portal(true)
+                .with_array_portal_buffer(buffer);
+            let header = config.portal_chunks() * config.stride();
+            for cells in [0, 1, 15, 16, 17, 255, 256, 257, 512, 65_536] {
+                let layout = StaticLayout::new_unbounded(
+                    config,
+                    &[GlobalDescriptor::aggregate(global, cells)],
+                )
+                .unwrap();
+                if cells == 0 {
+                    assert_eq!(layout.aggregate_chunk_count(global), Ok(0));
+                    continue;
+                }
+                let base = layout.aggregate_base_head(global).unwrap();
+                let span = header + 256;
+                let end = base + layout.aggregate_chunk_count(global).unwrap() * config.stride();
+                for index in 0..cells {
+                    let position = layout.aggregate_element_position(global, index).unwrap();
+                    assert_eq!(position, base + (index / 256) * span + header + index % 256);
+                    assert!(position < end);
+                    if index > 0 {
+                        let previous = layout
+                            .aggregate_element_position(global, index - 1)
+                            .unwrap();
+                        assert_eq!(
+                            position - previous,
+                            if index % 256 == 0 { header + 1 } else { 1 }
+                        );
+                    }
+                }
+                assert_eq!(
+                    super::super::frame_layout::aggregate_page_portal_offset(1, config),
+                    Ok(span)
+                );
+            }
+            // The same codegen config must not pack activation-owned payload:
+            // flag borrowing and stack scans still rely on its 17-cell stride.
+            let region = crate::FrameAggregateId::new(0);
+            let mut local = super::super::frame_layout::FrameLayout::with_aggregates(
+                config,
+                0,
+                &[crate::FrameAggregateDescriptor::new(region, 257)],
+                0,
+            )
+            .unwrap();
+            local
+                .set_local_array_portals(&std::collections::BTreeSet::new())
+                .unwrap();
+            assert_eq!(
+                local.aggregate_element_offset(region, 16).unwrap()
+                    - local.aggregate_element_offset(region, 15).unwrap(),
+                2
+            );
+            local
+                .set_local_array_portals(&std::collections::BTreeSet::from([region]))
+                .unwrap();
+            assert_eq!(
+                local.aggregate_element_offset(region, 256).unwrap()
+                    - local.aggregate_element_offset(region, 255).unwrap(),
+                config.stride() as isize + 2
             );
         }
     }

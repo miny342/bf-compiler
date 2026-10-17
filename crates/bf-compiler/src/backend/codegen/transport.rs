@@ -460,14 +460,17 @@ impl<'a> AbiEmitter<'a> {
         let body = self.capture_infallible(|e| {
             e.adjust(255);
             let next = level + 1;
+            // Numeric digit updates commute modulo 256 and are not observed
+            // until decomposition finishes. Keep the decrement/child prefix
+            // intact for native Countdown recognition in both portal paths.
+            if next < u8::MAX {
+                e.emit_nibble_countdown_level(source, low, high, next);
+            }
             e.move_to(low);
             e.adjust(if next.is_multiple_of(16) { 241 } else { 1 });
             if next.is_multiple_of(16) {
                 e.move_to(high);
                 e.adjust(1);
-            }
-            if next < u8::MAX {
-                e.emit_nibble_countdown_level(source, low, high, next);
             }
             e.move_to(source);
         });
@@ -478,26 +481,199 @@ impl<'a> AbiEmitter<'a> {
     /// Each countdown depth implies its exact bit flips, avoiding runtime carry
     /// scans. The 2^width - 1 nested levels trade emitted size for fewer RLE ops.
     /// Source must be disjoint from the destination and below 2^width.
+    #[cfg(test)]
     pub(super) fn decompose_zeroed_bits(&mut self, source: isize, first: isize, width: usize) {
         debug_assert!((1..=8).contains(&width));
         self.emit_bit_countdown_level(source, first, width, 0);
     }
 
+    #[cfg(test)]
     fn emit_bit_countdown_level(&mut self, source: isize, first: isize, width: usize, level: u16) {
         self.move_to(source);
         let body = self.capture_infallible(|e| {
             e.adjust(255);
             let next = level + 1;
+            // Apply commuting bit updates while unwinding. Keeping the nested
+            // decrement prefix intact lets native Countdown recognition fold
+            // it; logical RLE and the final Boolean vector are unchanged.
+            if next < (1 << width) - 1 {
+                e.emit_bit_countdown_level(source, first, width, next);
+            }
             for i in 0..=level.trailing_ones() {
                 e.move_to(first + i as isize);
                 e.adjust(if next & (1 << i) == 0 { 255 } else { 1 });
             }
-            if next < (1 << width) - 1 {
-                e.emit_bit_countdown_level(source, first, width, next);
-            }
             e.move_to(source);
         });
         self.emit_loop(body);
+    }
+
+    /// Consume data with unrolled lower-bit case tables and a single zero
+    /// flag. Unlike shared tables, every branch returns to data, so there is
+    /// no second flag whose position depends on the source's distance.
+    /// Upper-bit updates are known from the static block boundary and commute;
+    /// no runtime carry scan or extra guard between the nibbles is needed.
+    pub(super) fn decompose_unrolled_bits(
+        &mut self,
+        data: isize,
+        first: isize,
+        flag: isize,
+        width: usize,
+        block_bits: usize,
+    ) {
+        debug_assert!((1..=8).contains(&width));
+        debug_assert!((1..=width).contains(&block_bits));
+        self.move_to(data);
+        let body = self.capture_infallible(|e| {
+            e.move_to(flag);
+            e.adjust(1);
+            e.move_to(data);
+            e.emit_unrolled_bit_table(data, first, flag, width, block_bits, 0);
+        });
+        self.emit_loop(body);
+    }
+
+    fn emit_unrolled_bit_table(
+        &mut self,
+        data: isize,
+        first: isize,
+        flag: isize,
+        width: usize,
+        block_bits: usize,
+        value: usize,
+    ) {
+        let block = 1 << block_bits;
+        if value < (1 << width) - 1 {
+            let child = self.capture_infallible(|e| {
+                e.adjust(255);
+                e.emit_unrolled_bit_table(data, first, flag, width, block_bits, value + 1);
+            });
+            self.emit_loop(child);
+        }
+        if value == 0 {
+            return;
+        }
+        self.move_to(flag);
+        let selected = self.capture_infallible(|e| {
+            e.adjust(255);
+            for bit in 0..block_bits {
+                if value & (1 << bit) != 0 {
+                    e.move_to(first + bit as isize);
+                    e.adjust(1);
+                }
+            }
+            e.move_to(flag);
+        });
+        self.emit_loop(selected);
+        if value.is_multiple_of(block) {
+            let upper = value / block;
+            for bit in 0..=(upper - 1).trailing_ones() {
+                self.move_to(first + block_bits as isize + bit as isize);
+                self.adjust(if upper & (1 << bit) == 0 { 255 } else { 1 });
+            }
+        }
+        self.move_to(data);
+    }
+
+    /// Consume a bounded value using a shared table for its lower bits.
+    /// Data, two equally spaced flags, and contiguous bits are disjoint.
+    /// Flags/bits must be zero; data is below 2^width. Each pass consumes at
+    /// most 2^block_bits; a short carry
+    /// scan increments the upper bits before the selected lower case is set.
+    /// Both flags and data are zero on exit, with the pointer at data.
+    pub(super) fn decompose_shared_bits(
+        &mut self,
+        data: isize,
+        first: isize,
+        flag: isize,
+        width: usize,
+        block_bits: usize,
+    ) {
+        debug_assert!((1..=8).contains(&width));
+        debug_assert!((1..=width).contains(&block_bits));
+        debug_assert!(flag > data);
+        self.move_to(data);
+        let body = self.capture_infallible(|e| {
+            e.move_to(flag);
+            e.adjust(1);
+            e.move_to(data);
+            e.emit_shared_bit_table(data, first, flag, width, block_bits, 0);
+            // A positive input always selects a case, ending on zero flag0.
+            e.position = flag;
+            e.move_to(data);
+        });
+        self.emit_loop(body);
+    }
+
+    fn emit_shared_bit_table(
+        &mut self,
+        data: isize,
+        first: isize,
+        flag: isize,
+        width: usize,
+        block_bits: usize,
+        value: usize,
+    ) {
+        let last = (1 << block_bits) - 1;
+        self.move_to(data);
+        if value < last {
+            let child = self.capture_infallible(|e| {
+                e.adjust(255);
+                e.emit_shared_bit_table(data, first, flag, width, block_bits, value + 1);
+            });
+            self.emit_loop(child);
+        } else if block_bits < width {
+            let upper = self.capture_infallible(|e| {
+                e.adjust(255);
+                e.move_to(flag);
+                e.adjust(255);
+                let first = first + block_bits as isize;
+                e.move_to(first);
+                if block_bits + 1 == width {
+                    e.adjust(1);
+                } else {
+                    // Lower bits are still zero here, providing the carry
+                    // scan's left guard. Bounded data cannot overflow width.
+                    e.navigation_scan(1);
+                    e.adjust(2);
+                    e.emit_loop(vec![
+                        AnnotatedBfInstruction::new(
+                            e.current_profile_site(),
+                            AnnotatedBfOperation::Add(255),
+                        ),
+                        AnnotatedBfInstruction::new(
+                            e.current_profile_site(),
+                            AnnotatedBfOperation::Move(-1),
+                        ),
+                    ]);
+                    e.position = first - 1;
+                }
+                e.move_to(flag);
+            });
+            self.emit_loop(upper);
+        }
+        if value == 0 {
+            return;
+        }
+        // The preceding loop lands on either data (case not selected yet)
+        // or flag0 (already selected). Moving by flag0-data then tests either
+        // flag0 or zero flag1, whose spacing is the same.
+        self.position = data;
+        self.move_to(flag);
+        let selected = self.capture_infallible(|e| {
+            e.adjust(255);
+            for bit in 0..block_bits {
+                if value & (1 << bit) != 0 {
+                    e.move_to(first + bit as isize);
+                    e.adjust(1);
+                }
+            }
+            e.move_to(2 * flag - data);
+        });
+        self.emit_loop(selected);
+        // Executed and skipped branches now both point at zero flag1.
+        self.position = 2 * flag - data;
+        self.move_to(flag);
     }
 
     /// Consume contiguous 0/1 cells into a disjoint zero destination vector.
@@ -540,21 +716,18 @@ impl<'a> AbiEmitter<'a> {
         self.move_to(0);
     }
 
-    /// Increment contiguous Boolean bits without moving their old values into
-    /// a carry cell. `[>]` finds the first zero, `++[-<]` sets it to one and
-    /// clears the trailing ones, exiting at the zero guard before bit zero.
-    /// The counter must be below 255: byte decomposition starts at zero and
-    /// increments at most 255 times, so the scan never leaves the eight bits.
-    #[cfg(test)]
-    pub(super) fn increment_contiguous_byte_bits(
+    /// Increment contiguous little-endian Boolean bits. The caller proves
+    /// that at least one bit is zero, so `[>]` stays inside the vector.
+    /// `++[-<]` sets that bit and clears the trailing ones, exiting at the
+    /// zero guard immediately before bit zero. No carry cell is needed.
+    pub(super) fn increment_contiguous_bits(
         &mut self,
-        bits: &[isize; 8],
+        first: isize,
         zero: isize,
         return_to: isize,
     ) {
-        debug_assert_eq!(bits[0], zero + 1);
-        debug_assert!(bits.windows(2).all(|pair| pair[1] == pair[0] + 1));
-        self.move_to(bits[0]);
+        debug_assert_eq!(first, zero + 1);
+        self.move_to(first);
         self.navigation_scan(1);
         self.adjust(2);
         let site = self.current_profile_site();
@@ -564,6 +737,17 @@ impl<'a> AbiEmitter<'a> {
         ]);
         self.position = zero;
         self.move_to(return_to);
+    }
+
+    #[cfg(test)]
+    pub(super) fn increment_contiguous_byte_bits(
+        &mut self,
+        bits: &[isize; 8],
+        zero: isize,
+        return_to: isize,
+    ) {
+        debug_assert!(bits.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        self.increment_contiguous_bits(bits[0], zero, return_to);
     }
 
     /// Increment a little-endian Boolean bit vector. The temporary is zero on
@@ -710,7 +894,7 @@ impl<'a> AbiEmitter<'a> {
         self.position = 0;
     }
 
-    fn navigation_scan(&mut self, distance: isize) {
+    pub(super) fn navigation_scan(&mut self, distance: isize) {
         self.emit_loop(vec![AnnotatedBfInstruction::new(
             self.current_profile_site(),
             AnnotatedBfOperation::Move(distance),

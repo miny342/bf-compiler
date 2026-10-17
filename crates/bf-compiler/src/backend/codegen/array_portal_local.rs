@@ -15,6 +15,7 @@ struct Geometry {
     last: isize,
     guide: isize,
     cells: usize,
+    exchange: bool,
 }
 
 impl AbiEmitter<'_> {
@@ -146,6 +147,7 @@ impl AbiEmitter<'_> {
             guide: displacement + frame.aggregate_base_offset(aggregate)?
                 - self.config.stride() as isize,
             cells: a.cells,
+            exchange: a.exchange,
         })
     }
 
@@ -197,7 +199,7 @@ impl AbiEmitter<'_> {
                     )?;
                 }
                 e.emit_consuming_case(PAGE_LOW, |e| {
-                    e.array_portal_operation_flags()?;
+                    e.array_portal_operation_flags(a.exchange)?;
                     if maximum_page > 0 && !a.cells.is_multiple_of(256) {
                         e.set(MODE, 1);
                         e.emit_consuming_case(PAGE_HIGH, |e| {
@@ -285,6 +287,19 @@ impl AbiEmitter<'_> {
         geometry: Geometry,
         index: usize,
     ) -> Result<(), AbiCodegenError> {
+        self.with_profile_site(
+            "abi",
+            "abi.portal.detail.local.payload",
+            "local leaf operation and transport",
+            |e| e.array_local_payload_inner(geometry, index),
+        )
+    }
+
+    fn array_local_payload_inner(
+        &mut self,
+        geometry: Geometry,
+        index: usize,
+    ) -> Result<(), AbiCodegenError> {
         let target = self.config.logical_offset_from_head(index) as isize;
         self.emit_consuming_case(READ, |e| {
             e.array_local_to_page(geometry);
@@ -312,23 +327,25 @@ impl AbiEmitter<'_> {
             e.array_local_from_page(geometry);
             Ok(())
         })?;
-        self.emit_consuming_case(EXCHANGE, |e| {
-            e.array_local_to_page(geometry);
-            e.move_to(target);
-            let body = e.capture_infallible(|e| {
-                e.adjust(255);
-                e.move_to(0);
-                e.array_local_from_page(geometry);
-                e.move_to(VALUE);
-                e.adjust(1);
+        if geometry.exchange {
+            self.emit_consuming_case(EXCHANGE, |e| {
                 e.array_local_to_page(geometry);
                 e.move_to(target);
-            });
-            e.emit_loop(body);
-            e.move_to(0);
-            e.array_local_from_page(geometry);
-            Ok(())
-        })?;
+                let body = e.capture_infallible(|e| {
+                    e.adjust(255);
+                    e.move_to(0);
+                    e.array_local_from_page(geometry);
+                    e.move_to(VALUE);
+                    e.adjust(1);
+                    e.array_local_to_page(geometry);
+                    e.move_to(target);
+                });
+                e.emit_loop(body);
+                e.move_to(0);
+                e.array_local_from_page(geometry);
+                Ok(())
+            })?;
+        }
         self.move_to(RESTORE);
         let body = self.capture_infallible(|e| {
             e.adjust(255);

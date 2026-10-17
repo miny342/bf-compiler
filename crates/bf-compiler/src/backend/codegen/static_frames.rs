@@ -16,6 +16,9 @@ pub(super) struct StaticResume {
 #[derive(Debug)]
 pub(super) struct StaticFramePlan {
     pub contexts: HashMap<FunctionId, usize>,
+    /// Exclusive end of each frame's existing temporary window, relative to
+    /// its body origin. Borrowing must not reach result buffers or ancestors.
+    pub transient_ends: HashMap<FunctionId, usize>,
     pub resumes: HashMap<ContinuationId, StaticResume>,
     pub extra_resumes: Vec<StaticResume>,
     return_ids: HashMap<(ContinuationId, FunctionId), ContinuationId>,
@@ -44,6 +47,7 @@ impl StaticFramePlan {
     ) -> Result<Self, AbiCodegenError> {
         let config = storage.config();
         let mut contexts = HashMap::new();
+        let mut transient_ends = HashMap::new();
         let mut result_bases = HashMap::new();
         let ranks = crate::cir::analysis::call_graph::callee_ranks(program);
         let mut functions = program
@@ -111,6 +115,10 @@ impl StaticFramePlan {
                 .and_then(|end| end.checked_add(result))
                 .ok_or(FrameLayoutError::SizeOverflow)?;
             ends.insert(function.id(), end);
+            transient_ends.insert(
+                function.id(),
+                frame.context_chunks() * config.stride() + frontier_cells,
+            );
             contexts.insert(
                 function.id(),
                 bottom + cells - frame.context_chunks() * config.stride(),
@@ -208,6 +216,7 @@ impl StaticFramePlan {
         Ok(Self {
             dynamic_functions: program.functions().len() - contexts.len(),
             contexts,
+            transient_ends,
             resumes,
             extra_resumes,
             return_ids,

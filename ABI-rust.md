@@ -17,6 +17,9 @@ caller内の復帰PCを使うためlocal用と分かれる。version 1の大き�
 page-local portalを持つ。sourceのmethod call、macro、文字列、`len`はfrontendで
 消費されるためABI機能を追加しない。
 
+2026-10-17以降の既定array portalは、後述のversion 0/1 portalを置き換える。
+現在の配置と選択条件は次節を参照。旧headerやorigin selectorの記述は互換経路の仕様として残す。
+
 以下では再帰等に使う動的frameの基本構造を説明する。既定ではglobalへアクセスする閉じた
 非再帰関数群を固定global contextで実行する。その配置・call/return・portalの例外は末尾で説明する。
 `--disable-static-frames`（`AbiCodegenOptions::static_frames = false`）で全関数を動的frameへ戻せる。
@@ -24,6 +27,33 @@ version 0の配列規約は互換APIと基本構造の説明として残し、�
 具体的な配置の実装は[frame_layout.rs](crates/bf-compiler/src/backend/frame_layout.rs)、
 [static_layout.rs](crates/bf-compiler/src/backend/static_layout.rs)、
 呼出し・搬送・dispatchは[backend/codegen](crates/bf-compiler/src/backend/codegen/mod.rs)にある。
+
+## 既定array portal（2026-10-17）
+
+Rust backendのsource入力と公開binary CIR入力は、bit-PC frontier上で新版array portalを既定使用する。
+`AbiCodegenOptions::array_portal`の既定は`true`。
+`--disable-array-portal`で従来portalへ戻せる。`--enable-array-portal`と旧名
+`--experimental-array-portal`は有効化指定。`--disable-bit-pc`では従来portalを使う。
+通常関数のcall/return規約とportal専用の搬送・局所往復規約は分離する。
+
+- accessorは配列と表現ごとに要求を共有し、`local-combined`方式で往路・復路を局所処理する。
+  portal呼出しのために通常関数のactivationを常時拡大せず、必要な一時領域をアクセス時に使う。
+- nibble OFFでは数値添字とcountdown選択を使う。nibble ONではcallerが添字をbitへ分解し、
+  page/payloadを消費型btreeで選ぶ。添字分解は内部幅可変で、完全8bitの表は6＋2を使う。
+- global配列はpage内256 payload cellsを連続配置し、16cellごとのstack headを挟まない。
+  local配列はchunkのflagを維持する。両者の物理配置を同一と仮定しない。
+- 固定global経路の2〜64cell aggregateはslide搬送を使う。対象外は従来portalへ渡す。
+  page境界ではbufferを中継し、幅4以上のpage間搬送もslideで共有する。
+- nibble＋static-frameの対応経路は連続packetと目印によるslide搬送で、長距離移動列を共有する。
+  `BFC_EVAL_ARRAY_PACKET_SLIDE=0`でこの搬送だけを無効化できる。
+- local accessorへの内部Callは、引数だけでなく対象配列のpayloadを暗黙に読む。
+  寿命解析でもその読み出しを扱い、添字や入力とaliasする配列要素を準備中に消費しない。
+
+nibble／直接比較／Anchor bankの既定値はOFFのまま。
+global recordの2冪stride化も`BFC_EVAL_GLOBAL_RECORD_ALIGNMENT=power2`で選ぶ独立の試作であり、
+今回の既定切替には含めない。selfhost BFC backendの生成規約は変更しない。
+実装の入口は[array_portal.rs](crates/bf-compiler/src/backend/codegen/array_portal.rs)、
+評価と検証は[既定化の記録](optimize_logs/RUST_ARRAY_PORTAL_DEFAULT_EVALUATION_20261017.md)を参照。
 
 ## 目的
 

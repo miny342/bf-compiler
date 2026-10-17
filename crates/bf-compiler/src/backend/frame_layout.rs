@@ -32,6 +32,8 @@ pub struct AbiConfig {
     bit_pc: bool,
     frontier: bool,
     array_portal: bool,
+    array_portal_buffer_cells: usize,
+    array_portal_root_cells: usize,
 }
 
 impl AbiConfig {
@@ -43,6 +45,8 @@ impl AbiConfig {
                 bit_pc: false,
                 frontier: false,
                 array_portal: false,
+                array_portal_buffer_cells: 0,
+                array_portal_root_cells: 0,
             }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
         }
@@ -57,13 +61,16 @@ impl AbiConfig {
         self.chunk_cells + 1
     }
 
-    /// Chunks occupied by global array portal metadata. The experimental scalar
-    /// protocol reserves PC/index/header at every page to share one geometry
-    /// with the legacy aggregate fallback; otherwise bit PCs stay on the stack.
+    /// Chunks occupied by global array portal metadata. The experimental
+    /// protocol reserves PC/index/header and any bounded bulk buffer on each
+    /// global page, sharing its geometry with the global aggregate fallback.
+    /// Global payload cells are contiguous after this chunked metadata;
+    /// this does not change activation-owned payload or its allocation heads.
+    /// Otherwise bit PCs stay on the stack.
     /// Local aggregate layouts select zero or one header separately.
     pub const fn portal_chunks(self) -> usize {
         if self.array_portal {
-            3
+            3 + self.array_portal_buffer_cells.div_ceil(self.chunk_cells)
         } else {
             PROTOCOL_CELLS.div_ceil(self.chunk_cells)
         }
@@ -72,6 +79,20 @@ impl AbiConfig {
     pub(crate) const fn with_array_portal(mut self, enabled: bool) -> Self {
         self.array_portal = enabled;
         self
+    }
+
+    pub(crate) const fn with_array_portal_buffer(mut self, cells: usize) -> Self {
+        self.array_portal_buffer_cells = cells;
+        self
+    }
+
+    pub(crate) const fn with_array_portal_root_buffer(mut self, cells: usize) -> Self {
+        self.array_portal_root_cells = cells;
+        self
+    }
+
+    pub(crate) const fn array_portal_root_chunks(self) -> usize {
+        self.array_portal_root_cells.div_ceil(self.chunk_cells)
     }
 
     pub(crate) const fn array_portal(self) -> bool {
@@ -125,6 +146,8 @@ impl Default for AbiConfig {
             bit_pc: false,
             frontier: false,
             array_portal: false,
+            array_portal_buffer_cells: 0,
+            array_portal_root_cells: 0,
         }
     }
 }
@@ -1186,13 +1209,25 @@ fn checked_chunks(cells: usize, config: AbiConfig) -> Result<usize, FrameLayoutE
         .ok_or(FrameLayoutError::SizeOverflow)
 }
 
-/// Number of physical chunks occupied by an aggregate with fixed page
-/// portals. Page zero uses the aggregate's request portal; every later page
-/// gets one additional protocol chunk before its 256 payload cells.
+/// Storage, rounded to stack-sized allocation units, for a global aggregate.
+/// Experimental global pages have a chunked portal followed by up to 256
+/// contiguous payload cells. Only the end of the whole region is rounded;
+/// there are no allocation heads in its payload. Local aggregates use the
+/// separate chunked geometry below, including legacy local fallback users.
 pub(crate) fn aggregate_region_chunks(
     cells: usize,
     config: AbiConfig,
 ) -> Result<usize, FrameLayoutError> {
+    if config.array_portal() {
+        let pages = cells.div_ceil(PAGE_CELLS);
+        return pages
+            .checked_mul(config.portal_chunks())
+            .and_then(|chunks| chunks.checked_mul(config.stride()))
+            .and_then(|headers| headers.checked_add(cells))
+            .and_then(|physical| physical.checked_add(config.stride() - 1))
+            .map(|physical| physical / config.stride())
+            .ok_or(FrameLayoutError::SizeOverflow);
+    }
     aggregate_region_chunks_with_portals(cells, config, config.portal_chunks())
 }
 
@@ -1215,11 +1250,23 @@ fn aggregate_region_chunks_with_portals(
         .ok_or(FrameLayoutError::SizeOverflow)
 }
 
-/// Physical offset of a payload cell from an aggregate's root portal head.
+/// Physical offset of a global payload cell from its root portal head.
+/// Frame aggregates always use `aggregate_element_offset_with_portals`.
 pub(crate) fn aggregate_element_physical_offset(
     index: usize,
     config: AbiConfig,
 ) -> Result<usize, FrameLayoutError> {
+    if config.array_portal() {
+        return aggregate_page_portal_offset(index / PAGE_CELLS, config)?
+            .checked_add(
+                config
+                    .portal_chunks()
+                    .checked_mul(config.stride())
+                    .ok_or(FrameLayoutError::SizeOverflow)?,
+            )
+            .and_then(|offset| offset.checked_add(index % PAGE_CELLS))
+            .ok_or(FrameLayoutError::SizeOverflow);
+    }
     aggregate_element_offset_with_portals(index, config, config.portal_chunks())
 }
 
@@ -1255,6 +1302,14 @@ pub(crate) fn aggregate_page_portal_offset(
     page: usize,
     config: AbiConfig,
 ) -> Result<usize, FrameLayoutError> {
+    if config.array_portal() {
+        return config
+            .portal_chunks()
+            .checked_mul(config.stride())
+            .and_then(|headers| headers.checked_add(PAGE_CELLS))
+            .and_then(|span| page.checked_mul(span))
+            .ok_or(FrameLayoutError::SizeOverflow);
+    }
     let page_chunks = PAGE_CELLS
         .checked_add(config.chunk_cells() - 1)
         .map(|rounded| rounded / config.chunk_cells())

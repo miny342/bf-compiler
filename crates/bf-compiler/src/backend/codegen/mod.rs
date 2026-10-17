@@ -99,10 +99,10 @@ pub struct AbiCodegenOptions {
     /// Compile-time bit PCs with destructive binary selection; on by default.
     /// Supports both dynamically allocated and fixed global contexts.
     pub bit_pc: bool,
-    /// Experimental one-cell array accessors using ordinary calls and an
-    /// array-local PC, index workspace and two-cell input/output header.
-    /// Off by default; requires the frontier bit-PC ABI. Multi-cell operations
-    /// retain the existing portal protocol.
+    /// Array-local accessors with a shared resolver and compact request/response
+    /// transport. Enabled by default for the frontier bit-PC ABI; legacy byte
+    /// contexts retain the old portal. Local and oversized aggregate operations
+    /// keep their compatible fallback. Set false to select the old portal.
     pub array_portal: bool,
 }
 
@@ -116,7 +116,7 @@ impl Default for AbiCodegenOptions {
             inplace_compare: false,
             anchor_bank: false,
             bit_pc: true,
-            array_portal: false,
+            array_portal: true,
         }
     }
 }
@@ -293,17 +293,52 @@ fn lower_continuations_annotated_with_plans(
             && std::env::var("BFC_EVAL_FRONTIER_ABI").as_deref() != Ok("0")
             && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"),
     );
-    if options.array_portal && !config.frontier() {
-        return Err(AbiCodegenError::ArrayPortalRequiresFrontier);
-    }
+    // The default follows the selected ABI. A legacy byte/context ablation
+    // must stay usable without requiring callers to override two options.
     let array_portal = (options.array_portal && config.frontier())
-        .then(|| array_portal::Plan::new(program, options.nibble_transfer))
+        .then(|| array_portal::Plan::new(program, options.nibble_transfer, options.static_frames))
         .transpose()?;
     let program = array_portal.as_ref().map_or(program, |p| &p.program);
     let config = config.with_array_portal(
         array_portal
             .as_ref()
             .is_some_and(|p| !p.accessors.is_empty()),
+    );
+    let config = config.with_array_portal_buffer(
+        array_portal
+            .as_ref()
+            .and_then(|p| {
+                p.accessors
+                    .iter()
+                    .filter(|a| a.width > 1 && !p.iterative_aggregate)
+                    .map(|a| a.width)
+                    .max()
+                    .map(|width| {
+                        if p.slide_aggregate {
+                            let dense_cells = width + if width > 8 { width + 1 } else { 0 };
+                            // Dense page buffers may use their internal chunk
+                            // heads too. Include the first unused head, then
+                            // reserve exactly enough physical chunks.
+                            (dense_cells + 1).div_ceil(config.stride()) * config.chunk_cells()
+                        } else {
+                            width
+                        }
+                    })
+            })
+            .unwrap_or(0),
+    );
+    let config = config.with_array_portal_root_buffer(
+        array_portal
+            .as_ref()
+            .filter(|p| p.iterative_aggregate)
+            .and_then(|p| {
+                p.accessors
+                    .iter()
+                    .filter(|a| a.width > 1)
+                    .map(|a| a.width + 32)
+                    .max()
+            })
+            .unwrap_or(0),
     );
     let check_capacity = !options.unlimited_tape;
     let mut regions = options.region_emission.then(|| RegionPlan::new(program));
@@ -313,7 +348,18 @@ fn lower_continuations_annotated_with_plans(
             regions.regions.remove(&accessor.entry);
         }
     }
-    let static_layout = if options.nibble_transfer
+    let static_layout = if array_portal
+        .as_ref()
+        .is_some_and(|p| p.dedicated && p.accessors.iter().any(|a| a.owner.is_none()))
+    {
+        StaticLayout::new_with_array_portal_packets(
+            config,
+            program.globals(),
+            check_capacity,
+            options.anchor_bank,
+            options.nibble_transfer,
+        )?
+    } else if options.nibble_transfer
         && array_portal
             .as_ref()
             .is_some_and(|p| p.accessors.iter().any(|a| a.owner.is_none()))
@@ -345,6 +391,18 @@ fn lower_continuations_annotated_with_plans(
                 fixed_functions.insert(accessor.function);
             }
         }
+        if plan.local_return
+            && let Some(regions) = &mut regions
+        {
+            // These returns are selected inside the portal kernel. Keep the
+            // private CIR node for planning, but never emit an unreachable
+            // second copy as a global dispatcher destination.
+            for accessor in &plan.accessors {
+                if accessor.owner.is_none() && fixed_functions.contains(&accessor.function) {
+                    regions.entries.remove(&accessor.resume);
+                }
+            }
+        }
     }
     // A mixed S -> G call or dynamic experimental helper -> global crossing
     // needs nibble scratch. The experimental flag alone must not reserve a
@@ -364,7 +422,13 @@ fn lower_continuations_annotated_with_plans(
         }));
     let return_buffers = (options.bit_pc
         && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"))
-    .then(|| return_buffer::ReturnBufferPlan::new(program));
+    .then(|| {
+        if let Some(plan) = &array_portal {
+            return_buffer::ReturnBufferPlan::with_portal_requests(program, &plan.dedicated_requests)
+        } else {
+            return_buffer::ReturnBufferPlan::new(program)
+        }
+    });
     let local_headers = (config.frontier() && array_portal.is_none())
         .then(|| crate::backend::layout_plan::local_portal_regions(program));
     let make_layouts = |regions: Option<&RegionPlan>| {
@@ -571,6 +635,32 @@ fn lower_continuations_annotated_with_plans(
     );
     emitter.return_buffers = return_buffers;
     emitter.array_portal = array_portal.as_ref();
+    if let Some(plan) = &array_portal {
+        let indices = plan
+            .shifted_indices
+            .iter()
+            .map(|(&id, index)| (id, index.source))
+            .collect();
+        let payloads = program
+            .continuations()
+            .iter()
+            .filter_map(|c| {
+                let Terminator::Call { callee, .. } = c.terminator() else {
+                    return None;
+                };
+                plan.accessors
+                    .iter()
+                    .find(|a| a.function == *callee && a.owner == Some(c.function()))
+                    .map(|a| (c.id(), a.region))
+            })
+            .collect();
+        emitter.lifetime = lifetime::Plan::with_portal_payload_reads(
+            program,
+            &plan.dedicated_requests,
+            &indices,
+            &payloads,
+        );
+    }
     emitter.nibble_transfer = options.nibble_transfer;
     emitter.inplace_compare = options.inplace_compare;
     emitter.regions = regions.as_ref();
@@ -609,6 +699,8 @@ pub enum AbiCodegenError {
     AnchorBankWithStaticFrames,
     /// Legacy diagnostic retained for API compatibility; this combination is supported.
     BitPcWithStaticFrames,
+    /// Legacy diagnostic retained for API compatibility; non-frontier contexts
+    /// now select the legacy portal automatically.
     ArrayPortalRequiresFrontier,
 }
 

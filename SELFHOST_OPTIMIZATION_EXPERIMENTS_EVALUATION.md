@@ -6,6 +6,7 @@
 
 | 案 | 判断 | 根拠と制約 |
 |---|---|---|
+| Rust実験portalの連続packet／source marker slide | 採用（対応する実験portal構成内で既定ON、env `0`で無効化） | stage1展開BF684.83→442.11 MB（−35.442%）、RLE＋0.657%／native op＋2.326%。native各3回中央値30.886→30.950秒（＋0.21%）と実質同等を確認し既定化。callerから共通wireへ直接staging、往路とaggregate帰路を共有。max pointer＋34、stage2 oracle一致、564 tests／clippy、selfhost未移植。[評価](optimize_logs/RUST_PORTAL_PACKET_SLIDE_EVALUATION_20261017.md)。 |
 | Rust実験array portalのcaller bit引数・共有搬送 | 採用（実験＋nibble内、既定OFF） | callerでlow/highをbit分解し、helper bufferからarrayへ共有搬送。byte再合成／resolver再分解を省略。6953f5a比RLE-4.029%／展開BF-6.951%、native op＋4.377%。通常caller frame不変、helper＋1chunk・root-only ingress＋1chunk。slide分解はRLE増で非採用、静的countdownを使用。selfhost未変更。[評価](optimize_logs/RUST_ARRAY_PORTAL_CALLER_BITS_EVALUATION_20261013.md)。 |
 | Rust実験array portalの16bit index／compact vector搬送 | 採用（実験フラグ内、既定OFF） | resolver到着後だけbyte/digitを一度bit化し、page/帰路をbtree化。countdown深さでbit更新を定数化、既存3chunkを再利用。直前比自己入力RLE−0.917%／三option−2.974%、展開BF−0.654%／−0.525%、frame/pointer不変。native op＋43.16%／＋28.12%のため既定化せず、selfhost未変更。[評価](optimize_logs/RUST_ARRAY_PORTAL_BIT_INDEX_EVALUATION_20261013.md)。 |
 | Rustの破壊的選択BFの共通化 | 採用（codegen整理、命令数不変） | bit木とcountdownの骨格のみ共有し、ABI・葉・navigation・範囲外処理・profileは個別に保持。48条件とcompiler byte/bitでBF・profile map・論理/native counter一致、selfhost本体は変更なし。[記録](optimize_logs/RUST_DESTRUCTIVE_SELECTION_REFACTOR_20261011.md)。 |
@@ -600,3 +601,23 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-13: Rust実験array-portalのnibble OFFはbyte／numeric page digitsを保持しcountdownで選択、ONはcaller bit＋btreeを維持。通常自己入力native op−31.696%／RLE＋0.874%、BF−0.375%、frame不変。backend切替flagは維持、selfhost未移植。評価: optimize_logs/RUST_SCALAR_PORTAL_NATIVE_RLE_EVALUATION_20261013.md。
 
 2026-10-13: Rust Boolean搬送を16K以内で個別zero-target transfer、遠距離は共有compact loopへ。実験＋nibble内の全変更比自己入力RLE−1.145%／native op−2.121%／BF−0.601%、frame不変、境界・native/RLE counter一致。新規flagなし、selfhost未移植。評価: optimize_logs/RUST_SCALAR_PORTAL_NATIVE_RLE_EVALUATION_20261013.md。
+
+2026-10-13: Rust実験array-portalで要求集合にないexchangeのMODE展開／payload gateをbyte・bit・localから省略（既存flag内・selfhost未移植）。256-cell kernel native op−0.883%／RLE−0.0429%、native時間差約−0.5%は小さい。旧portalは既に特殊化あり、OFF BF一致、537 tests／clippy／mixed shared exchange検証。評価: optimize_logs/RUST_SCALAR_PORTAL_NATIVE_RLE_EVALUATION_20261013.md。
+
+2026-10-14: Rust実験array-portal＋nibbleに可変幅共有bit分解（配列長から下位1〜6bit、全8bit保持、等間隔flagを既存free window内だけ借用）、既存bit countdownにchild後更新を採用。通常stack最大添字RLE−4.94%／native時間−24.50%、固定はRLE不変／native−23.98%、frame予約不変、538 tests／clippy。selfhost未移植。評価: optimize_logs/RUST_BIT_DECOMPOSE_ADAPTIVE_EVALUATION_20261014.md。
+
+2026-10-14: Rust実験array-portal＋nibbleで等間隔flagが収まらない固定frame向けに下位4bit表16セット＋境界で既知の上位flipを採用（1flag、予約増加なし）。単体RLE−19.90%、固定portal最大添字−5.63%／native時間＋9.81%、素BF＋0.095%／圧縮BF＋22.70%、538 tests／clippy、selfhost未移植。評価: optimize_logs/RUST_BIT_DECOMPOSE_UNROLLED_EVALUATION_20261014.md。
+
+2026-10-14: Rust実験array-portal＋nibbleのunrolled添字分解を内部幅可変のまま6＋2に設定。4＋4比の単体平均RLE−2.482%／圧縮BF＋12.850%、8＋0比RLE＋0.254%／圧縮BF−10.488%。frame／scratch予約不変、portal回帰／clippy／fmt成功、selfhost未移植。評価: optimize_logs/RUST_BIT_DECOMPOSE_SPLITS_EVALUATION_20261014.md。
+
+2026-10-15: Rust両portalの共通数値nibble分解をchild countdown後更新へ変更。自己入力三optionのnative op旧−3.780%／新−3.486%、RLE／raw／生成サイズ／pointer不変、実時間差1%未満で明確な時間改善は未確認。nibble OFF BF全byte不変、538 tests／clippy／fmt、selfhost未移植。評価: optimize_logs/RUST_PORTAL_SIX_TWO_COMPARISON_20261015.md。
+
+2026-10-16: Rust実験array-portalのglobal payloadをpage内連続256cellへ変更し、16cellごとのallocation headを撤去。page選択と論理offsetを維持、local／既定旧portal不変、257cell aggregate fallback・再帰・境界を検証。小kernelのRLE不変／素BF−2.66〜−4.94%、連続搬送改善の土台として既存実験flag内に採用、selfhost未移植。評価: optimize_logs/RUST_GLOBAL_PAGE_PACKING_EVALUATION_20261016.md。
+
+2026-10-16: Rust実験array-portal＋nibbleで、2冪strideの閉じたoffset計算を全256入力・livenessで検証し、元8bit添字を直接shift配置。alignment ONのiterative 3/17/33cell RLE−19.90/−73.74/−54.55%、compiler−0.01741%／圧縮BF−0.31491%、公開CIR維持、selfhost未移植。評価: optimize_logs/RUST_SHIFTED_PORTAL_INDEX_EVALUATION_20261016.md。
+
+2026-10-16: Rust global aggregateのslide搬送を既存実験env `aggregate=slide`として追加（通常既定化保留）。消費する目印をrestoreにも用い、page境界は二つのmoving loop。反復版比3/17/33cell RLE−20.06/−22.93/−24.51%、一括展開比BF約−47%、compiler RLE−0.15337%／BF−2.36277%、selfhost未移植。評価: optimize_logs/RUST_AGGREGATE_SLIDE_EVALUATION_20261016.md。
+
+2026-10-16: Rust実験aggregate=slideの4cell以上でpage間buffer搬送をslide化。転送先0領域を目印として再利用、追加scratchなし。17/33/64cell展開BF−36.17/−54.30/−63.15%、RLE＋0.28〜0.32%、生成量削減として採用。3cell以下とcompiler BF不変、selfhost未移植。評価: optimize_logs/RUST_AGGREGATE_PAGE_SLIDE_EVALUATION_20261016.md。
+
+2026-10-17: Rust新版array portalをlocal-combined／aggregate slide／対応packet slide込みで既定化し、--disable-array-portalで旧版を保持。local payload借用Callの暗黙readを寿命解析へ反映。通常・三optionの自己入力stage2がoracle一致、三option BFは評価済み442.11MB／577.14億RLEと同一。selfhost未移植。評価: optimize_logs/RUST_ARRAY_PORTAL_DEFAULT_EVALUATION_20261017.md。

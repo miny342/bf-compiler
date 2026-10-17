@@ -10,6 +10,7 @@ impl AbiEmitter<'_> {
         maximum: u8,
         delta: isize,
         carried: &[isize],
+        width: usize,
     ) -> Result<(), AbiCodegenError> {
         // All headers except the one carrying this request are zero. The
         // origin's consumed guard stays zero while outer brackets close at
@@ -31,6 +32,7 @@ impl AbiEmitter<'_> {
                         for &cell in carried {
                             e.move_static_value(cell, cell + jump, 1);
                         }
+                        e.carry_array_aggregate(width, jump);
                         e.migrate_context(jump);
                     }
                     Ok(())
@@ -39,8 +41,8 @@ impl AbiEmitter<'_> {
         )
     }
 
-    pub(super) fn array_portal_bytes(&mut self) -> Result<(), AbiCodegenError> {
-        let cells = self.array_portal_max_cells(false).unwrap();
+    pub(super) fn array_portal_bytes(&mut self, width: usize) -> Result<(), AbiCodegenError> {
+        let cells = self.array_portal_width_cells(width);
         let maximum_page = ((cells - 1) / 256).min(usize::from(u8::MAX));
         let page = aggregate_page_portal_offset(1, self.config)? as isize;
         if maximum_page > 0 {
@@ -79,6 +81,7 @@ impl AbiEmitter<'_> {
                     (maximum_page / 16) as u8,
                     16 * page,
                     &[MODE, RESTORE, LOW, PAGE_LOW, RETURN_LOW, RETURN_HIGH],
+                    width,
                 )?;
             }
             self.array_portal_byte_page(
@@ -86,13 +89,15 @@ impl AbiEmitter<'_> {
                 maximum_page.min(15) as u8,
                 page,
                 &[MODE, RESTORE, LOW, RETURN_LOW, RETURN_HIGH],
+                width,
             )?;
         } else {
             // Small shared groups do not route pages, but must still drain
             // the incoming high-byte lane before the next request.
             self.clear(HIGH);
         }
-        self.array_portal_operation_flags()?;
+        let allow_exchange = self.array_portal_global_exchange(width);
+        self.array_portal_operation_flags(allow_exchange)?;
         self.move_to(BIT_FLAG);
         self.adjust(1);
         self.emit_consuming_countdown(
@@ -104,7 +109,9 @@ impl AbiEmitter<'_> {
                 Ok(())
             },
             &mut |e, index| {
-                e.emit_consuming_case(BIT_FLAG, |e| e.array_portal_payload(usize::from(index)))
+                e.emit_consuming_case(BIT_FLAG, |e| {
+                    e.array_portal_payload(usize::from(index), allow_exchange, width)
+                })
             },
         )?;
         if maximum_page > 0 {
@@ -113,6 +120,7 @@ impl AbiEmitter<'_> {
                 maximum_page.min(15) as u8,
                 -page,
                 &[RETURN_HIGH, VALUE],
+                width,
             )?;
             if maximum_page >= 16 {
                 self.array_portal_byte_page(
@@ -120,6 +128,7 @@ impl AbiEmitter<'_> {
                     (maximum_page / 16) as u8,
                     -16 * page,
                     &[VALUE],
+                    width,
                 )?;
             }
         }

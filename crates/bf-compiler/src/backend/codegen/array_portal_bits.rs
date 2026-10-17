@@ -8,7 +8,24 @@ const PAGE_BITS: isize = INDEX + 8;
 const SAVED_BITS: isize = LOW;
 
 impl AbiEmitter<'_> {
-    fn array_portal_carry_bits(&mut self, delta: isize, value: bool, first: isize) {
+    fn array_portal_carry_bits(&mut self, delta: isize, value: bool, first: isize, width: usize) {
+        self.with_profile_site_infallible(
+            "abi",
+            "abi.portal.detail.page.transport",
+            "page request/response transport",
+            |e| {
+                e.array_portal_carry_bits_inner(delta, value, first, width);
+            },
+        );
+    }
+
+    fn array_portal_carry_bits_inner(
+        &mut self,
+        delta: isize,
+        value: bool,
+        first: isize,
+        width: usize,
+    ) {
         if delta == 0 {
             return;
         }
@@ -18,6 +35,7 @@ impl AbiEmitter<'_> {
             // trip revisits cells consumed on the outward trip.
             self.move_static_value(cell, cell + delta, 1);
         }
+        self.carry_array_aggregate(width, delta);
         let remaining = match (value, first) {
             // The selected high digit is already consumed; carry payload and
             // low page bits, using its first zero bit as the terminator.
@@ -41,6 +59,23 @@ impl AbiEmitter<'_> {
         maximum: u8,
         multiplier: isize,
         returning: bool,
+        width: usize,
+    ) -> Result<(), AbiCodegenError> {
+        self.with_profile_site(
+            "abi",
+            "abi.portal.detail.page",
+            "page selection and transport",
+            |e| e.array_portal_bit_page_inner(first, maximum, multiplier, returning, width),
+        )
+    }
+
+    fn array_portal_bit_page_inner(
+        &mut self,
+        first: isize,
+        maximum: u8,
+        multiplier: isize,
+        returning: bool,
+        width: usize,
     ) -> Result<(), AbiCodegenError> {
         let entries = (0..=u16::from(maximum)).map(|i| (i, i)).collect::<Vec<_>>();
         self.emit_consuming_bit_tree(
@@ -54,7 +89,7 @@ impl AbiEmitter<'_> {
             selection::EmptyBitBranches::PreserveDepth,
             &mut |e, entry, _| {
                 if let Some((_, n)) = entry {
-                    e.array_portal_carry_bits(n as isize * multiplier, returning, first);
+                    e.array_portal_carry_bits(n as isize * multiplier, returning, first, width);
                     if !returning {
                         // Restore only after all selector brackets close:
                         // writing their consumed guards here would repeat them.
@@ -79,20 +114,40 @@ impl AbiEmitter<'_> {
         Ok(())
     }
 
-    pub(super) fn array_portal_bits(&mut self) -> Result<(), AbiCodegenError> {
-        let maximum_cells = self.array_portal_max_cells(true).unwrap();
+    pub(super) fn array_portal_bits(&mut self, width: usize) -> Result<(), AbiCodegenError> {
+        let maximum_cells = self.array_portal_width_cells(width);
+        // Incoming bits are outside the dispatch unwind window.
+        if !self.array_bidirectional_transport() {
+            self.move_boolean_vector(-17, 16, 35);
+        }
+        self.array_portal_bits_at_index(
+            maximum_cells,
+            self.array_portal_global_exchange(width),
+            width,
+        )
+    }
+
+    pub(super) fn array_portal_bits_at_index(
+        &mut self,
+        maximum_cells: usize,
+        allow_exchange: bool,
+        width: usize,
+    ) -> Result<(), AbiCodegenError> {
         let maximum_page = (maximum_cells - 1) / 256;
         let page = aggregate_page_portal_offset(1, self.config)? as isize;
-        // Live incoming bits were staged before the root, away from old
-        // dispatcher guards. Move them only after those brackets have closed.
-        self.move_boolean_vector(-17, 16, 35);
         if maximum_page >= 16 {
-            self.array_portal_bit_page(PAGE_BITS + 4, (maximum_page / 16) as u8, 16 * page, false)?;
+            self.array_portal_bit_page(
+                PAGE_BITS + 4,
+                (maximum_page / 16) as u8,
+                16 * page,
+                false,
+                width,
+            )?;
         }
         if maximum_page > 0 {
-            self.array_portal_bit_page(PAGE_BITS, maximum_page.min(15) as u8, page, false)?;
+            self.array_portal_bit_page(PAGE_BITS, maximum_page.min(15) as u8, page, false, width)?;
         }
-        self.array_portal_operation_flags()?;
+        self.array_portal_operation_flags(allow_exchange)?;
         let entries = (0..maximum_cells.min(256) as u16)
             .map(|i| (i, i))
             .collect::<Vec<_>>();
@@ -107,17 +162,23 @@ impl AbiEmitter<'_> {
             selection::EmptyBitBranches::PreserveDepth,
             &mut |e, entry, _| {
                 if let Some((_, index)) = entry {
-                    e.array_portal_payload(usize::from(index))?;
+                    e.array_portal_payload(usize::from(index), allow_exchange, width)?;
                 }
                 Ok(())
             },
         )?;
         self.move_to(0);
         if maximum_page > 0 {
-            self.array_portal_bit_page(PAGE_BITS, maximum_page.min(15) as u8, -page, true)?;
+            self.array_portal_bit_page(PAGE_BITS, maximum_page.min(15) as u8, -page, true, width)?;
         }
         if maximum_page >= 16 {
-            self.array_portal_bit_page(PAGE_BITS + 4, (maximum_page / 16) as u8, -16 * page, true)?;
+            self.array_portal_bit_page(
+                PAGE_BITS + 4,
+                (maximum_page / 16) as u8,
+                -16 * page,
+                true,
+                width,
+            )?;
         }
         Ok(())
     }

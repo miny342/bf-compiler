@@ -163,6 +163,9 @@ fn portal_accessed_aggregate_padding_stays_private_to_the_portal() {
         &program,
         ProfileGranularity::Abi,
         AbiCodegenOptions {
+            // This checks the old portal's owned padding. New local accessors
+            // instead borrow a separate temporary request window.
+            array_portal: false,
             inplace_compare: true,
             ..Default::default()
         },

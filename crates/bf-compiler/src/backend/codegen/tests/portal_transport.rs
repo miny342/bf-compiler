@@ -2,6 +2,107 @@
 use super::*;
 
 #[test]
+fn bit_case_tables_preserve_guards_for_all_widths_splits_and_layouts() {
+    let program = crate::lower_source("void main() {}").unwrap();
+    let config = AbiConfig::default();
+    let layouts = build_layouts(&program, config).unwrap();
+    let storage = StaticLayout::new(config, program.globals()).unwrap();
+    let portal = PortalPlan::new(&program).unwrap();
+    for width in 1..=8 {
+        for split in 1..=width {
+            for shared in [false, true] {
+                for (data, first, flag) in [(2, 5, 3), (1, 10, 30), (300, 9, 340)] {
+                    let mut e = AbiEmitter::new(
+                        &program,
+                        &layouts,
+                        &storage,
+                        &portal,
+                        config,
+                        ProfileGranularity::Abi,
+                    );
+                    let second_flag = 2 * flag - data;
+                    let left_guard = if first - 1 == second_flag {
+                        data - 1
+                    } else {
+                        first - 1
+                    };
+                    e.set(left_guard, 53);
+                    e.set(first + width as isize, 107);
+                    e.move_to(0);
+                    e.emit_operation(AnnotatedBfOperation::Input);
+                    let body = e.capture_infallible(|e| {
+                        e.move_to(data);
+                        e.emit_operation(AnnotatedBfOperation::Input);
+                        e.move_to(0);
+                        if shared {
+                            e.decompose_shared_bits(data, first, flag, width, split);
+                        } else {
+                            e.decompose_unrolled_bits(data, first, flag, width, split);
+                        }
+                        for offset in [data, flag, second_flag]
+                            .into_iter()
+                            .chain(first..first + width as isize)
+                        {
+                            e.move_to(offset);
+                            e.emit_operation(AnnotatedBfOperation::Output);
+                            e.clear(offset);
+                        }
+                        for offset in [left_guard, first + width as isize] {
+                            e.move_to(offset);
+                            e.emit_operation(AnnotatedBfOperation::Output);
+                        }
+                        e.move_to(0);
+                        e.emit_operation(AnnotatedBfOperation::Input);
+                    });
+                    e.emit_loop(body);
+                    let bf = optimize_annotated_bf(&AnnotatedBfProgram::new(e.output, e.sites));
+                    let source = bf.to_source();
+                    let mut input = Vec::new();
+                    let mut expected = Vec::new();
+                    for value in 0..1u16 << width {
+                        input.extend([1, value as u8]);
+                        expected.extend([0, 0, 0]);
+                        expected.extend((0..width).map(|bit| ((value >> bit) & 1) as u8));
+                        expected.extend([53, 107]);
+                    }
+                    input.push(0);
+                    let mut counts = None;
+                    for rle in [false, true] {
+                        let result = bf_interpreter::run_with_options(
+                            source.as_bytes(),
+                            &input,
+                            bf_interpreter::RunOptions {
+                                collect_stats: true,
+                                disable_clear: rle,
+                                disable_scan: rle,
+                                disable_transfer: rle,
+                                disable_countdown: rle,
+                                disable_remote_transfer: rle,
+                                disable_compare: rle,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            result.output, expected,
+                            "width={width}, split={split}, shared={shared}, rle={rle}"
+                        );
+                        let current = (
+                            result.stats.executed_rle_instructions,
+                            result.stats.executed_instructions,
+                        );
+                        if let Some(previous) = counts {
+                            assert_eq!(current, previous, "width={width}, split={split}");
+                        }
+                        counts = Some(current);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn hierarchical_anchor_round_trips_preserve_every_phase_and_breadcrumb() {
     let program = crate::lower_source("cell g; void main() {}").unwrap();
     let config = AbiConfig::default();
@@ -885,16 +986,19 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
     let expected: Vec<_> = (0..=255u8).flat_map(|n| [n, 173]).chain([113]).collect();
     for options in [
         AbiCodegenOptions {
+            array_portal: false,
             bit_pc: true,
             nibble_transfer: true,
             anchor_bank: true,
             ..Default::default()
         },
         AbiCodegenOptions {
+            array_portal: false,
             static_frames: false,
             ..Default::default()
         },
         AbiCodegenOptions {
+            array_portal: false,
             bit_pc: true,
             static_frames: false,
             nibble_transfer: true,
@@ -902,6 +1006,7 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
             ..Default::default()
         },
         AbiCodegenOptions {
+            array_portal: false,
             nibble_transfer: true,
             anchor_bank: true,
             ..Default::default()
@@ -952,6 +1057,7 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
     let bf = lower_continuations_with_codegen_options(
         &large,
         AbiCodegenOptions {
+            array_portal: false,
             bit_pc: true,
             static_frames: false,
             ..Default::default()
@@ -971,6 +1077,7 @@ fn frame_retained_portal_pcs_cover_all_selectors_and_mixed_frame_portals() {
                 &program,
                 ProfileGranularity::Abi,
                 AbiCodegenOptions {
+                    array_portal: false,
                     bit_pc: true,
                     static_frames: fixed,
                     nibble_transfer: true,

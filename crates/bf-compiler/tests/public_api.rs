@@ -54,12 +54,10 @@ fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
             "abi.dispatch.bits",
             "abi.call",
             "abi.return",
-            "abi.portal.start",
-            "abi.portal.accessor",
-            "abi.portal.payload.direct",
-            "abi.portal.page",
-            "abi.portal.resume",
-            "abi.portal.shared.return",
+            "abi.portal.scalar.enter",
+            "abi.portal.scalar.bits.bytes",
+            "abi.portal.detail.payload",
+            "abi.portal.scalar.local.return",
         ] {
             assert!(keys.contains(&key), "missing profile site {key}");
         }

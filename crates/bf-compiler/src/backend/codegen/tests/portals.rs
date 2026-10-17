@@ -108,6 +108,10 @@ fn portal_field_offsets_preserve_live_fields_and_frame_or_payload_aliases() {
                 )
                 .unwrap();
                 for options in [
+                    AbiCodegenOptions {
+                        array_portal: false,
+                        ..Default::default()
+                    },
                     AbiCodegenOptions::default(),
                     AbiCodegenOptions {
                         nibble_transfer: true,
@@ -128,6 +132,86 @@ fn portal_field_offsets_preserve_live_fields_and_frame_or_payload_aliases() {
                         "global={global}, store={store}, live={live}, options={options:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn local_accessor_keeps_payload_live_before_call_argument_setup() {
+    let main = FunctionId::new(0);
+    let slot = |index| Address::Frame(FrameSlot::new(index));
+    let region = AggregateRegion::Frame(crate::FrameAggregateId::new(0));
+    let payload = Address::ArrayElement {
+        array: region,
+        index: 0,
+    };
+    let p = ContinuationProgram::new(
+        main,
+        vec![FunctionDescriptor::new_aggregates(
+            main,
+            vec![],
+            3,
+            vec![crate::FrameAggregateDescriptor::new(
+                crate::FrameAggregateId::new(0),
+                2,
+            )],
+            0,
+            ValueType::Void,
+            id(1),
+        )],
+        vec![
+            Continuation::new(
+                id(1),
+                main,
+                vec![
+                    FrameInstruction::Input { dst: payload },
+                    FrameInstruction::Set {
+                        dst: slot(0),
+                        value: 0,
+                    },
+                    FrameInstruction::Set {
+                        dst: slot(1),
+                        value: 0,
+                    },
+                    FrameInstruction::Copy {
+                        src: payload,
+                        dst: slot(2),
+                    },
+                    FrameInstruction::Output { src: slot(2) },
+                ],
+                Terminator::AggregateLoad {
+                    source: region,
+                    offset: LogicalOffset::new(slot(0), slot(1)),
+                    destination: ValueOperand::Cell(slot(2)),
+                    cells: 1,
+                    return_to: id(2),
+                },
+            ),
+            Continuation::new(
+                id(2),
+                main,
+                vec![FrameInstruction::Output { src: slot(2) }],
+                Terminator::Halt,
+            ),
+        ],
+    )
+    .unwrap();
+    for static_frames in [false, true] {
+        for nibble_transfer in [false, true] {
+            let bf = lower_continuations_with_codegen_options(
+                &p,
+                AbiCodegenOptions {
+                    static_frames,
+                    nibble_transfer,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut source = Vec::new();
+            bf.write_compressed_source(&mut source).unwrap();
+            for value in [0, 1, 83, 255] {
+                assert_eq!(run(&source, &[value]).unwrap(), [value, value]);
             }
         }
     }
