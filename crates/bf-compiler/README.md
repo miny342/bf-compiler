@@ -93,6 +93,7 @@ nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。bit
 | `--enable-anchor-bank` | `anchor_bank` | 16 anchorsを使い、stackのglobal往復を272 cells刻みで走査する。 |
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
 | `--disable-bit-pc` / `--enable-bit-pc` | `bit_pc`（既定true） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。無効化すると従来byte-PCへ戻す。旧`--experimental-bit-pc`は有効化alias。 |
+| `--disable-array-portal` / `--enable-array-portal` | `array_portal`（既定true） | frontier bit-PC上で新版array portalを使う。無効化やbyte-PC選択では従来portalへ戻す。旧`--experimental-array-portal`は有効化alias。 |
 
 bit-PC版は通常関数の独立ABI contextを持たず、必要幅のresume bits（最大16bit）と
 zero 1 cellを確保し、chunkの残りをlocalへ使う。scalar/aggregateの返値は右詰め共通outboxへ置く。
@@ -176,44 +177,35 @@ CLIと`AbiCodegenOptions::default()`でbit-PCを使う。selfhost compiler側の
 [static frame併用の評価](../../optimize_logs/RUST_BIT_PC_STATIC_FRAMES_EVALUATION_20261011.md)を参照。
 [Rust bit PCの評価](../../optimize_logs/RUST_BIT_PC_EVALUATION_20261011.md)を参照。
 
-## 実験用の1-cell array portal
+## 既定array portal
 
-既定のfrontier ABIでも、動的アクセスしないlocal struct／arrayにはheaderを置かず、
-1-cell AggregateLoad/Storeに不要なsnapshot slotを予約しない。
-旧portalを維持したまま自己入力RLEが−20.67%／三option−1.19%となった。
-[従来portalとの公平な比較](../../optimize_logs/RUST_LEGACY_PORTAL_COMPACT_EVALUATION_20261013.md)を参照。
+Rust BF backendは新版array portalを既定にする。source入力と公開binary CIR入力の
+どちらにも適用し、CIRの公開形式は変更しない。`--disable-array-portal`で従来版へ戻せる。
+`--enable-array-portal`と旧`--experimental-array-portal`は有効化alias。
+byte-PCや評価用の旧contextでは従来portalを使う。
 
-`--experimental-array-portal`（APIでは`AbiCodegenOptions::array_portal`）で、
-配列ごとのaccessorをread／write／exchangeで共有する試作を選べる。既定OFF、frontier bit-PC専用。
-通常のCallで小さいaccessor frameとcallerへの保存resume PCを用意し、
-global配列先頭には別のreturn-entry PC、index workspace、request headerを各1 chunk予約する。
-local配列はpayloadだけを常設し、アクセス中だけhelperのfree packet windowを作業領域として借りる。
-helperを通常Callで確保するため、作業領域は再帰するcallerのactivationへ追加しない。
-MODEと省略された引数の0もcalleeへ直接書き、callerに専用のmode／zeroセルを持たせない。
-selectorはdispatcherの選択括弧の外で共有し、その内部ではdispatcherを跨がない。
-
+配列ごとのaccessorはread／write／exchangeを共有する。既定の`local-combined`規約は、
+global要求と帰路を局所selectorと共有mailboxで処理し、通常関数のCall/Returnから分離する。
+local配列ではアクセス時だけhelperのfree packet windowを借り、
+portal作業領域を再帰するcallerのactivationへ常時追加しない。
 入力は`RESTORE`、返却値は`VALUE`。readは`target → (VALUE, RESTORE)`、
-writeは`clear(target)`、exchangeは`target → VALUE`を実行し、最後の`RESTORE → target`を共通にする。
-readの入力とwriteの返値は0なので、保存・復元用の第三の値セルは不要。
-operationはpage選択後に一度だけREAD／WRITE／EXCHANGEのone-hot flagへ展開し、
-payload leafは3つの破壊ifで処理する。page搬送とCall引数は従来のMODE 1セルのまま。
-消費済みtargetと未使用VALUEは0なので、最後のtransferで重複clearは行わない。
-動的accessorからglobalへnibble搬送するときはpage high／low、payload high／lowの順に
-破壊bit treeで選ぶ。固定accessorとlocalはbyte countdownを使い、不要な添字分解を避ける。
-global rootのPCはpage移動に同行させず、帰路は2桁のpage番号で戻る。
-localではhelperにPCを保持する。複数pageは配列直前と選択pageのallocation headを一時的に0にし、
-配列内Scanで往復する。dispatcherを再開する前に元の1へ戻す。
+writeは`clear(target)`、exchangeは`target → VALUE`、最後は共通の`RESTORE → target`。
 
-multi-cell Aggregate操作は既存protocolへ戻す。globalでは各pageにも3 metadata chunksを置く。
-localで既存経路を併用する配列だけは従来の1 header/pageを残し、scalar resolverと配置を合わせる。
-その他のlocal aggregateにはheaderを置かない。callerのliveなABI返値は必要時だけ退避する。
-実験フラグだけを理由としたroute chunkの予約も行わず、既存portal／nibble搬送で必要な場合に限る。
-公開CIRの出力は変えず、CIR入力にもBF生成時の同じ試作を適用できる。
-同じframe削減を入れた従来portal比で、compiler自己入力のRLEは通常設定で＋2.08%、三option併用で＋6.75%。
-生成BFは−9.44%／−8.32%だが、RLEでは不利なので既定にはしない。
+nibble OFFでは数値添字とcountdown選択を使う。ONではcallerが添字をbitへ分解し、
+page/payloadの消費型btreeへ渡す。globalはpage内256cellを連続配置し、localはstackのheadを維持する。
+固定globalの2〜64cell aggregateはslideで搬送し、対象外は従来経路を使う。
+対応するnibble/static経路では要求packetとaggregate返却の長距離移動列もslideで共有する。
+`BFC_EVAL_ARRAY_PACKET_SLIDE=0`でpacket搬送だけ従来形に戻せる。
+
+nibble／直接比較／Anchor bankは従来どおり明示有効化。
+`BFC_EVAL_GLOBAL_RECORD_ALIGNMENT=power2`の2冪stride試作も既定化していない。
+同条件のcompiler自己入力（三option＋power2）では従来portal比で
+展開BF−43.12%、論理RLE−13.01%、圧縮BF＋3.54%。小kernelを含め一律に小さくなるわけではない。
+[現行ABI](../../ABI-rust.md#既定array-portal2026-10-17)、
+[既定化・検証](../../optimize_logs/RUST_ARRAY_PORTAL_DEFAULT_EVALUATION_20261017.md)、
+[packet搬送のサイズ・実時間評価](../../optimize_logs/RUST_PORTAL_PACKET_SLIDE_EVALUATION_20261017.md)を参照。
 [初版の構成](../../optimize_logs/RUST_ARRAY_PORTAL_CALL_EVALUATION_20261013.md)と
-[frame拡大の修正・再評価](../../optimize_logs/RUST_ARRAY_PORTAL_REGRESSION_EVALUATION_20261013.md)、
-[作業領域の一時化](../../optimize_logs/RUST_ARRAY_PORTAL_TRANSIENT_FRAME_EVALUATION_20261013.md)を参照。
+[frame削減時点の比較](../../optimize_logs/RUST_LEGACY_PORTAL_COMPACT_EVALUATION_20261013.md)は過去の評価として残す。
 
 ## 名前の近い処理
 
