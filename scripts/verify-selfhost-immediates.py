@@ -15,6 +15,7 @@ def main():
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--interpreter", type=Path, required=True)
     parser.add_argument("--enable-nibble-transfer", action="store_true")
+    parser.add_argument("--enable-bit-dispatch", action="store_true")
     parser.add_argument("--selfhost-compiler", type=Path)
     args = parser.parse_args()
     compiler = str(args.compiler.resolve())
@@ -30,7 +31,8 @@ def main():
         statements.append(f"output(a+{value});output(a-{value});"
                           f"b=a;b+={value};output(b);b=a;b-={value};output(b);output(a);"
                           f"output(a<{value});output(a<={value});"
-                          f"output(a>{value});output(a>={value});")
+                          f"output(a>{value});output(a>={value});"
+                          f"output(a=={value});output(a!={value});")
     # Named constants and side effects retain their existing evaluation rules.
     source = ("const cell C=255;cell hits;cell side(){hits+=1;return 1;}"
               "void main(){while(input()){cell a=input();cell b;"
@@ -43,12 +45,15 @@ def main():
         for value in range(256):
             expected.extend([(a+value) & 255, (a-value) & 255,
                              (a+value) & 255, (a-value) & 255, a,
-                             a < value, a <= value, a > value, a >= value])
+                             a < value, a <= value, a > value, a >= value,
+                             a == value, a != value])
         expected.extend([(a+255) & 255, (a+255) & 255, (a+1) & 255, 1, 0, 2])
     small_data = bytes([1, 0, 1, 255, 0])
-    width = 256 * 9 + 6
+    width = 256 * 11 + 6
     small_expected = expected[:width] + expected[-width:]
     flags = ["--enable-nibble-transfer"] if args.enable_nibble_transfer else []
+    if args.enable_bit_dispatch:
+        flags.append("--enable-bit-dispatch")
     (ROOT / "tmp").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="selfhost-immediates-", dir=ROOT / "tmp") as directory:
         work = Path(directory)

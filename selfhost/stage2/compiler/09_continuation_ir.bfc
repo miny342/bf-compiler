@@ -686,6 +686,20 @@ void lower_ast_expression(NodeId expression, cell destination) {
                 release_lowering_temp(right_slot);
                 return;
             }
+            if (operator == AST_BINARY_EQUAL || operator == AST_BINARY_NOT_EQUAL) {
+                // The owned left temporary can be offset directly. A literal
+                // byte need not be materialized and consumed by a transfer.
+                cell value = binary_immediate(expression);
+                if (value != 0) {
+                    append_ir_instruction(IR_ADD_CONSTANT, destination, 0 - value);
+                    arena_write(lowering_instruction_tail, FIELD_A_SLOT, right_slot);
+                }
+                cell compare = IR_NOT;
+                if (operator == AST_BINARY_NOT_EQUAL) { compare = IR_BOOLEANIZE; }
+                append_ir_instruction(compare, destination, 0);
+                release_lowering_temp(right_slot);
+                return;
+            }
             append_ir_instruction(
                 IR_SET,
                 right_slot,
