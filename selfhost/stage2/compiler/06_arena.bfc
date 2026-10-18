@@ -163,6 +163,8 @@ const cell NODE_MACRO_DEFINITION = 34;
 const cell NODE_MACRO_PARAMETER = 35;
 const cell NODE_MACRO_INVOCATION = 36;
 const cell NODE_OUTPUT_STRING_STATEMENT = 37;
+const cell NODE_LOAD_STATEMENT = 38;
+const cell NODE_STORE_STATEMENT = 39;
 
 const cell TYPE_UNRESOLVED = 0;
 const cell TYPE_CELL = 1;
@@ -442,7 +444,8 @@ cell node_cell_count(cell kind) {
     if (kind == NODE_CALL_ARGUMENT) {
         return 10;
     }
-    if (kind == NODE_ASSIGNMENT || kind == NODE_WHILE_STATEMENT
+    if (kind == NODE_LOAD_STATEMENT || kind == NODE_STORE_STATEMENT
+        || kind == NODE_ASSIGNMENT || kind == NODE_WHILE_STATEMENT
         || kind == NODE_BINARY_EXPRESSION) {
         return 12;
     }
@@ -519,12 +522,42 @@ void node_set_value(NodeId id, cell value) {
     arena_write(id, FIELD_VALUE, value);
 }
 
-NodeId node_name(NodeId id) {
+NodeId arena_node_read(NodeId id, cell field) {
+    arena_advance_in_place!(id, field);
     NodeId result;
-    result.page = arena_read(id, FIELD_NAME_PAGE);
-    result.slot = arena_read(id, FIELD_NAME_SLOT);
-    result.bank = arena_read(id, FIELD_NAME_BANK);
+    // Split only at the end of an arena bank; load spans ordinary page boundaries.
+    if (id.page == ARENA_LAST_PAGE && id.slot >= 254) {
+        result.page = arena_cell_read(id);
+        arena_advance_in_place!(id, 1);
+        result.slot = arena_cell_read(id);
+        arena_advance_in_place!(id, 1);
+        result.bank = arena_cell_read(id);
+        return result;
+    }
+    cell[3] bytes;
+    if (id.bank == 0) { load(bytes, arena_cells_0[id.page][id.slot]); }
+    else if (id.bank == 1) { load(bytes, arena_cells_1[id.page][id.slot]); }
+    else if (id.bank == 2) { load(bytes, arena_cells_2[id.page][id.slot]); }
+    else if (id.bank == 3) { load(bytes, arena_cells_3[id.page][id.slot]); }
+    else if (id.bank == 4) { load(bytes, arena_cells_4[id.page][id.slot]); }
+    else if (id.bank == 5) { load(bytes, arena_cells_5[id.page][id.slot]); }
+    else if (id.bank == 6) { load(bytes, arena_cells_6[id.page][id.slot]); }
+    else if (id.bank == 7) { load(bytes, arena_cells_7[id.page][id.slot]); }
+    else if (id.bank == 8) { load(bytes, arena_cells_8[id.page][id.slot]); }
+    else if (id.bank == 9) { load(bytes, arena_cells_9[id.page][id.slot]); }
+    else if (id.bank == 10) { load(bytes, arena_cells_10[id.page][id.slot]); }
+    else if (id.bank == 11) { load(bytes, arena_cells_11[id.page][id.slot]); }
+    else if (id.bank == 12) { load(bytes, arena_cells_12[id.page][id.slot]); }
+    else if (id.bank == 13) { load(bytes, arena_cells_13[id.page][id.slot]); }
+    else if (id.bank == 14) { load(bytes, arena_cells_14[id.page][id.slot]); }
+    else if (id.bank == 15) { load(bytes, arena_cells_15[id.page][id.slot]); }
+    else { result.page = arena_cell_read(id); }
+    result.page = bytes[0]; result.slot = bytes[1]; result.bank = bytes[2];
     return result;
+}
+
+NodeId node_name(NodeId id) {
+    return arena_node_read(id, FIELD_NAME_PAGE);
 }
 
 void node_set_name(NodeId id, NodeId value) {
@@ -534,11 +567,7 @@ void node_set_name(NodeId id, NodeId value) {
 }
 
 NodeId node_a(NodeId id) {
-    NodeId result;
-    result.page = arena_read(id, FIELD_A_PAGE);
-    result.slot = arena_read(id, FIELD_A_SLOT);
-    result.bank = arena_read(id, FIELD_A_BANK);
-    return result;
+    return arena_node_read(id, FIELD_A_PAGE);
 }
 
 void node_set_a(NodeId id, NodeId value) {
@@ -548,11 +577,7 @@ void node_set_a(NodeId id, NodeId value) {
 }
 
 NodeId node_b(NodeId id) {
-    NodeId result;
-    result.page = arena_read(id, FIELD_B_PAGE);
-    result.slot = arena_read(id, FIELD_B_SLOT);
-    result.bank = arena_read(id, FIELD_B_BANK);
-    return result;
+    return arena_node_read(id, FIELD_B_PAGE);
 }
 
 void node_set_b(NodeId id, NodeId value) {
@@ -562,11 +587,7 @@ void node_set_b(NodeId id, NodeId value) {
 }
 
 NodeId node_c(NodeId id) {
-    NodeId result;
-    result.page = arena_read(id, FIELD_C_PAGE);
-    result.slot = arena_read(id, FIELD_C_SLOT);
-    result.bank = arena_read(id, FIELD_C_BANK);
-    return result;
+    return arena_node_read(id, FIELD_C_PAGE);
 }
 
 void node_set_c(NodeId id, NodeId value) {
@@ -576,15 +597,7 @@ void node_set_c(NodeId id, NodeId value) {
 }
 
 NodeId node_next(NodeId id) {
-    // NEXT_PAGE/SLOT/BANK are consecutive. The by-value id is private.
-    arena_advance_in_place!(id, FIELD_NEXT_PAGE);
-    NodeId result;
-    result.page = arena_cell_read(id);
-    arena_advance_in_place!(id, 1);
-    result.slot = arena_cell_read(id);
-    arena_advance_in_place!(id, 1);
-    result.bank = arena_cell_read(id);
-    return result;
+    return arena_node_read(id, FIELD_NEXT_PAGE);
 }
 
 void node_set_next(NodeId id, NodeId value) {

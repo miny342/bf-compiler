@@ -133,6 +133,23 @@ physical_static_cells() = ceil(G / 256) * 272 + N
 定数global accessや255 cell以下のinline accessも同じ変換を使うので、動的accessと同じcellを参照する。
 aggregate baseがpage境界に一致する必要はなく、配列の途中やstructのfield境界にpage headerが入り得る。
 
+### 3セルloadの共有要求
+
+BF backendは256セル以上のglobal regionへの3セルaggregate loadを、専用の共有accessor一回へまとめる。
+`load` intrinsicと通常の3セルaggregate読出しの両方に適用する。scalar操作の4 accessorに
+triple-read用1 accessorを追加し、添字の準備・page/slot選択・dispatch/復帰を共有する。
+
+この要求があるprogramだけ、各pageの既存header末尾へ3セルの返却bufferを追加する。
+byte-PCはheader19、bit-PCは67（最大13bit）または131（14〜16bit）。通常activationの幅は増やさない。
+上のphysical式では16をheader幅C、272を256+Cへ置き換える。bufferは両PC packetとzero windowの外にある。
+選択したpayload先頭から3セルを保存copyし、pageをまたぐ場合は次pageのheaderを飛び越す。
+帰路は3セルのbufferをbase pageへ搬送し、site resumeがcallerの連続したlocalへ返す。
+無効な開始位置／spanでは3セルともzeroを返すが、source-levelの動的範囲内保証は必要である。
+
+public binary CIRは新opcodeを追加せず、3回のscalar要求へ展開する。小さいregion、他の幅、
+storeも既存のscalar展開を維持する。arenaの3セルgetterはbankを一度選び、bank末尾の2箇所だけ
+従来の1セルread＋advanceへ分割して、次のbankや最終bankの失敗を扱う。
+
 ## Anchorとactivation stack
 
 `H = physical_static_cells()`をzero anchorの位置とする。root frameは`H + W`から始まる。

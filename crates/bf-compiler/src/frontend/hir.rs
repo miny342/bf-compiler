@@ -229,6 +229,16 @@ pub(crate) enum HirStatementKind {
         operator: AssignmentOperator,
     },
     Output(HirExpression),
+    Load {
+        destination: HirPlace,
+        source: HirPlace,
+        cells: usize,
+    },
+    Store {
+        destination: HirPlace,
+        source: HirPlace,
+        cells: usize,
+    },
     /// Literal bytes through the first NUL; no array materialization.
     OutputString(Vec<u8>),
     Call {

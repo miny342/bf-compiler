@@ -261,6 +261,32 @@ impl Expander {
             StatementKind::OutputString(value) => {
                 StatementKind::OutputString(self.instantiate_expression(value, environment)?)
             }
+            StatementKind::Load {
+                destination,
+                source,
+                cells,
+            }
+            | StatementKind::Store {
+                destination,
+                source,
+                cells,
+            } => {
+                let destination = self.instantiate_expression(destination, environment)?;
+                let source = self.instantiate_expression(source, environment)?;
+                if matches!(statement.kind, StatementKind::Store { .. }) {
+                    StatementKind::Store {
+                        destination,
+                        source,
+                        cells: *cells,
+                    }
+                } else {
+                    StatementKind::Load {
+                        destination,
+                        source,
+                        cells: *cells,
+                    }
+                }
+            }
             StatementKind::Call(value) => {
                 StatementKind::Call(self.instantiate_expression(value, environment)?)
             }

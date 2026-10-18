@@ -133,6 +133,16 @@ pub(crate) enum StatementKind {
         value: Expression,
     },
     Output(Expression),
+    Load {
+        destination: Expression,
+        source: Expression,
+        cells: Option<usize>,
+    },
+    Store {
+        destination: Expression,
+        source: Expression,
+        cells: Option<usize>,
+    },
     OutputString(Expression),
     Call(Expression),
     MacroInvocation {

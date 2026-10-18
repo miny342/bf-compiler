@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Check load/store spans and the shared triple-read portal against Rust IR."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RLE = ['--disable-clear', '--disable-scan', '--disable-transfer', '--disable-countdown',
+       '--disable-compare', '--disable-remote-transfer']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compiler', type=Path, required=True)
+    parser.add_argument('--interpreter', type=Path, required=True)
+    parser.add_argument('--selfhost-compiler', type=Path, required=True)
+    parser.add_argument('--public-cir', action='store_true')
+    args = parser.parse_args()
+    compiler = str(args.compiler.resolve())
+    interpreter = str(args.interpreter.resolve())
+    selfhost = str(args.selfhost_compiler.resolve())
+
+    def run(command, data=b''):
+        r = subprocess.run(command, input=data, capture_output=True, cwd=ROOT, timeout=180)
+        assert r.returncode == 0, (command, r.stderr[-2000:])
+        return r
+
+    def generate(source):
+        bf = run([interpreter, '--unlimited-tape', '--no-progress', selfhost], source.encode()).stdout
+        assert b'BFC_STAGE12_ERROR' not in bf, bf[-100:]
+        return bf
+
+    (ROOT / 'tmp').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='selfhost-memory-', dir=ROOT / 'tmp') as directory:
+        work = Path(directory)
+
+        def check(name, source, datasets, rle=True):
+            src = work / (name + '.bfc'); src.write_text(source)
+            bf = work / (name + '.bf'); bf.write_bytes(generate(source))
+            for data in datasets:
+                expected = run([compiler, '--run-ir', str(src)], data).stdout
+                native = run([interpreter, '--unlimited-tape', '--no-progress', '--stats', str(bf)], data)
+                assert native.stdout == expected, (name, data, native.stdout, expected)
+                if rle:
+                    plain = run([interpreter, '--unlimited-tape', '--no-progress', '--stats', *RLE, str(bf)], data)
+                    assert plain.stdout == expected, (name, data, 'RLE output')
+                    count = lambda log: int(re.search(rb'(?m)^executed_rle_instructions=(\d+)$', log)[1])
+                    assert count(native.stderr) == count(plain.stderr), (name, 'RLE counter')
+            print(name + ': native/RLE output and counters matched', flush=True)
+            if args.public_cir and name in ['page', 'order', 'static']:
+                driver = work / 'cir-driver.bfc'
+                driver.write_bytes(run([str(ROOT / 'scripts/concat-stage2-compiler.sh'), 'cir']).stdout)
+                wire = work / (name + '.cir')
+                wire.write_bytes(run([compiler, '--run-ir', '--no-ir-transitions', str(driver)], source.encode()).stdout)
+                for data in datasets[:1]:
+                    assert run([compiler, '--cir-input', str(wire), '--run-ir'], data).stdout == run([compiler, '--run-ir', str(src)], data).stdout
+
+        check('page', '''cell head;cell[3][256] g;cell tail;
+        void main(){head=77;tail=88;while(input()){cell p=input();cell s=input();
+          cell[4] b;b[0]=input();b[1]=input();b[2]=input();b[3]=99;
+          store(g[p][s],b,3);b[0]=7;b[1]=7;b[2]=7;load(b,g[p][s],3);
+          output(b[0]);output(b[1]);output(b[2]);output(b[3]);
+          load(b,g[p][s],3);output(b[0]);output(b[1]);output(b[2]);
+          output(p);output(s);output(head);output(tail);}}''',
+              [b''.join(bytes([1,p,s,v,(v+1)%256,(v+2)%256]) for p in [0,1,2]
+                        for s in [0,1,15,16,253,254,255] if p<2 or s<=253
+                        for v in [0,1,127,255])+b'\0'])
+        check('static', '''cell[3][256] g;macro read(b,p){load(b,p,3);}
+        void main(){cell[2][4] b;b[1][0]=41;b[1][1]=42;b[1][2]=43;b[1][3]=99;
+          g[2][0]=81;g[2][1]=82;store(g[0][255],b[1],3);read!(b[0],g[0][255]);
+          output(b[0][0]);output(b[0][1]);output(b[0][2]);output(b[1][3]);
+          cell s=input();load(b[0],g[1][s],3);output(b[0][0]);output(b[0][1]);output(b[0][2]);}''', [bytes([s]) for s in [0,253,254,255]])
+        check('order', '''cell[3][256] g;cell count;
+        cell page(){output('p');count+=1;return input();}
+        cell slot(){output('s');count+=1;return input();}
+        void f(cell n,cell[3] b){if(n){f(n-1,b);}else{store(g[page()][slot()],b);}output(b[0]);}
+        void main(){cell[3] b;b[0]=1;b[1]=127;b[2]=255;f(3,b);
+          load(b,g[page()][slot()]);output(b[0]);output(b[1]);output(b[2]);output(count);}''', [bytes([0,255,0,255])])
+        check('small', '''cell[12] g;void main(){cell[5] b;b[0]=1;b[1]=2;b[2]=3;b[3]=4;b[4]=5;
+          cell i=input();store(g[i],b);load(b,g[i]);output(b[0]);output(b[4]);}''', [b'\x03'])
+        check('aggregate', '''struct S{cell a;cell b;cell c;}S[100] g;
+        void main(){cell i=input();S v;v.a=255;v.b=0;v.c=127;g[i]=v;
+          S r=g[i];output(r.a);output(r.b);output(r.c);S q=g[i];output(q.a);output(q.c);}''', [bytes([i]) for i in [0,84,85,99]])
+        check('fixed', '\n'.join([
+            'cell[2][256] g;struct S{cell a;cell b;cell c;}',
+            'attribute(fixed) S get(cell p,cell s){cell[3] b;load(b,g[p][s]);S r;r.a=b[0];r.b=b[1];r.c=b[2];return r;}',
+            'cell rec(cell n){if(n){S r=get(0,255);return r.a+r.b+r.c+rec(n-1);}return 0;}',
+            'void main(){g[0][255]=1;g[1][0]=2;g[1][1]=255;output(rec(5));}'
+        ]), [b''])
+        # Exercise the production arena helper through the actual BF compiler,
+        # including all banks, page boundaries and the scalar bank-end fallback.
+        arena = (ROOT / 'selfhost/stage2/compiler/06_arena.bfc').read_text()
+        def section(first, after):
+            start = arena.index(first)
+            return arena[start:arena.index(after, start)]
+        minimal = section('// AST', 'WideValue wide_from_cell(')
+        minimal += section('cell[255][256] arena_cells_0;', 'NodeId arena_next;')
+        minimal += "void fail(cell a,cell b){output(a);output(b);abort();}"
+        minimal += section('macro arena_advance_in_place(', 'cell arena_read(')
+        minimal += section('cell arena_cell_read(', 'void reset_ast_arena(')
+        minimal += section('NodeId arena_node_read(', 'NodeId node_name(')
+        minimal += """void main(){cell mode=input();while(mode){NodeId id;id.bank=input();id.page=input();id.slot=input();
+            NodeId p=id;if(mode==1){arena_cell_write(p,0);arena_advance_in_place!(p,1);
+            arena_cell_write(p,255);arena_advance_in_place!(p,1);arena_cell_write(p,127);}
+            NodeId r=arena_node_read(id,0);output(r.page);output(r.slot);output(r.bank);
+            output(id.bank);output(id.page);output(id.slot);mode=input();}}"""
+        data = b''.join(bytes([1,b,p,s]) for b in range(16) for p in [0,254]
+                        for s in [0,15,16,253,254,255] if b<15 or p<254 or s<=253) + b'\0'
+        check('arena-banks', minimal, [data, bytes([2,15,254,254,0])])
+        for body in ['load(b,g[0],0);', 'load(b,g[0],4);', 'load(b,g[7]);',
+                     'load(g,g[0]);', 'load(b,b[0]);', 'load(b,input());',
+                     'load(b,g);', 'load(b,g[0],n);', 'store(g[0],b,0);']:
+            source = 'cell[8] g;void main(){cell[3] b;cell n;'+body+'}'
+            assert b'BFC_STAGE12_ERROR' in run([interpreter,'--unlimited-tape','--no-progress',selfhost],source.encode()).stdout, body
+        print('invalid operands and lengths rejected', flush=True)
+
+
+if __name__ == '__main__':
+    main()

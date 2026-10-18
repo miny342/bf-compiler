@@ -967,6 +967,38 @@ cell analyze_ast_statement(NodeId statement) {
             add_semantic_local(node_name(statement), ty));
         return 0;
     }
+    if (kind == NODE_LOAD_STATEMENT || kind == NODE_STORE_STATEMENT) {
+        NodeId buffer = node_a(statement);
+        NodeId remote = node_b(statement);
+        if (kind == NODE_STORE_STATEMENT) { buffer = node_b(statement); remote = node_a(statement); }
+        NodeId buffer_type = analyze_ast_expression(buffer);
+        NodeId remote_type = analyze_ast_expression(remote);
+        if (node_tag(buffer) != RESOLVED_LOCAL || node_tag(buffer_type) != TYPE_ARRAY
+            || !node_equals(node_a(buffer_type), cell_type)
+            || arena_read(buffer_type, FIELD_C_SLOT) != 0) { fail('K', 'B'); }
+        cell length = arena_read(buffer_type, FIELD_C_PAGE);
+        cell cells = node_value(statement);
+        if (cells == 0) { cells = length; }
+        if (cells == 0 || cells > length || !node_equals(remote_type, cell_type)
+            || (node_tag(remote) != RESOLVED_GLOBAL && node_tag(remote) != RESOLVED_GLOBAL_DYNAMIC)
+            || node_kind(remote) != NODE_INDEX_EXPRESSION) { fail('K', 'C'); }
+        NodeId root = remote;
+        while (node_kind(root) == NODE_INDEX_EXPRESSION) { root = node_a(root); }
+        if (node_kind(root) != NODE_NAME_EXPRESSION) { fail('K', 'D'); }
+        NodeId ty = expression_type(root);
+        WideValue capacity = type_cells(ty);
+        while (node_tag(ty) == TYPE_ARRAY) { ty = node_a(ty); }
+        if (!node_equals(ty, cell_type)) { fail('K', 'E'); }
+        if (capacity.mid == 0 && capacity.high == 0 && cells > capacity.low) { fail('K', 'F'); }
+        if (node_tag(remote) == RESOLVED_GLOBAL) {
+            WideValue offset = wide_subtract(resolved_address(remote), resolved_address(root));
+            WideValue end = wide_add(offset, wide_from_cell(cells));
+            if (capacity.high < end.high || (capacity.high == end.high && capacity.mid < end.mid)
+                || (capacity.high == end.high && capacity.mid == end.mid && capacity.low < end.low)) { fail('K', 'G'); }
+        }
+        node_set_value(statement, cells);
+        return 0;
+    }
     if (kind == NODE_OUTPUT_STRING_STATEMENT) {
         if (node_kind(node_a(statement)) != NODE_STRING_EXPRESSION) {
             fail('G', 'D');

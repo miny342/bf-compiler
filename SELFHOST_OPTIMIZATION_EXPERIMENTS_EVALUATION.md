@@ -653,3 +653,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-17: selfhostのdirect return-callで全引数評価後の最後の静的local引数だけを消費moveへ。先行する重複／重なりは保存し、CFG全走査なしで寿命を利用。自己入力RLE単独−0.820%、全範囲解析は構築費用で見送り。評価: optimize_logs/SELFHOST_CALL_LIFETIME_EVALUATION_20261017.md。
 2026-10-17: selfhostのdirect return-callのVALUE/outbox→local→親inboxを直接forwardへ。public CIRは従来の受信命令＋returnへ展開しwire不変、virtual slot予約は維持。tail消費併用で自己入力RLE−0.893%、全段合計−0.688%。評価: optimize_logs/SELFHOST_CALL_LIFETIME_EVALUATION_20261017.md。
 2026-10-17: selfhostの17ページ以上のglobal portalでoffset highも既存nibble flag内の2 digit搬送へ。既存scratchを再利用しheader/frame増なし、16ページ以下・validity/carryはbyteを維持。既存nibble版比自己入力RLE−12.455%／圧縮BF＋0.295%、native op＋18.238%のためflag既定OFFを維持。両mode固定点・public CIR・4096/4097境界確認。評価: optimize_logs/SELFHOST_PORTAL_HIGH_NIBBLE_EVALUATION_20261017.md。
+
+2026-10-19: Rust/selfhostへload/store専用文を追加し、node_name/a/b/c/nextの連続3セルreadを共有portal一要求へ。固定化・通常frame拡張なし、page headerに返却buffer3セルだけ追加。自己入力bit+nibbleは新backend対照1498.38億→1296.99億RLE（−13.441%）、native op−14.992%、BF＋2.015%；byteもRLE−15.130%。4構成固定点・bank/page境界・公開CIR・native/RLE counter・16bit PCを確認。評価: optimize_logs/SELFHOST_SPAN_LOAD_EVALUATION_20261019.md。

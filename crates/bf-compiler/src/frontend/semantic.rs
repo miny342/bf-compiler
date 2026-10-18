@@ -1098,6 +1098,41 @@ impl<'a> FunctionAnalyzer<'a> {
                     Flow::FallsThrough,
                 )
             }
+            ast::StatementKind::Load {
+                destination,
+                source,
+                cells,
+            }
+            | ast::StatementKind::Store {
+                destination,
+                source,
+                cells,
+            } => {
+                let destination = self.analyze_memory_place(destination)?;
+                let source = self.analyze_memory_place(source)?;
+                let store = matches!(statement.kind, ast::StatementKind::Store { .. });
+                let (buffer, remote) = if store {
+                    (&source, &destination)
+                } else {
+                    (&destination, &source)
+                };
+                let cells =
+                    self.validate_memory_transfer(buffer, remote, *cells, statement.offset)?;
+                let kind = if store {
+                    HirStatementKind::Store {
+                        destination,
+                        source,
+                        cells,
+                    }
+                } else {
+                    HirStatementKind::Load {
+                        destination,
+                        source,
+                        cells,
+                    }
+                };
+                (kind, Flow::FallsThrough)
+            }
             ast::StatementKind::Output(value) => {
                 let value = self.analyze_expression(value)?;
                 require_type(self.context, &value, TypeId::CELL, "output argument")?;
@@ -1294,6 +1329,110 @@ impl<'a> FunctionAnalyzer<'a> {
             )),
             ast::Type::Void => Ok(TypeId::VOID),
         }
+    }
+
+    fn analyze_memory_place(
+        &mut self,
+        expression: &ast::Expression,
+    ) -> Result<HirPlace, FrontendError> {
+        let value = self.analyze_expression(expression)?;
+        let HirExpressionKind::Place(place) = value.kind else {
+            return Err(FrontendError::at(
+                expression.offset,
+                "load/store operand must be a variable, field, or array element",
+            ));
+        };
+        Ok(place)
+    }
+
+    fn validate_memory_transfer(
+        &self,
+        buffer: &HirPlace,
+        remote: &HirPlace,
+        cells: Option<usize>,
+        offset: usize,
+    ) -> Result<usize, FrontendError> {
+        let TypeKind::Array { element, length } = *self.context.types.kind(buffer.ty) else {
+            return Err(FrontendError::at(
+                offset,
+                "load/store buffer must be a local cell[N] array",
+            ));
+        };
+        if element != TypeId::CELL
+            || !matches!(buffer.root, VariableRef::Local(_))
+            || buffer.projections.iter().any(|p| {
+                matches!(
+                    p,
+                    Projection::Index {
+                        index: ArrayIndex::Dynamic(_),
+                        ..
+                    }
+                )
+            })
+        {
+            return Err(FrontendError::at(
+                offset,
+                "load/store buffer must be a statically located local cell[N] array",
+            ));
+        }
+        let cells = cells.unwrap_or(length);
+        if cells == 0 || cells > length {
+            return Err(FrontendError::at(
+                offset,
+                "load/store length must be positive and fit the buffer",
+            ));
+        }
+        let VariableRef::Global(global) = remote.root else {
+            return Err(FrontendError::at(
+                offset,
+                "load/store start must be a cell in a global cell array",
+            ));
+        };
+        let root_type = self.context.globals[global.index()].ty;
+        let mut element = root_type;
+        while let TypeKind::Array { element: inner, .. } = *self.context.types.kind(element) {
+            element = inner;
+        }
+        if element != TypeId::CELL || remote.ty != TypeId::CELL || remote.projections.is_empty() {
+            return Err(FrontendError::at(
+                offset,
+                "load/store start must be a cell in a global cell array",
+            ));
+        }
+        let mut start = Some(0usize);
+        for projection in &remote.projections {
+            match projection {
+                Projection::Index {
+                    index: ArrayIndex::Constant(index),
+                    element_cells,
+                    ..
+                } => {
+                    start = start
+                        .and_then(|start| start.checked_add(usize::from(*index) * element_cells));
+                }
+                Projection::Index {
+                    index: ArrayIndex::Dynamic(_),
+                    ..
+                } => start = None,
+                Projection::Field { .. } => unreachable!("cell arrays have no fields"),
+            }
+        }
+        let region_cells = self.context.types.cells(root_type);
+        if cells > region_cells
+            || start.is_some_and(|start| {
+                start
+                    .checked_add(cells)
+                    .is_none_or(|end| end > region_cells)
+            })
+        {
+            return Err(FrontendError::at(
+                offset,
+                "load/store span exceeds the global cell array",
+            ));
+        }
+        // Dynamic spans, like ordinary dynamic array indexing, require valid
+        // source-level bounds. The arena helper handles bank-boundary splits.
+        Ok(cells)
     }
 
     fn analyze_expression(

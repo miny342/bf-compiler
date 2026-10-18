@@ -241,6 +241,7 @@ impl Parser {
             TokenKind::LeftBrace => self.parse_block(),
             TokenKind::Return => self.parse_return(),
             TokenKind::Output | TokenKind::OutputStr => self.parse_output(),
+            TokenKind::Load | TokenKind::Store => self.parse_memory_transfer(),
             TokenKind::Abort => self.parse_abort(),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
@@ -377,6 +378,47 @@ impl Parser {
             },
             offset,
         })
+    }
+
+    fn parse_memory_transfer(&mut self) -> Result<Statement, FrontendError> {
+        let offset = self.current().offset;
+        let store = self.at(&TokenKind::Store);
+        self.advance();
+        self.expect(TokenKind::LeftParen, "expected '(' after load/store")?;
+        let destination = self.parse_expression()?;
+        self.expect(TokenKind::Comma, "expected ',' between load/store operands")?;
+        let source = self.parse_expression()?;
+        // The optional length is a literal, so parsing never creates a runtime
+        // count expression or a function-call argument list.
+        let cells = if self.at(&TokenKind::Comma) {
+            self.advance();
+            let TokenKind::Number(cells) = self.current().kind else {
+                return Err(self.error_here("load/store length must be an integer literal"));
+            };
+            self.advance();
+            Some(usize::from(cells))
+        } else {
+            None
+        };
+        self.expect(
+            TokenKind::RightParen,
+            "expected ')' after load/store operands",
+        )?;
+        self.expect(TokenKind::Semicolon, "expected ';' after load/store")?;
+        let kind = if store {
+            StatementKind::Store {
+                destination,
+                source,
+                cells,
+            }
+        } else {
+            StatementKind::Load {
+                destination,
+                source,
+                cells,
+            }
+        };
+        Ok(Statement { kind, offset })
     }
 
     fn parse_abort(&mut self) -> Result<Statement, FrontendError> {

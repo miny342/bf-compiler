@@ -1195,6 +1195,7 @@ void compile_program_stage12() {
     parse_ast_program();
     expand_ast_macros();
     analyze_ast_program();
+    lowering_batch_load = 1;
     lower_ast_program();
     prepare_array_portals();
     prepare_fixed_resumes();

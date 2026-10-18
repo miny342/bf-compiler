@@ -357,7 +357,7 @@ Node current;
 - 内側のブロックから外側の変数をshadowできる。
 - `cell`、`void`、`enum`、`struct`、`const`、`macro`、`attribute`、`return`、`if`、`while`、`abort`
   などの予約語は識別子に使用できない。
-- `input`、`output`、`output_str`、`len`は予約され、変数名またはfunction名として使用できない。
+- `input`、`output`、`output_str`、`load`、`store`、`len`は予約され、変数名またはfunction名として使用できない。
 
 トップレベル定義はソース順によらず名前解決できる。再帰的なstruct定義、compile-time定数の
 循環参照、macro展開の循環はコンパイルエラーとする。global initializerだけは従来どおり
@@ -808,6 +808,35 @@ NULがなければliteralの全byteを出力する。空literalは何も出力�
 literalの配列materializationや値渡しは不要で、compilerは既知のbyte列から直接出力命令を作れる。
 通常の文字列literalの型や配列initializerへ暗黙のNULを追加する規則は変えない。
 
+### `load` / `store`（連続cell転送）
+
+```c
+cell[2][256] arena;
+void main() {
+    cell[3] bytes;
+    cell page = input();
+    cell slot = input();
+    load(bytes, arena[page][slot]);
+    store(arena[page][slot], bytes);
+    load(bytes, arena[0][3], 2); // bytes[2]は保持
+}
+```
+
+`load(buffer, start[, count]);`はglobal cell配列の連続領域をlocal bufferへコピーする。
+`store(start, buffer[, count]);`は逆方向へコピーし、元のbufferを保持する。
+bufferは静的な位置を持つlocalの`cell[N]`とし、struct fieldや定数添字で選ぶsubarrayも使える。
+startはglobalの多次元cell配列を最終cellまで添字指定したplaceとする。
+省略時のcountはbuffer長。指定する場合は正の整数literalで、buffer長以下でなければならない。
+操作対象以外のbuffer/global cellは保持する。
+
+連続領域はglobal配列全体の格納順で定義し、内側の行境界を越えてよい。
+既知の範囲外spanはコンパイルエラー。動的な添字とspanは、program側でglobal配列全体の
+範囲内に収まることを保証する。bank分割はarena helper側の仕事であり、別globalへはみ出さない。
+loadはstartの添字を左から右へ一度評価してからbufferを更新する。
+storeはbufferをsnapshotしてからstartの添字を左から右へ一度評価する。
+既知の開始位置は静的copyへ落とせる。3セルloadの要求共有はbackend最適化であり、意味規則ではない。
+selfhostのbuffer幅は通常のlocal/frame容量制限にも従う。
+
 ### `abort`
 
 ```text
@@ -818,7 +847,7 @@ abort() -> never returns
 終了コードを返さず、stack frameやglobalをclearしない。容量不足などを診断して終了したい
 libraryは、必要なbyteを先に`output`してから`abort`する。
 
-`input`、`output`、literal専用の`output_str`、statement形式の`abort`以外にruntime組み込み操作は定義しない。`len`は
+`input`、`output`、literal専用の`output_str`、`load`／`store`、statement形式の`abort`をruntime組み込み操作とする。`len`は
 compile-time演算である。stack、clear、copy、実行時bufferの文字列出力、format、arena、多倍長算術などは
 通常のfunction、macro、代入、aggregate、ループで表現する。
 

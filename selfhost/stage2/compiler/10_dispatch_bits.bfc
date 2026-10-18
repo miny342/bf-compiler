@@ -174,7 +174,12 @@ cell dispatch_local_capacity() {
 cell dispatch_frame_cells(cell cells) { return stage8_data_base + cells; }
 // Portal control packets stay on the base page; only its first 16 protocol
 // cells travel between pages. They never enlarge an ordinary activation.
-cell portal_header_cells() { if (stage8_pc_bits > 13) { return 128; } return 64; }
+cell portal_header_cells() {
+    cell cells = 64;
+    if (stage8_pc_bits > 13) { cells = 128; }
+    if (stage12_span_portals) { cells += 3; }
+    return cells;
+}
 cell emit_next_pc(cell position, NodeId id, cell replace) {
     // Instruction scratch and consumed PC bits are zero at the terminator.
     position = emit_move_to(position, 0);
@@ -250,6 +255,13 @@ WideValue physical_page_origin(WideValue address) {
     while (shifts != 0) {
         overhead = wide_add(overhead, overhead);
         shifts -= 1;
+    }
+    if (stage12_span_portals) {
+        WideValue pages;
+        pages.low = address.mid; pages.mid = address.high;
+        overhead = wide_add(overhead, pages);
+        overhead = wide_add(overhead, pages);
+        overhead = wide_add(overhead, pages);
     }
     address.low = 0;
     return wide_add(address, overhead);

@@ -48,6 +48,9 @@ const cell IR_OUTPUT_STRING = 34;
 // Internal only: add a wrapped byte immediate without a transfer loop.
 // A_SLOT retains the old temporary slot for public CIR expansion.
 const cell IR_ADD_CONSTANT = 35;
+// BF-only triple read. Public CIR keeps the scalar expansion.
+const cell IR_ARRAY_LOAD_THREE = 36;
+cell lowering_batch_load;
 
 const cell VOID_RETURN_SLOT = 0xff;
 // Continuation records use every common field plus a dense dispatch ID.
@@ -458,24 +461,40 @@ void append_dynamic_portal(
 void lower_dynamic_aggregate(
     NodeId expression,
     cell destination,
-    cell cells
+    cell cells,
+    cell raw_span
 ) {
     cell offset_low = allocate_lowering_temp();
     cell offset_high = allocate_lowering_temp();
     lower_dynamic_offset(expression, offset_low, offset_high);
+    WideValue base = resolved_address(expression);
+    WideValue capacity = dynamic_region_cells(expression);
+    if (raw_span) {
+        NodeId root = expression;
+        while (node_kind(root) == NODE_INDEX_EXPRESSION) { root = node_a(root); }
+        WideValue start = resolved_address(root);
+        WideValue offset = wide_subtract(base, start);
+        if (!wide_is_zero(offset)) {
+            append_offset_ir_instruction(IR_OFFSET_ADD_CONSTANT, offset_low, offset_high, 0, offset);
+        }
+        base = start;
+        capacity = type_cells(expression_type(root));
+    }
+    if (lowering_batch_load && cells == 3 && node_tag(expression) == RESOLVED_GLOBAL_DYNAMIC
+        && capacity.mid != 0 && capacity.high == 0) {
+        append_array_ir_instruction(IR_ARRAY_LOAD_THREE, destination, offset_low, offset_high,
+            base, capacity, node_tag(expression));
+        release_lowering_temp(offset_low);
+        return;
+    }
     cell index;
     while (index < cells) {
         cell portal_low = allocate_lowering_temp();
         cell portal_high = allocate_lowering_temp();
         append_ir_instruction(IR_COPY, portal_low, offset_low);
         append_ir_instruction(IR_COPY, portal_high, offset_high);
-        append_dynamic_portal(
-            IR_ARRAY_LOAD,
-            destination + index,
-            expression,
-            portal_low,
-            portal_high
-        );
+        append_array_ir_instruction(IR_ARRAY_LOAD, destination + index, portal_low, portal_high,
+            base, capacity, node_tag(expression));
         release_lowering_temp(portal_low);
         index += 1;
         if (index < cells) {
@@ -509,7 +528,7 @@ void lower_aggregate_expression(NodeId expression, cell destination, cell length
     }
     if ((kind == NODE_INDEX_EXPRESSION || kind == NODE_FIELD_EXPRESSION)
         && expression_is_dynamic_place(expression)) {
-        lower_dynamic_aggregate(expression, destination, length);
+        lower_dynamic_aggregate(expression, destination, length, 0);
         return;
     }
     if ((kind == NODE_NAME_EXPRESSION || kind == NODE_INDEX_EXPRESSION
@@ -930,6 +949,60 @@ void lower_ast_statement(NodeId statement) {
             } else {
                 lower_ast_expression(initializer, slot);
             }
+        }
+        return;
+    }
+    if (kind == NODE_LOAD_STATEMENT || kind == NODE_STORE_STATEMENT) {
+        NodeId buffer = node_a(statement);
+        NodeId remote = node_b(statement);
+        if (kind == NODE_STORE_STATEMENT) { buffer = node_b(statement); remote = node_a(statement); }
+        cell cells = node_value(statement);
+        cell destination = node_value(buffer);
+        if (kind == NODE_LOAD_STATEMENT) {
+            if (expression_is_dynamic_place(remote)) { lower_dynamic_aggregate(remote, destination, cells, 1); }
+            else {
+                cell index;
+                while (index < cells) {
+                    append_global_ir_instruction(IR_COPY_GLOBAL, destination + index,
+                        wide_add(resolved_address(remote), wide_from_cell(index)));
+                    index += 1;
+                }
+            }
+        } else {
+            cell snapshot = allocate_lowering_cells(cells);
+            cell index;
+            while (index < cells) { append_ir_instruction(IR_COPY, snapshot + index, destination + index); index += 1; }
+            if (expression_is_dynamic_place(remote)) {
+                cell low = allocate_lowering_temp();
+                cell high = allocate_lowering_temp();
+                lower_dynamic_offset(remote, low, high);
+                NodeId root = remote;
+                while (node_kind(root) == NODE_INDEX_EXPRESSION) { root = node_a(root); }
+                WideValue base = resolved_address(root);
+                WideValue capacity = type_cells(expression_type(root));
+                WideValue offset = wide_subtract(resolved_address(remote), base);
+                if (!wide_is_zero(offset)) { append_offset_ir_instruction(IR_OFFSET_ADD_CONSTANT, low, high, 0, offset); }
+                index = 0;
+                while (index < cells) {
+                    cell portal_low = allocate_lowering_temp();
+                    cell portal_high = allocate_lowering_temp();
+                    append_ir_instruction(IR_COPY, portal_low, low);
+                    append_ir_instruction(IR_COPY, portal_high, high);
+                    append_array_ir_instruction(IR_ARRAY_STORE, snapshot + index, portal_low, portal_high, base, capacity, node_tag(remote));
+                    release_lowering_temp(portal_low);
+                    index += 1;
+                    if (index < cells) { append_offset_ir_instruction(IR_OFFSET_ADD_CONSTANT, low, high, 0, wide_from_cell(1)); }
+                }
+                release_lowering_temp(low);
+            } else {
+                index = 0;
+                while (index < cells) {
+                    append_global_ir_instruction(IR_STORE_GLOBAL, snapshot + index,
+                        wide_add(resolved_address(remote), wide_from_cell(index)));
+                    index += 1;
+                }
+            }
+            release_lowering_temp(snapshot);
         }
         return;
     }

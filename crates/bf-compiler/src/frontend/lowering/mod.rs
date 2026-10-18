@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 
 mod local_frame;
+mod memory_intrinsics;
 mod record_alignment;
 mod structured_frame;
 
@@ -593,6 +594,20 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
                 target,
                 operator,
             } => self.lower_assignment(value, target, *operator)?,
+            HirStatementKind::Load {
+                destination,
+                source,
+                cells,
+            } => {
+                self.lower_memory_load(destination, source, *cells)?;
+            }
+            HirStatementKind::Store {
+                destination,
+                source,
+                cells,
+            } => {
+                self.lower_memory_store(destination, source, *cells)?;
+            }
             HirStatementKind::Output(expression) => {
                 let value = self.evaluate_scalar_temporary(expression)?;
                 self.emit(FrameInstruction::Output { src: value });

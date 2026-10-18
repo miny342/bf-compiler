@@ -24,7 +24,9 @@ impl FunctionLowerer<'_, '_> {
                 self.expression_is_frame_only(value) && self.place_is_frame_only(target)
             }
             HirStatementKind::Output(value) => self.expression_is_frame_only(value),
-            HirStatementKind::Call { .. }
+            HirStatementKind::Load { .. }
+            | HirStatementKind::Store { .. }
+            | HirStatementKind::Call { .. }
             | HirStatementKind::Return(_)
             | HirStatementKind::Abort => false,
             HirStatementKind::If {

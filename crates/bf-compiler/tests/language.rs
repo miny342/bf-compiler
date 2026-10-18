@@ -6,3 +6,6 @@ mod types_and_macros;
 
 #[path = "language/attributes.rs"]
 mod attributes;
+
+#[path = "language/memory_intrinsics.rs"]
+mod memory_intrinsics;

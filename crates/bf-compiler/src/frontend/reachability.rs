@@ -101,6 +101,19 @@ pub(crate) fn visit_statement_calls(statement: &HirStatement, visit: &mut impl F
             visit_expression_calls(value, visit);
             visit_projections(&target.projections, visit);
         }
+        HirStatementKind::Load {
+            destination,
+            source,
+            ..
+        }
+        | HirStatementKind::Store {
+            destination,
+            source,
+            ..
+        } => {
+            visit_projections(&destination.projections, visit);
+            visit_projections(&source.projections, visit);
+        }
         HirStatementKind::Output(expression) => visit_expression_calls(expression, visit),
         HirStatementKind::Call {
             function,
