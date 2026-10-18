@@ -2,6 +2,7 @@
 
 pub(crate) mod aggregate_fields;
 pub(crate) mod analysis;
+pub(crate) mod argument_fields;
 pub(crate) mod arithmetic_fusion;
 pub(crate) mod boundary_copies;
 pub(crate) mod computation_graph;

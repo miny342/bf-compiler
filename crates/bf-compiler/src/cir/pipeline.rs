@@ -33,6 +33,13 @@ fn optimize_impl(
     fields: bool,
 ) -> Result<(ContinuationProgram, ContinuationOptimizationStats), ContinuationIrError> {
     let (graph, mut stats) = optimize_continuations_with_options(program, options)?;
+    // Keep inline budgets comparable; expose argument fields only after the
+    // inline sites have been chosen, while storage still has virtual identity.
+    let graph = if fields && std::env::var("BFC_EVAL_ARGUMENT_FIELDS").as_deref() != Ok("0") {
+        crate::cir::argument_fields::expand(&graph)?
+    } else {
+        graph
+    };
     let allocated = allocate_impl(&graph, true, fields)?;
     // Frame fusion may empty a body. Thread those edges after allocation, but
     // never duplicate or reconstruct control using the reused physical slots.

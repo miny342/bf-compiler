@@ -939,6 +939,15 @@ copyでもcallerへ戻れるよう、calleeのallocation flagを立てる前に�
 引数がcall後に不要であり、frame layout上安全な場合はmoveまたはstorage共有へ
 最適化してよい。source-levelには常に値渡しとして見える。
 
+Rust source loweringはinline候補の選択後、割り当て前に1〜16cellのaggregate引数を
+既存の`ParameterLocation::AggregateElement`によるfield引数へ分ける。
+caller側は各fieldをscalar operandとして渡せるため、一時aggregateへの詰め直しを
+scalar replacementとcopy forwardingで省ける。calleeのparameter regionと返値規約は維持し、
+元の値がliveなら保存copyを行う。引数式の評価順やsnapshotの値渡し契約は変えない。
+0cell、16cell超、wholeとfieldのparameterが重なる場合は従来表現を使う。
+割り当て済みの公開CIRへこのpassを再適用せず、公開binary opcodeの追加もない。
+`BFC_EVAL_ARGUMENT_FIELDS=0`で比較用に無効化できる。
+
 ## Frame確保
 
 calleeが使用するchunk数を`K`とする。確保をfrontier基準の擬似コードで表すと次のようになる。

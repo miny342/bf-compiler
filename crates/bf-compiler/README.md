@@ -49,13 +49,18 @@ BFCソース
   → lexer → parser / AST → macro_expansion → semantic / HIR
   → frontend::lowering（到達可能な関数を仮想スロットへ変換）
   → cir::inline（既定で有効。仮想領域の整理も行う）
-  → cir::pipeline（CFG整理 → 演算融合 → スロット割り当て → 保守的なCFG整理）
+  → cir::pipeline（CFG整理 → 小aggregate引数のfield化 → 演算融合 → スロット割り当て → 保守的なCFG整理）
   → backend（物理配置・出力計画 → BF生成）
   → bf::optimizer → Brainfuck
 ```
 
 割り当て前後は同じ `ContinuationProgram` 型を使うが、スロット再利用後に適用できる変換は異なる。
 ソース入力全体の処理順は [frontend/pipeline.rs](src/frontend/pipeline.rs) に集約している。
+
+`cir/argument_fields.rs`はinline選択後に1〜16cellのaggregate引数を既存のfield parameterへ分ける。
+callerの一時aggregateをscalar replacementとcopy forwardingの対象にし、calleeへ直接搬送する。
+値渡しと引数評価順は維持し、0cell・大きい引数・重複parameterは従来表現を使う。
+`BFC_EVAL_ARGUMENT_FIELDS=0`で比較用に無効化できる。返値規約と公開binary CIR形式は変更しない。
 [cir/pipeline.rs](src/cir/pipeline.rs) の `optimize_and_allocate` は、仮想CIRの最適化から
 スロット割り当てまでを受け持ち、インライン候補の試行評価からも利用する。
 `frontend/lowering/` はHIRから仮想CIRへの変換のみを担当する。
