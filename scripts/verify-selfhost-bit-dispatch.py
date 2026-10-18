@@ -57,7 +57,8 @@ def main():
                 output(stage8_pc_bits);output(stage8_data_base);
                 output(dispatch_local_capacity());output(portal_header_cells());count+=1;}}""", data)
         expected = b"".join(bytes((n.bit_length(), n.bit_length() + 2,
-                                   min(239, 253 - n.bit_length()), 64)) for n in limits)
+                                   min(239, 253 - n.bit_length()),
+                                   64 if n.bit_length() <= 13 else 128)) for n in limits)
         assert actual == expected, (actual, expected)
         print("All width boundaries through 16 bits and persistent capacity passed", flush=True)
 
@@ -72,7 +73,7 @@ def main():
                 bit=1;while(bit<=16){position=emit_raw_move(position,bit);
                     compiler_output!('.');bit+=1;}
                 count+=1;if(count==0){batch-=1;}}""", data)
-        expected = bytes((value >> bit) & 1 for value in ids for bit in range(16))
+        expected = bytes(1 - ((value >> bit) & 1) for value in ids for bit in range(16))
         check("constants", bf, b"", expected)
         print("512 dirty PC vectors including 65535, native/RLE counters passed", flush=True)
 
@@ -118,7 +119,7 @@ def main():
             bit=0;while(bit<19){position=emit_raw_move(position,bit);
                 compiler_output!('.');bit+=1;}""")
         for value in (0, 1, 255, 256, 32767, 32768, 32769, 65535):
-            data = bytes((value >> bit) & 1 for bit in range(16))
+            data = bytes(1 - ((value >> bit) & 1) for bit in range(16))
             check("tree16", bf, data, (b"X" if value == 32768 else b"") + bytes(19))
         print("32,768-entry/16-bit tree, unused PCs, zero unwind and RLE counts passed", flush=True)
 
@@ -143,6 +144,23 @@ def main():
             cell position=emit_dispatch_program(0);""")
         check("call16", bf, b"", b"R")
         print("16-bit saved resume (ID 32768), call/return without PC copy passed", flush=True)
+
+        # The one-guard unwind window extends to packet+33 at 16 bits.
+        # Keep it out of live page payload even for the accessor entry packet.
+        fixture = """cell before;cell[2][256] data;cell after;
+            void main(){before=81;after=82;
+                while(input()){cell p=input();cell i=input();cell v=input();
+                    data[p][i]=v;output(data[p][i]);}
+                output(before);output(after);}"""
+        bf = build("portal16", """parse_ast_program();expand_ast_macros();analyze_ast_program();
+            lower_ast_program();prepare_array_portals();
+            NodeId id=continuation_dispatch_id(last_continuation);
+            while(id.page<128){NodeId c=new_continuation();node_set_tag(c,TERM_HALT);
+                id=continuation_dispatch_id(c);}
+            configure_dispatch_layout();output_str("@BFCRLE2;@BFCDBG2;@ENDDBG;");
+            cell position=emit_continuation_program(0);""", fixture.encode())
+        check("portal16", bf, bytes((1,1,255,255,1,0,0,1,1,1,255,0,0)), bytes((255,1,0,81,82)))
+        print("16-bit portal with live payload and both packet/zero windows passed", flush=True)
 
         # A small PC leaves the old Restore offset inside future argument
         # storage. Duplicated live arguments catch that overlap immediately.

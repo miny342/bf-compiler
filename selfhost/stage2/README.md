@@ -45,7 +45,8 @@ scripts/concat-stage2-compiler.sh profile --enable-nibble-transfer --enable-bit-
 
 このflagはselfhostのBF backend用で、Rust compilerのCLIへ渡すflagではない。
 通常版はbyte countdownのまま。bit版は通常frameの常設PCをsaved resume＋zeroへ詰め、
-current/next PCとscratchをfree frontier packetへ共用する。portalは別の64-cell headerを使う。
+current/next PCとscratchをfree frontier packetへ共用する。portalは別の64-cell header（14bit以上は128-cell）を使う。
+PCを必要幅内で反転してone-first treeを生成し、packet headを唯一のelse guardへ共用する。
 配置は[ABI-selfhost.md](../../ABI-selfhost.md#選択式bit-pc-dispatcher)を参照。
 
 ### 巨大なBF出力を短縮する

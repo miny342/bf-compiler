@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-18: selfhost bit dispatcherのcode極性を反転してone-first treeをlogical ID昇順へ揃え、list分割scanなしでlive packet headを唯一のelse guardへ共用。等値比較版比RLE−2.39%／nibble−4.14%、native op・BFも減。14bit以上のportalはC128でzero windowを分離、両固定点・16bit portal/live payload・CIR・再帰・RLE counter確認。既存bit flag内で採用。評価: optimize_logs/SELFHOST_RLE_LOOP_EVALUATION_20261018.md。
+
 2026-10-18: selfhostの定数==/!=をowned左temporaryへの即値−K＋Not/Booleanizeへlowerし、右定数のmaterialize/transferを省略（K0は加算もなし）。自己入力bit RLE−0.13%／nibble−0.28%、native opとBFも減、既存CIR展開でwire不変。両固定点・全65,536 pair・公開CIR・RLE端点確認。評価: optimize_logs/SELFHOST_RLE_LOOP_EVALUATION_20261018.md。
 
 2026-10-18: selfhost bit-PCをsaved resume＋zero／free frontier packet共用へ変更し、13bit frame156→116、local/outbox容量200→239、returnとportalのPC copyを撤去。固定旧入力RLE−2.52%／−3.81%、自己入力＋3.79%／＋0.14%・native op−6.01%／−2.32%のため既存flag内で採用、byte既定維持。両固定点・16bit call/return・W255・CIR・RLE counter確認。評価: optimize_logs/SELFHOST_FRONTIER_ABI_EVALUATION_20261018.md。

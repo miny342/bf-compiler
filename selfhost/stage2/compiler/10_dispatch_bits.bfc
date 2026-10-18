@@ -56,9 +56,9 @@ cell emit_packet_one(cell position, cell destination) {
     return position;
 }
 macro emit_pc_constant_bit(position, base, value, mask, bit) {
-    if (value >= mask) {
-        value -= mask;
-        position = emit_packet_one(position, base + bit);
+    if (bit < stage8_pc_bits) {
+        if (value >= mask) { value -= mask; }
+        else { position = emit_packet_one(position, base + bit); }
     }
 }
 
@@ -90,10 +90,12 @@ cell emit_packet_clear(cell position, cell field) {
     compiler_output!('['); compiler_output!('-'); compiler_output!(']');
     return position;
 }
-// Selector bookkeeping lives to the right of the PC, outside all PC bits.
-// Both guards are consumed before a leaf. After its body they are closed on
-// the zero window following the outgoing packet, including after call/return.
-NodeId emit_bit_dispatch_level(NodeId first, cell remaining, cell zero_prefix) {
+// A leaf rebases old bit/head brackets onto the outgoing packet's right
+// zero window. Thus newly written PC bits are never used as old loop guards.
+// Complementing codes makes the one-first tree visit logical IDs in
+// ascending order. The linked continuation list is threaded once, without
+// partition scans. The packet head supplies the first live else guard.
+NodeId emit_bit_tree_level(NodeId first, cell remaining, cell zero_prefix, cell live) {
     cell position;
     if (remaining == 0 || node_is_null(first)) {
         if (zero_prefix || node_is_null(first)) {
@@ -103,6 +105,7 @@ NodeId emit_bit_dispatch_level(NodeId first, cell remaining, cell zero_prefix) {
                 bit += 1;
             }
             position = emit_raw_move(position, 0);
+            emit_repeat_character('>', 17);
         } else {
             cell portal_entry = node_tag(first) == TERM_PORTAL_ACCESSOR;
             NodeId instruction = node_a(first);
@@ -121,28 +124,28 @@ NodeId emit_bit_dispatch_level(NodeId first, cell remaining, cell zero_prefix) {
             if (portal_entry) { origin = 16; }
             else if (node_tag(first) == TERM_PORTAL) { origin = 33; }
             emit_repeat_character('>', origin);
+            emit_repeat_character('>', 17);
             emit_profile_category!(1);
             first = node_next(first);
         }
         return first;
     }
     cell source = remaining;
-    position = emit_packet_one(position, 17);
+    if (!live) { position = emit_packet_one(position, 0); }
     position = emit_raw_move(position, source);
     compiler_output!('['); compiler_output!('-');
-    position = emit_raw_move(position, 17); compiler_output!('-');
-    position = emit_packet_one(position, 18);
-    position = emit_raw_move(position, source); compiler_output!(']');
-    position = emit_raw_move(position, 17); compiler_output!('['); compiler_output!('-');
-    position = emit_raw_move(position, 0);
-    first = emit_bit_dispatch_level(first, remaining - 1, zero_prefix);
-    position = emit_raw_move(0, 17); compiler_output!(']');
-    position = emit_raw_move(position, 18); compiler_output!('['); compiler_output!('-');
-    position = emit_raw_move(position, 0);
-    first = emit_bit_dispatch_level(first, remaining - 1, 0);
-    position = emit_raw_move(0, 18); compiler_output!(']');
-    position = emit_raw_move(position, 0);
+    position = emit_raw_move(position, 0); compiler_output!('-');
+    first = emit_bit_tree_level(first, remaining - 1, zero_prefix, 0);
+    position = emit_raw_move(0, source); compiler_output!(']');
+    position = emit_raw_move(position, 0); compiler_output!('['); compiler_output!('-');
+    first = emit_bit_tree_level(first, remaining - 1, 0, 0);
+    position = emit_raw_move(0, 0); compiler_output!(']');
     return first;
+}
+NodeId emit_bit_dispatch_level(NodeId first, cell remaining, cell zero_prefix) {
+    NodeId after = emit_bit_tree_level(first, remaining, zero_prefix, 0);
+    emit_repeat_character('<', 17);
+    return after;
 }
 
 void balance_dispatch_ids() {}
@@ -155,7 +158,7 @@ cell dispatch_local_capacity() {
 cell dispatch_frame_cells(cell cells) { return stage8_data_base + cells; }
 // Portal control packets stay on the base page; only its first 16 protocol
 // cells travel between pages. They never enlarge an ordinary activation.
-cell portal_header_cells() { return 64; }
+cell portal_header_cells() { if (stage8_pc_bits > 13) { return 128; } return 64; }
 cell emit_next_pc(cell position, NodeId id, cell replace) {
     // Instruction scratch and consumed PC bits are zero at the terminator.
     position = emit_move_to(position, 0);
@@ -194,7 +197,8 @@ cell emit_portal_call_pc(cell position, NodeId entry, NodeId resume) {
 }
 cell emit_portal_return_pc(cell position) { return position; }
 cell emit_dispatch_step(cell position, NodeId first, NodeId last) {
-    NodeId after = emit_bit_dispatch_level(first, stage8_pc_bits, 1);
+    NodeId after = emit_bit_tree_level(first, stage8_pc_bits, 1, 1);
+    emit_repeat_character('<', 17);
     if (!node_is_null(after)) { fail('J', 'A'); }
     return 0;
 }
@@ -203,12 +207,14 @@ cell emit_dispatch_program(cell position) {
     emit_repeat_character('>', stage8_frame_cells);
     // Root owns a persistent head, just like a callee's saved resume packet.
     position = emit_packet_one(0, 0);
+    position = emit_pc_bits(position, 1, null_node());
+    position = emit_raw_move(position, 0);
     emit_repeat_character('>', stage8_frame_cells);
     position = emit_packet_one(0, 0);
     NodeId main_entry = continuation_dispatch_id(node_a(node_c(main_function)));
     position = emit_initial_pc(position, main_entry);
     position = emit_raw_move(position, 0);
-    compiler_output!('['); compiler_output!('-');
+    compiler_output!('[');
     emit_profile_category!(1);
     position = emit_dispatch_step(0, first_continuation, last_continuation);
     compiler_output!(']');
@@ -219,6 +225,7 @@ WideValue physical_page_origin(WideValue address) {
     overhead.low = address.mid;
     overhead.mid = address.high;
     cell shifts = 6;
+    if (stage8_pc_bits > 13) { shifts = 7; }
     while (shifts != 0) {
         overhead = wide_add(overhead, overhead);
         shifts -= 1;

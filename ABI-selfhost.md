@@ -262,7 +262,8 @@ codegenの`position`は現在context baseからのoffsetである。frameを変�
 
 ### 選択式bit PC dispatcher
 
-`--enable-bit-dispatch`では、密なdispatch ID 1..65,535を再balancingせずbinaryで表す。
+`--enable-bit-dispatch`では、密なdispatch ID 1..65,535を再balancingせず、必要幅内でbitを反転して表す。
+これはBF内部のPC表現だけで、公開CIRとprofileのlogical IDは反転しない。
 最大IDを`n`、`b = ceil(log2(n + 1))`（1..16）とすると、通常activationは次の配置になる。
 
 ```text
@@ -282,9 +283,15 @@ F+15などが255を超えても、移動をFまでとscratch内に分け、座�
 これはcompilerの生成時の処理であり、出力BFに動的address計算を追加しない。
 
 実行PCは`F: head | bits[b]`へ生成時に直接書く。dispatcherはheadとbitsを消費してleafへ入り、
-通常bodyはWだけ左のBを原点とする。gotoは同じfree packetへ次PCを書く。選択guardはpacketの
-17/18に置き、leaf前に両方を消費する。古い括弧を閉じる際は**移動後のoutgoing packet**右の
-zero windowを使うため、次PCの再実行は起きない。命令scratchは命令境界で0に戻す。
+通常bodyはWだけ左のBを原点とする。gotoは同じfree packetへ次PCを書く。選択のelse guardは
+packet head自身で、最初はliveなhead=1をそのまま借り、下位levelでだけ再設定する。
+反転codeのone-first treeはlogical IDの昇順を訪問するため、linked continuation一覧を一度だけたどる。
+listの分割scanや並べ替えは不要。leaf前にはheadとcurrent bitsが0になる。
+古い括弧を閉じる際は原点を**移動後のoutgoing packet＋17**へ移し、そこでbit/head offsetを参照する。
+これらは右のzero windowへ着地し、最終tailの<17でoutgoing packet headに戻る。
+新しいPCの再実行は起きない。命令scratchは命令境界で0に戻す。
+logical ID0は全bit=1としてroot saved resumeを初期化する。all-zero bitsは最大codeを表すが、
+head=0ならPCを解釈せず終了する。
 
 callは引数を搬送してから、callerのFをcalleeのsaved resume/headとして使い、calleeのFへ
 entryを書く。保存copyのRestoreはfuture saved resumeの最初のbit laneへ借り、引数を復元して
@@ -293,10 +300,11 @@ returnはcalleeの使用local/outboxをclearし、saved resume/headを残してc
 そのsaved packetをそのままdispatchするので、resume→NEXT／NEXT→CURRENTのcopyは不要。
 Halt/Abortと未使用IDはoutgoing packetのhead=0で停止する。
 
-portalは別protocolで、常に64-cell page headerを使う。0..15は従来の要求・page/payload scratch、
+portalは別protocolで、b<=13は64-cell、b>=14は128-cell page headerを使う。0..15は従来の要求・page/payload scratch、
 16にはsite resume packet（head＋最大16bit）、33にはaccessor entry packetを置く。
 requestはentry packetへ、accessor完了後は保存resume packetへpointerを合わせるだけでdispatchする。
-site resumeは64-cell headerをclearしてcallerへ戻す。PC列はbase pageに残し、page間には運ばない。
+accessor entryの後ろのzero windowが最大33cell先まで必要なため、大きいbではheaderを拡張する。
+site resumeは選択した幅のheaderをclearしてcallerへ戻す。PC列はbase pageに残し、page間には運ばない。
 このheader拡張は通常のcall stackに加算しない。nibbleで借りる3/4はPCと重ならない。
 
 `--enable-nibble-transfer`とは独立したflagで、併用できる。既定はbyteを維持する。
