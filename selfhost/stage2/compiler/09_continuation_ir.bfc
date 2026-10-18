@@ -1092,9 +1092,9 @@ void lower_ast_statement(NodeId statement) {
         return;
     }
     if (kind == NODE_CALL_STATEMENT) {
-        cell discarded = allocate_lowering_temp();
-        lower_ast_expression(node_a(statement), discarded);
-        release_lowering_temp(discarded);
+        // Semantics admits only void calls here. No scalar result exists to
+        // receive, and no discarded temporary is needed across the call.
+        lower_ast_call(node_a(statement));
         return;
     }
     if (kind == NODE_RETURN_STATEMENT) {

@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-18: selfhostのvoid CALL_STATEMENTを直接lower_ast_callへ落とし、discarded temporaryと不要なscalar ABI受信を削除。自己入力bit+nibble RLE−1.597%／native op−1.787%、byte RLE−0.380%／native op＋3.850%、BFは両mode減。固定点・全byte・CIR/zero-local・再帰・portal・実RLE端点確認。評価: optimize_logs/SELFHOST_CALL_LIFETIME_EVALUATION_20261018.md。
+
 2026-10-18: Rustの公開CIR consumerでzero-local frameを受理し、selfhostのvoid受信削除で生じる0-cell caller/calleeをpaddingなしで扱えるよう修正。slot/parameter等のboundsは維持、wire変更なし。IR・byte/bit BF・異常参照・CIR input 10 tests／clippy確認。評価: optimize_logs/RUST_CIR_ZERO_FRAME_EVALUATION_20261018.md。
 
 2026-10-18: selfhost bit dispatcherのcode極性を反転してone-first treeをlogical ID昇順へ揃え、list分割scanなしでlive packet headを唯一のelse guardへ共用。等値比較版比RLE−2.39%／nibble−4.14%、native op・BFも減。14bit以上のportalはC128でzero windowを分離、両固定点・16bit portal/live payload・CIR・再帰・RLE counter確認。既存bit flag内で採用。評価: optimize_logs/SELFHOST_RLE_LOOP_EVALUATION_20261018.md。

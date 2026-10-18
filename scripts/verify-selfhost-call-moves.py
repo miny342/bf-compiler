@@ -52,6 +52,17 @@ cell pick_byte(cell[32] p) { return p[31]; }
 cell pick_dynamic(cell[32] p, cell index) { return p[index]; }
 cell global_y() { return global.y; }
 void discard(Triple p) {}
+void put(Triple p,cell b){output(p.x);output(p.y);output(p.z);output(b);}
+void tail_void(Triple p,cell b){put(p,b);}
+void overlap_void(Triple p){put(p,p.y);}
+void put_two(Triple p,Triple q){output(p.x);output(p.y);output(p.z);
+    output(q.x);output(q.y);output(q.z);}
+void repeated_void(Triple p){put_two(p,p);}
+void put_reversed(cell b,Triple p){output(b);output(p.x);output(p.y);output(p.z);}
+void reversed_void(Triple p){put_reversed(p.y,p);}
+void non_tail_void(Triple p,cell b){put(p,b);output(p.x);}
+void nested_void(Triple p,cell b){{put(p,b);}}
+void explicit_void(Triple p,cell b){put(p,b);return;}
 void main() {
     while(input()) {
         cell a;a=input();cell b;b=input();
@@ -139,6 +150,11 @@ void main() {
         alias=p;alias.x=scalar_mix(alias.x,make(a));
         output(alias.x);output(alias.y);output(alias.z);
         output(p.x);output(p.y);output(p.z);
+        // Void tail callers can consume their private parameters, while
+        // earlier readers and a caller with subsequent uses must survive.
+        tail_void(p,b);overlap_void(p);repeated_void(p);reversed_void(p);
+        non_tail_void(p,b);nested_void(p,b);explicit_void(p,b);
+        output(p.x);output(p.y);output(p.z);
     }
 }
 """
@@ -165,6 +181,7 @@ def fixture(values):
         result.extend((a+1,b+2,*p,a+1,a+2,a+3,a+31,a+2,a+1,*p,a+31,a+1,b,2))
         result.extend((2*a,a,2*a,a,4*a+3,a+1,a+2,4*a+3,a+1,a+2,
                        4*a+3,a+1,a+2,*p))
+        result.extend((*p,b,*p,p[1],*p,*p,p[1],*p,*p,b,p[0],*p,b,*p,b,*p))
         expected.extend(x & 255 for x in result)
     data.append(0)
     return bytes(data), bytes(expected)
@@ -224,6 +241,23 @@ def main():
             assert run([*command, str(bf)], data) == expected, bf.name
             assert run([*command, *RLE_ONLY, str(bf)], small_data) == small_expected, bf.name
             print(f"{bf.name}: 256 inputs and RLE-only 0/255 passed", flush=True)
+        # Removing a void receiver can make both caller and callee have no
+        # logical locals. Public CIR must accept that without padding a slot.
+        empty = b"void noop(){} void main(){noop();noop();}"
+        for entry in ["profile", "cir"]:
+            driver = work / (entry + "-compiler.bfc")
+            generated = run([compiler, "--run-ir", "--no-ir-transitions", str(driver)], empty)
+            artifact = work / ("empty.bf" if entry == "profile" else "empty.cir")
+            artifact.write_bytes(generated)
+            if entry == "cir":
+                assert run([compiler, "--cir-input", str(artifact), "--run-ir"]) == b""
+                lowered = run([compiler, "--cir-input", str(artifact), "--compressed-bf"])
+                artifact = work / "empty-cir.bf"
+                artifact.write_bytes(lowered)
+            for extra in ([], RLE_ONLY):
+                assert run([interpreter, "--unlimited-tape", "--no-progress", *extra,
+                            str(artifact)]) == b""
+        print("Zero-local void caller/callee: BF, CIR/IR, Rust BF and RLE-only passed", flush=True)
         print("Call moves: duplicate arguments, late global mutation, nested/recursive calls, "
               "mutual recursion through depth 255 and frame reuse, "
               "static field/index returns and dynamic/global fallbacks, "
