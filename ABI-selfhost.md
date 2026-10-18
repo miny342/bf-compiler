@@ -11,7 +11,7 @@ logical global address、frame幅、PC、CIRは変更しない。既定ではscr
 BFC製コンパイラをRustの`--run-ir`で実行する場合も、直接生成するBFには本仕様が適用される。
 
 以下の16-cell header／byte PCの記述は既定構成である。ソース連結時の
-`--enable-bit-dispatch`は[bit PC版](#選択式bit-pc-dispatcher)へ切り替え、frameとportal headerを拡張する。
+`--enable-bit-dispatch`は[bit PC版](#選択式bit-pc-dispatcher)へ切り替える。通常frameは復帰PC＋zeroへ詰め、portal headerは別に拡張する。
 byte/bitの実装は`10_dispatch_bytes.bfc`／`10_dispatch_bits.bfc`の一方だけを連結する。
 `cir` entryはどちらも含まず、同flagで公開CIRの配置・形式は変わらない。
 
@@ -263,36 +263,45 @@ codegenの`position`は現在context baseからのoffsetである。frameを変�
 ### 選択式bit PC dispatcher
 
 `--enable-bit-dispatch`では、密なdispatch ID 1..65,535を再balancingせずbinaryで表す。
-最大IDを`n`、`b = ceil(log2(n + 1))`（1..16）とすると、headerの後ろは次の配置になる。
+最大IDを`n`、`b = ceil(log2(n + 1))`（1..16）とすると、通常activationは次の配置になる。
 
 ```text
-0..15              16..16+b       16+b..16+2b     16+2b..16+3b     16+3b..
-従来のwork cells    CURRENT[b]     NEXT[b]        RETURN[b]        local/outbox
+B: head=1 | saved resume[b] | zero | local[M] | unified outbox[O] | F: free packet
+0           1..b             b+1    b+2                            W
 ```
 
-範囲は右端を含まない。`physical_frame_slot(q) = 16 + 3*b + q`、
-`W = 16 + 3*b + M + O <= 255`。従来の239 local/outbox cellsを全て使える構成ではない。
-compiler入力の一例では13bitで、header55、local最大98、outbox3、W156となる（既定W117）。
-16bitを使う場合のheaderは64 cellで、local/outboxの上限は191 cell。
+`W = b + 2 + M + O <= 255`。logical local番号は従来の239-cell語彙を維持するため、
+`M + O <= min(239, 253-b)`でも制限する。scalar/aggregate返値は同じoutbox先頭を共有し、
+全関数voidならO=0。compiler入力の例では13bit、M98、O3でW116（旧3 vector版W156、byte版W117）。
+通常の独立16-cell ABI header、CURRENT/NEXTの常設列、return PCの搬送はない。
 
-PCは生成時に0/1列を直接書くため、実行時のbyte分解を必要としない。通常goto/callでNEXTを、
-callerがcalleeへRETURNを設定する。branchの上書きだけNEXT全体をclearし、他は既知0へ加算する。
-returnはRETURNの各bitをcallerのNEXTへmoveする。dispatcherはCURRENTを破壊して選択し、
-case後にNEXTをCURRENTへ移してACTIVEで反復する。
-CURRENTとNEXTを分けることで、caseが次PCを書いても未終了の選択括弧を再実行しない。
-選択では旧PC byteの1/2をzero/one flagに借り、leaf到達時には両flagとCURRENT全bitが0になる。
-移動後contextでも同じoffsetが0になる契約で、普通のcall/returnやportalと接続する。
-未使用IDの枝は残りのbitを消費してACTIVEをclearする。
+本体のhelperは従来の抽象座標を使う。`physical_frame_slot(q)`は抽象座標`16+q`を返すが、
+`emit_move_to`が通常contextでは実cell`b+2+q`へ解決する。0はpersistent head、7（VALUE）は
+outbox先頭、それ以外の1..15はFの後ろの短命scratchへ対応する。portal contextは物理座標のまま。
+F+15などが255を超えても、移動をFまでとscratch内に分け、座標のcell overflowを避ける。
+これはcompilerの生成時の処理であり、出力BFに動的address計算を追加しない。
 
-portalは同じPC列を置くためheaderを`C = 32`（b<=5）、それ以外は`C = 64`へ丸める。
-`physical_page_origin(a) = floor(a/256) * (256+C)`、payloadはそこからC cell先に始まる。
-logical global addressは変更しない。page間でCURRENT/NEXT/RETURNは運ばず、RETURNはbase pageに保持する。
-共通accessorは帰路完了後RETURNをNEXTへmoveし、resumeはC cellのbase headerをclearする。
-nibble時にslotを借りる3/4はbit版でも0で使える。page strideとpayload offsetはCへ追従する。
+実行PCは`F: head | bits[b]`へ生成時に直接書く。dispatcherはheadとbitsを消費してleafへ入り、
+通常bodyはWだけ左のBを原点とする。gotoは同じfree packetへ次PCを書く。選択guardはpacketの
+17/18に置き、leaf前に両方を消費する。古い括弧を閉じる際は**移動後のoutgoing packet**右の
+zero windowを使うため、次PCの再実行は起きない。命令scratchは命令境界で0に戻す。
 
-`--enable-nibble-transfer`とは独立したflagで、併用できる。RLEを減らす一方、frameとstatic領域、
-bit操作、生成BFが増えるので既定OFF。BFCDBG2ではdispatcherに`@P5;`を使い、
-profileのstable keyは`abi.dispatch.bits`となる。既定の`@P1;`／`abi.dispatch.countdown`は維持する。
+callは引数を搬送してから、callerのFをcalleeのsaved resume/headとして使い、calleeのFへ
+entryを書く。保存copyのRestoreはfuture saved resumeの最初のbit laneへ借り、引数を復元して
+からPCを設定する。従来Restore offset9を使うと、小さいbではcalleeのparameterと重なる。
+returnはcalleeの使用local/outboxをclearし、saved resume/headを残してcallerの原点へ戻る。
+そのsaved packetをそのままdispatchするので、resume→NEXT／NEXT→CURRENTのcopyは不要。
+Halt/Abortと未使用IDはoutgoing packetのhead=0で停止する。
+
+portalは別protocolで、常に64-cell page headerを使う。0..15は従来の要求・page/payload scratch、
+16にはsite resume packet（head＋最大16bit）、33にはaccessor entry packetを置く。
+requestはentry packetへ、accessor完了後は保存resume packetへpointerを合わせるだけでdispatchする。
+site resumeは64-cell headerをclearしてcallerへ戻す。PC列はbase pageに残し、page間には運ばない。
+このheader拡張は通常のcall stackに加算しない。nibbleで借りる3/4はPCと重ならない。
+
+`--enable-nibble-transfer`とは独立したflagで、併用できる。既定はbyteを維持する。
+BFCDBG2ではbit dispatcherに`@P5;`、stable keyに`abi.dispatch.bits`を使い、
+既定の`@P1;`／`abi.dispatch.countdown`も維持する。
 
 ## 動的aggregate access
 

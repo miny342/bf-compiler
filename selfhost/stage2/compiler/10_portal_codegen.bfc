@@ -251,7 +251,7 @@ cell emit_portal_request(cell position, NodeId continuation) {
     // No nested request can run before this request's resume clears the base
     // header, including the invalid-access path. All five lanes start zero.
     position = emit_add_constant(position, FRAME_ACTIVE, 1);
-    position = emit_call_pc(position,entry_id,resume_id);
+    position = emit_portal_call_pc(position,entry_id,resume_id);
     position = emit_move_to(position, 0);
     position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
     position = emit_portal_validity(position, instruction);

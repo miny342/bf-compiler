@@ -166,3 +166,31 @@ WideValue physical_page_origin(WideValue address) {
     address.low = 0;
     return wide_add(address, overhead);
 }
+
+// Shared primitive API; byte mode keeps the original physical coordinates.
+macro set_dispatch_context(ordinary) {}
+cell dispatch_local_capacity() { return 239; }
+cell dispatch_frame_cells(cell cells) { return 16 + cells; }
+cell emit_portal_call_pc(cell position, NodeId entry, NodeId resume) {
+    return emit_call_pc(position, entry, resume);
+}
+cell emit_dispatch_program(cell position) {
+    // static globals | zero anchor | one frame-stride gap | root frame
+    emit_repeat_wide('>', physical_static_cells());
+    emit_repeat_character('>', stage8_frame_cells);
+    position = 0;
+    NodeId main_entry = node_a(node_c(main_function));
+    NodeId main_entry_id = continuation_dispatch_id(main_entry);
+    position = emit_constant(position, FRAME_ACTIVE, 1);
+    position = emit_initial_pc(position,main_entry_id);
+    position = emit_move_to(position, FRAME_ACTIVE);
+    compiler_output!('[');
+
+    NodeId first = first_continuation;
+    NodeId last = last_continuation;
+    emit_profile_category!(1);
+    position = emit_dispatch_step(position,first,last);
+    position = emit_move_to(position, FRAME_ACTIVE);
+    compiler_output!(']');
+    return position;
+}

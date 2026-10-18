@@ -61,7 +61,13 @@ for source in "$repo_dir"/selfhost/stage2/compiler/[0-9][0-9]_*.bfc; do
             esac
         fi
     fi
-    cat "$source"
+    if [[ "${source##*/}" == 04_codegen.bfc ]] && (( bit_dispatch )); then
+        # Bit mode wraps this raw primitive with ordinary/portal coordinates.
+        # Keep byte mode's original primitive and declaration order intact.
+        sed 's/^cell emit_move_to(/cell emit_raw_move(/' "$source"
+    else
+        cat "$source"
+    fi
     printf '\n'
 done
 

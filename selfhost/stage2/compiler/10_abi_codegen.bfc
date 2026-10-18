@@ -1,7 +1,7 @@
 // 16-bit logical offset portalとaggregate outboxを持つ第12段階Continuation ABI backend。
 // 全functionを同じframe幅にすることで、直接・相互再帰を同じcall/return
 // sequenceで扱う。PCとreturn PCはarena handleとは別の16-bit dispatch ID。
-// 既定の16-cell headerに可変長dataを続ける。bit版は必要幅のPC列を追加する。
+// byte版は16-cell header、bit版はsaved resume＋zeroだけを常設する。
 // PC／配置／選択はconcatが10_dispatch_bytes/bitsの一方だけを組み込む。
 
 const cell FRAME_ACTIVE = 0;
@@ -253,7 +253,9 @@ cell emit_current_to_global_distance(
     cell frame_cells
 ) {
     position = emit_current_to_anchor(position, frame_cells);
-    return emit_anchor_to_global_distance(position, distance);
+    position = emit_anchor_to_global_distance(position, distance);
+    set_dispatch_context!(0);
+    return position;
 }
 
 cell emit_global_to_current_distance(
@@ -262,7 +264,9 @@ cell emit_global_to_current_distance(
     cell frame_cells
 ) {
     position = emit_global_to_anchor_distance(position, distance);
-    return emit_anchor_to_current(position, frame_cells);
+    position = emit_anchor_to_current(position, frame_cells);
+    set_dispatch_context!(1);
+    return position;
 }
 
 cell emit_current_to_global(
@@ -488,8 +492,10 @@ cell emit_transfer_to_next_context(
     cell frame_cells,
     cell preserve
 ) {
+    cell restore = FRAME_RESTORE;
+    if (BIT_PC_DISPATCH) { restore = FRAME_PC_LOW; }
     if (preserve) {
-        position = emit_clear(position, FRAME_RESTORE);
+        position = emit_clear(position, restore);
     }
     position = emit_move_to(position, source);
     compiler_output!('[');
@@ -503,13 +509,13 @@ cell emit_transfer_to_next_context(
     emit_repeat_character('<', frame_cells);
     position = 0;
     if (preserve) {
-        position = emit_move_to(position, FRAME_RESTORE);
+        position = emit_move_to(position, restore);
         compiler_output!('+');
     }
     position = emit_move_to(position, source);
     compiler_output!(']');
     if (preserve) {
-        position = emit_transfer(position, FRAME_RESTORE, source, 0);
+        position = emit_transfer(position, restore, source, 0);
     }
     position = emit_move_to(position, 0);
     return position;
@@ -975,13 +981,14 @@ cell emit_call_terminator(cell position, NodeId continuation) {
     NodeId resume_id = continuation_dispatch_id(resume);
 
     cell frame_cells = stage8_frame_cells;
-    position = emit_next_context(position, frame_cells);
-    // An unused activation starts zero, and return clears the entire frame.
-    // Portals only visit globals or the current frame. Thus the free frame
-    // above the frontier is already zero, including scratch and outbox.
-    position = emit_add_constant(position, FRAME_ACTIVE, 1);
-    position = emit_call_pc(position,entry_id,resume_id);
-    position = emit_previous_context(position, frame_cells);
+    if (!BIT_PC_DISPATCH) {
+        position = emit_next_context(position, frame_cells);
+        position = emit_add_constant(position, FRAME_ACTIVE, 1);
+        position = emit_call_pc(position,entry_id,resume_id);
+        position = emit_previous_context(position, frame_cells);
+    }
+    // In bit mode the argument-copy Restore borrows the future callee's
+    // saved packet. Finish every copy before installing resume/entry PCs.
 
     NodeId argument = node_c(continuation);
     while (!node_is_null(argument)) {
@@ -1006,6 +1013,10 @@ cell emit_call_terminator(cell position, NodeId continuation) {
         argument = node_next(argument);
     }
     position = emit_next_context(position, frame_cells);
+    if (BIT_PC_DISPATCH) {
+        position = emit_add_constant(position, FRAME_ACTIVE, 1);
+        position = emit_call_pc(position, entry_id, resume_id);
+    }
     return position;
 }
 
@@ -1046,6 +1057,9 @@ cell emit_return_terminator(cell position, NodeId continuation) {
     NodeId function = node_b(continuation);
     cell clear_cells = physical_frame_slot(node_value(node_c(function)));
     cell clear_index;
+    // The saved packet/head stay live until dispatch. Short-lived scratch
+    // is already zero, so only persistent local/outbox data needs clearing.
+    if (BIT_PC_DISPATCH) { clear_index = FRAME_DATA_BASE; }
     while (clear_index < clear_cells) {
         position = emit_clear(position, clear_index);
         clear_index += 1;
@@ -1119,6 +1133,10 @@ void calculate_stage8_frame_size() {
         if (slots > maximum) {
             maximum = slots;
         }
+        if (BIT_PC_DISPATCH && node_tag(function) != AST_TYPE_VOID
+            && node_tag(function) != AST_TYPE_ARRAY && stage8_outbox_cells == 0) {
+            stage8_outbox_cells = 1;
+        }
         if (node_tag(function) == AST_TYPE_ARRAY) {
             cell return_length = arena_read(descriptor, FIELD_B_PAGE);
             if (return_length > stage8_outbox_cells) {
@@ -1127,36 +1145,19 @@ void calculate_stage8_frame_size() {
         }
         function = node_next(function);
     }
-    cell available = 255 - physical_frame_slot(0);
+    cell available = dispatch_local_capacity();
     if (stage8_outbox_cells > available
         || maximum > available - stage8_outbox_cells) {
         fail('H', 'T');
     }
     stage8_outbox_base = maximum;
-    stage8_frame_cells = physical_frame_slot(maximum + stage8_outbox_cells);
+    stage8_frame_cells = dispatch_frame_cells(maximum + stage8_outbox_cells);
 }
 
 
 cell emit_continuation_program(cell position) {
     calculate_stage8_frame_size();
-    // static globals | zero anchor | one frame-stride gap | root frame
-    emit_repeat_wide('>', physical_static_cells());
-    emit_repeat_character('>', stage8_frame_cells);
-    position = 0;
-    NodeId main_entry = node_a(node_c(main_function));
-    NodeId main_entry_id = continuation_dispatch_id(main_entry);
-    position = emit_constant(position, FRAME_ACTIVE, 1);
-    position = emit_initial_pc(position,main_entry_id);
-    position = emit_move_to(position, FRAME_ACTIVE);
-    compiler_output!('[');
-
-    NodeId first = first_continuation;
-    NodeId last = last_continuation;
-    emit_profile_category!(1);
-    position = emit_dispatch_step(position,first,last);
-    position = emit_move_to(position, FRAME_ACTIVE);
-    compiler_output!(']');
-    return position;
+    return emit_dispatch_program(position);
 }
 
 void compile_program_stage12() {

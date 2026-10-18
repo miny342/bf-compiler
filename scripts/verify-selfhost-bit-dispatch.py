@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Exercise selfhost frontier layout, full-width PCs and native/RLE agreement."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RLE_ONLY = ["--disable-clear", "--disable-scan", "--disable-transfer",
+            "--disable-countdown", "--disable-compare", "--disable-remote-transfer"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", required=True, type=Path)
+    parser.add_argument("--interpreter", required=True, type=Path)
+    args = parser.parse_args()
+    compiler, interpreter = str(args.compiler.resolve()), str(args.interpreter.resolve())
+
+    def run(command, data=b"", timeout=300):
+        result = subprocess.run(command, input=data, capture_output=True, timeout=timeout, cwd=ROOT)
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
+        return result
+
+    source = run([str(ROOT / "scripts/concat-stage2-compiler.sh"), "profile",
+                  "--enable-bit-dispatch", "--enable-nibble-transfer"]).stdout.decode()
+    prefix = source.rsplit("void main() {", 1)[0]
+    (ROOT / "tmp").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="selfhost-bit-dispatch-", dir=ROOT / "tmp") as directory:
+        work = Path(directory)
+
+        def build(name, body, data=b""):
+            driver = work / (name + ".bfc")
+            driver.write_text(prefix + "void main(){\n" + body + "\n}\n")
+            return run([compiler, "--run-ir", "--no-ir-transitions", str(driver)], data).stdout
+
+        def check(name, bf, data, expected):
+            artifact = work / (name + ".bf")
+            artifact.write_bytes(bf)
+            counts = []
+            for extra in ([], RLE_ONLY):
+                result = run([interpreter, "--unlimited-tape", "--no-progress", "--stats",
+                              *extra, str(artifact)], data)
+                assert result.stdout == expected, (name, result.stdout[:100], expected[:100])
+                counts.append(int(re.search(rb"(?m)^executed_rle_instructions=(\d+)$",
+                                            result.stderr)[1]))
+            assert counts[0] == counts[1], (name, counts)
+
+        limits = [1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 64, 127, 128, 255, 256,
+                  257, 1023, 1024, 4095, 4096, 8191, 8192, 32767, 32768, 65535]
+        data = b"".join(n.to_bytes(2, "little") for n in limits)
+        actual = build("widths", f"""reset_ast_arena();
+            last_continuation=allocate_cells(CONTINUATION_CELLS);cell count;
+            while(count<{len(limits)}){{NodeId id;id.slot=input();id.page=input();
+                set_continuation_dispatch_id(last_continuation,id);configure_dispatch_layout();
+                output(stage8_pc_bits);output(stage8_data_base);
+                output(dispatch_local_capacity());output(portal_header_cells());count+=1;}}""", data)
+        expected = b"".join(bytes((n.bit_length(), n.bit_length() + 2,
+                                   min(239, 253 - n.bit_length()), 64)) for n in limits)
+        assert actual == expected, (actual, expected)
+        print("All width boundaries through 16 bits and persistent capacity passed", flush=True)
+
+        ids = list(range(256)) + [(n << 8) | 255 for n in range(256)]
+        data = b"".join(value.to_bytes(2, "little") for value in ids)
+        bf = build("constants", """output_str("@BFCRLE2;");stage8_pc_bits=16;
+            cell batch=2;cell count;cell position;
+            while(batch){NodeId id;id.slot=input();id.page=input();cell bit=1;
+                while(bit<=16){position=emit_constant(position,bit,255);bit+=1;}
+                bit=1;while(bit<=16){position=emit_packet_clear(position,bit);bit+=1;}
+                position=emit_pc_bits(position,1,id);
+                bit=1;while(bit<=16){position=emit_raw_move(position,bit);
+                    compiler_output!('.');bit+=1;}
+                count+=1;if(count==0){batch-=1;}}""", data)
+        expected = bytes((value >> bit) & 1 for value in ids for bit in range(16))
+        check("constants", bf, b"", expected)
+        print("512 dirty PC vectors including 65535, native/RLE counters passed", flush=True)
+
+        # Persistent frame 255 + scratch offset 15 exceeds the compiler's cell
+        # coordinate range. Its split moves must still touch the right cells.
+        # Resume/zero/head and a live unified return value must survive scratch.
+        bf = build("wide-coordinates", """output_str("@BFCRLE2;");
+            stage8_pc_bits=16;stage8_data_base=18;stage8_frame_cells=255;
+            stage8_outbox_base=236;stage8_outbox_cells=1;
+            cell position=emit_packet_one(0,0);cell bit=1;
+            while(bit<=16){position=emit_packet_one(position,bit);bit+=1;}
+            position=emit_raw_move(position,0);set_dispatch_context!(1);
+            position=emit_constant(position,physical_frame_slot(0),173);
+            position=emit_constant(position,FRAME_VALUE,91);
+            position=emit_frame_copy(position,physical_frame_slot(0),physical_frame_slot(1));
+            position=emit_move_to(position,physical_frame_slot(1));compiler_output!('.');
+            position=emit_constant(position,FRAME_SCRATCH_3,81);
+            position=emit_transfer(position,FRAME_SCRATCH_3,physical_frame_slot(2),0);
+            position=emit_move_to(position,physical_frame_slot(2));compiler_output!('.');
+            position=emit_move_to(position,FRAME_VALUE);compiler_output!('.');
+            position=emit_move_to(position,0);set_dispatch_context!(0);
+            bit=0;while(bit<18){position=emit_raw_move(position,bit);compiler_output!('.');bit+=1;}
+            position=emit_raw_move(position,0);emit_repeat_character('>',255);
+            position=0;bit=0;while(bit<19){position=emit_raw_move(position,bit);
+                compiler_output!('.');bit+=1;}""")
+        check("wide-coordinates", bf, b"", bytes((173, 81, 91)) + bytes([1] * 17 + [0]) + bytes(19))
+        print("255-cell frame, scratch beyond 255, saved PC/zero/outbox separation passed", flush=True)
+
+        bf = build("tree16", """reset_ast_arena();first_continuation=null_node();
+            last_continuation=null_node();cell high;cell low;
+            while(high<128){NodeId c=new_continuation();node_set_tag(c,TERM_HALT);
+                low+=1;if(low==0){high+=1;}}
+            NodeId instruction=allocate_node(NODE_INSTRUCTION);
+            node_set_tag(instruction,IR_OUTPUT_CONSTANT);
+            arena_write(instruction,FIELD_NAME_PAGE,88);node_set_a(last_continuation,instruction);
+            configure_dispatch_layout();calculate_stage8_frame_size();
+            output_str("@BFCRLE2;@BFCDBG2;@ENDDBG;");
+            cell position=emit_packet_one(0,0);position=emit_raw_move(position,0);
+            emit_repeat_character('>',stage8_frame_cells);position=0;cell bit=1;
+            while(bit<=16){position=emit_input(position,bit);bit+=1;}
+            position=emit_raw_move(position,0);
+            NodeId after=emit_bit_dispatch_level(first_continuation,16,1);
+            bit=0;while(bit<19){position=emit_raw_move(position,bit);
+                compiler_output!('.');bit+=1;}""")
+        for value in (0, 1, 255, 256, 32767, 32768, 32769, 65535):
+            data = bytes((value >> bit) & 1 for bit in range(16))
+            check("tree16", bf, data, (b"X" if value == 32768 else b"") + bytes(19))
+        print("32,768-entry/16-bit tree, unused PCs, zero unwind and RLE counts passed", flush=True)
+
+        bf = build("call16", """reset_ast_arena();first_continuation=null_node();
+            last_continuation=null_node();cell high;cell low;
+            while(high<128){NodeId c=new_continuation();node_set_tag(c,TERM_HALT);
+                low+=1;if(low==0){high+=1;}}
+            main_function=allocate_node(NODE_FUNCTION);node_set_tag(main_function,AST_TYPE_VOID);
+            NodeId main_desc=allocate_node(NODE_FUNCTION_DESCRIPTOR);
+            node_set_c(main_function,main_desc);node_set_a(main_desc,first_continuation);
+            NodeId callee=allocate_node(NODE_FUNCTION);node_set_tag(callee,AST_TYPE_VOID);
+            NodeId desc=allocate_node(NODE_FUNCTION_DESCRIPTOR);node_set_c(callee,desc);
+            NodeId entry=node_next(first_continuation);node_set_a(desc,entry);
+            first_function=main_function;node_set_next(main_function,callee);
+            node_set_tag(first_continuation,TERM_CALL);node_set_name(first_continuation,callee);
+            node_set_b(first_continuation,last_continuation);
+            node_set_tag(entry,TERM_RETURN);node_set_value(entry,VOID_RETURN_SLOT);node_set_b(entry,callee);
+            NodeId instruction=allocate_node(NODE_INSTRUCTION);node_set_tag(instruction,IR_OUTPUT_CONSTANT);
+            arena_write(instruction,FIELD_NAME_PAGE,82);node_set_a(last_continuation,instruction);
+            configure_dispatch_layout();calculate_stage8_frame_size();
+            output_str("@BFCRLE2;@BFCDBG2;@ENDDBG;");
+            cell position=emit_dispatch_program(0);""")
+        check("call16", bf, b"", b"R")
+        print("16-bit saved resume (ID 32768), call/return without PC copy passed", flush=True)
+
+        # A small PC leaves the old Restore offset inside future argument
+        # storage. Duplicated live arguments catch that overlap immediately.
+        program = """cell sum(cell a,cell b){return a+b;}
+            void main(){while(input()){cell a=input();output(sum(a,a));output(a);
+                output(sum(a,a));output(a);}}"""
+        driver = work / "compiler.bfc"
+        driver.write_text(source)
+        bf = run([compiler, "--run-ir", "--no-ir-transitions", str(driver)], program.encode()).stdout
+        data = b"".join(bytes((1, n)) for n in range(256)) + b"\0"
+        expected = b"".join(bytes((2*n % 256, n, 2*n % 256, n)) for n in range(256))
+        check("small-pc-live-arguments", bf, data, expected)
+        print("Small-PC live duplicate arguments, frame reuse and RLE counts passed", flush=True)
+
+
+if __name__ == "__main__":
+    main()
