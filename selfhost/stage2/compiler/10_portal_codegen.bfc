@@ -1,7 +1,7 @@
 // BF-only lowering for large global dynamic regions. Logical addresses and CIR
 // stay packed. Physical globals use [16 protocol cells | 256 payload cells].
-// Four scalar accessors plus an optional triple-read accessor precede user
-// continuations. Its result buffer extends the header, not ordinary frames. A request
+// Four scalar accessors plus optional triple-read/write accessors precede user
+// continuations. A shared 3-cell buffer extends the header, not ordinary frames. A request
 // switches the dispatcher context to its base page; its site-specific resume
 // transports the result back to the still-active caller frame.
 const cell TERM_PORTAL = 8;
@@ -9,18 +9,21 @@ const cell TERM_PORTAL_ACCESSOR = 9;
 const cell IR_PORTAL_RESUME = 29;
 cell stage12_portals;
 cell stage12_span_portals;
+cell stage12_load_portals;
+cell stage12_store_portals;
 
 cell portal_buffer_base() {
     if (stage12_span_portals) { return portal_header_cells() - 3; }
     return portal_header_cells();
 }
-cell portal_accessor_count() { if (stage12_span_portals) { return 5; } return 4; }
+cell portal_accessor_count() { return 4 + stage12_load_portals + stage12_store_portals; }
+cell portal_is_span(cell kind) { return kind == IR_ARRAY_LOAD_THREE || kind == IR_ARRAY_STORE_THREE; }
 cell portal_is_load(cell kind) { return kind == IR_ARRAY_LOAD || kind == IR_ARRAY_LOAD_THREE; }
 NodeId first_portal_accessor;
 
 cell needs_array_portal(NodeId instruction) {
     cell kind = node_tag(instruction);
-    return ((kind >= IR_ARRAY_LOAD && kind <= IR_ARRAY_SUBTRACT) || kind == IR_ARRAY_LOAD_THREE)
+    return ((kind >= IR_ARRAY_LOAD && kind <= IR_ARRAY_SUBTRACT) || portal_is_span(kind))
         && arena_read(instruction, FIELD_B_PAGE) == RESOLVED_GLOBAL_DYNAMIC
         && arena_read(instruction, FIELD_C_SLOT) != 0;
 }
@@ -60,6 +63,8 @@ void split_portal_instruction(NodeId continuation, NodeId previous, NodeId instr
 void prepare_array_portals() {
     stage12_portals = 0;
     stage12_span_portals = 0;
+    stage12_load_portals = 0;
+    stage12_store_portals = 0;
     first_portal_accessor = null_node();
     NodeId continuation = first_continuation;
     while (!node_is_null(continuation)) {
@@ -70,7 +75,11 @@ void prepare_array_portals() {
                 if (arena_read(instruction, FIELD_C_BANK) != 0) {
                     fail('H', 'Q');
                 }
-                if (node_tag(instruction) == IR_ARRAY_LOAD_THREE) { stage12_span_portals = 1; }
+                if (portal_is_span(node_tag(instruction))) {
+                    stage12_span_portals = 1;
+                    if (node_tag(instruction) == IR_ARRAY_LOAD_THREE) { stage12_load_portals = 1; }
+                    else { stage12_store_portals = 1; }
+                }
                 split_portal_instruction(continuation, previous, instruction);
                 stage12_portals = 1;
                 instruction = null_node();
@@ -99,8 +108,10 @@ void prepare_array_portals() {
         }
         tail = accessor;
         remaining -= 1;
-        kind += 1;
-        if (kind > IR_ARRAY_SUBTRACT) { kind = IR_ARRAY_LOAD_THREE; }
+        if (kind == IR_ARRAY_SUBTRACT) {
+            kind = IR_ARRAY_STORE_THREE;
+            if (stage12_load_portals) { kind = IR_ARRAY_LOAD_THREE; }
+        } else { kind += 1; }
     }
     node_set_next(tail, first_continuation);
     first_continuation = first_portal_accessor;
@@ -194,7 +205,8 @@ cell emit_portal_stage(cell position, cell source, cell target, WideValue distan
     // High offset is staged after validity/payload and before base carry, so
     // the same private scratch is dead there too. Keep one-byte validity and
     // carry on the smaller unary transport template.
-    if (NIBBLE_BF_TRANSFER && (target == 8 || target == 7 || target == 11)) {
+    if (NIBBLE_BF_TRANSFER && (target == 8 || target == 7 || target == 11
+        || (stage12_span_portals && target >= portal_buffer_base() && target < portal_header_cells()))) {
         position = emit_nibble_split(position, source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
         if (target == 11) {
             // Keep the two page digits through the accessor, rather than
@@ -238,7 +250,7 @@ cell emit_portal_validity(cell position, NodeId instruction) {
     cell high = physical_frame_slot(arena_read(instruction, FIELD_NAME_SLOT));
     cell length_low = arena_read(instruction, FIELD_C_PAGE);
     cell length_high = arena_read(instruction, FIELD_C_SLOT);
-    if (node_tag(instruction) == IR_ARRAY_LOAD_THREE) {
+    if (portal_is_span(node_tag(instruction))) {
         if (length_low < 2) { length_high -= 1; }
         length_low -= 2;
     }
@@ -263,6 +275,7 @@ cell emit_portal_request(cell position, NodeId continuation) {
     NodeId accessor = first_portal_accessor;
     cell count = kind - IR_ARRAY_LOAD;
     if (kind == IR_ARRAY_LOAD_THREE) { count = 4; }
+    else if (kind == IR_ARRAY_STORE_THREE) { count = 4 + stage12_load_portals; }
     while (count != 0) {
         accessor = node_next(accessor);
         count -= 1;
@@ -279,7 +292,14 @@ cell emit_portal_request(cell position, NodeId continuation) {
     position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
     position = emit_portal_validity(position, instruction);
     position = emit_portal_stage(position, 14, 9, distance);
-    if (!portal_is_load(kind)) {
+    if (kind == IR_ARRAY_STORE_THREE) {
+        cell index;
+        while (index != 3) {
+            position = emit_portal_stage(position, physical_frame_slot(node_value(instruction) + index),
+                portal_buffer_base() + index, distance);
+            index += 1;
+        }
+    } else if (!portal_is_load(kind)) {
         position = emit_portal_stage(position, physical_frame_slot(node_value(instruction)), 7, distance);
     }
     cell low = physical_frame_slot(arena_read(instruction, FIELD_NAME_PAGE));
@@ -466,7 +486,13 @@ cell emit_portal_page_case(
             } else {
                 position = emit_portal_move_field(position, 8, distance, 0);
             }
-            if (!portal_is_load(kind)) {
+            if (kind == IR_ARRAY_STORE_THREE) {
+                cell index;
+                while (index != 3) {
+                    position = emit_portal_move_field(position, portal_buffer_base() + index, distance, 0);
+                    index += 1;
+                }
+            } else if (!portal_is_load(kind)) {
                 position = emit_portal_move_field(position, 7, distance, 0);
             }
             if (counter == 13) {
@@ -544,19 +570,37 @@ cell emit_portal_payload_copy(cell position, WideValue offset, cell destination)
     return emit_loop_close(0, 9);
 }
 
+cell emit_portal_payload_store(cell position, WideValue offset, cell source) {
+    position = emit_move_to(position, 0);
+    emit_repeat_wide('>', offset);
+    compiler_output!('['); compiler_output!('-'); compiler_output!(']');
+    emit_repeat_wide('<', offset);
+    position = emit_loop_open(0, source);
+    compiler_output!('-');
+    position = emit_move_to(position, 0);
+    emit_repeat_wide('>', offset);
+    compiler_output!('+');
+    emit_repeat_wide('<', offset);
+    return emit_loop_close(0, source);
+}
+
 cell emit_portal_payload_case(cell position, cell kind, cell element) {
     position = emit_loop_open(position, 10);
     compiler_output!('-');
     position = emit_move_to(position, 0);
     WideValue offset = wide_add(wide_from_cell(element), wide_from_cell(portal_header_cells()));
-    if (kind == IR_ARRAY_LOAD_THREE) {
+    if (portal_is_span(kind)) {
         cell index;
         while (index != 3) {
             WideValue location = wide_add(offset, wide_from_cell(index));
             if (element > 253 && index > 255 - element) {
                 location = wide_add(location, wide_from_cell(portal_header_cells()));
             }
-            position = emit_portal_payload_copy(position, location, portal_buffer_base() + index);
+            if (kind == IR_ARRAY_LOAD_THREE) {
+                position = emit_portal_payload_copy(position, location, portal_buffer_base() + index);
+            } else {
+                position = emit_portal_payload_store(position, location, portal_buffer_base() + index);
+            }
             index += 1;
         }
     } else if (kind == IR_ARRAY_LOAD) {

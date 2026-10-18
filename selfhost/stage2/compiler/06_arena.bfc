@@ -556,14 +556,43 @@ NodeId arena_node_read(NodeId id, cell field) {
     return result;
 }
 
+void arena_node_write(NodeId id, cell field, NodeId value) {
+    arena_advance_in_place!(id, field);
+    if (id.page == ARENA_LAST_PAGE && id.slot >= 254) {
+        arena_cell_write(id, value.page);
+        arena_advance_in_place!(id, 1);
+        arena_cell_write(id, value.slot);
+        arena_advance_in_place!(id, 1);
+        arena_cell_write(id, value.bank);
+        return;
+    }
+    cell[3] bytes;
+    bytes[0] = value.page; bytes[1] = value.slot; bytes[2] = value.bank;
+    if (id.bank == 0) { store(arena_cells_0[id.page][id.slot], bytes); }
+    else if (id.bank == 1) { store(arena_cells_1[id.page][id.slot], bytes); }
+    else if (id.bank == 2) { store(arena_cells_2[id.page][id.slot], bytes); }
+    else if (id.bank == 3) { store(arena_cells_3[id.page][id.slot], bytes); }
+    else if (id.bank == 4) { store(arena_cells_4[id.page][id.slot], bytes); }
+    else if (id.bank == 5) { store(arena_cells_5[id.page][id.slot], bytes); }
+    else if (id.bank == 6) { store(arena_cells_6[id.page][id.slot], bytes); }
+    else if (id.bank == 7) { store(arena_cells_7[id.page][id.slot], bytes); }
+    else if (id.bank == 8) { store(arena_cells_8[id.page][id.slot], bytes); }
+    else if (id.bank == 9) { store(arena_cells_9[id.page][id.slot], bytes); }
+    else if (id.bank == 10) { store(arena_cells_10[id.page][id.slot], bytes); }
+    else if (id.bank == 11) { store(arena_cells_11[id.page][id.slot], bytes); }
+    else if (id.bank == 12) { store(arena_cells_12[id.page][id.slot], bytes); }
+    else if (id.bank == 13) { store(arena_cells_13[id.page][id.slot], bytes); }
+    else if (id.bank == 14) { store(arena_cells_14[id.page][id.slot], bytes); }
+    else if (id.bank == 15) { store(arena_cells_15[id.page][id.slot], bytes); }
+    else { arena_cell_write(id, value.page); }
+}
+
 NodeId node_name(NodeId id) {
     return arena_node_read(id, FIELD_NAME_PAGE);
 }
 
 void node_set_name(NodeId id, NodeId value) {
-    arena_write(id, FIELD_NAME_PAGE, value.page);
-    arena_write(id, FIELD_NAME_SLOT, value.slot);
-    arena_write(id, FIELD_NAME_BANK, value.bank);
+    arena_node_write(id, FIELD_NAME_PAGE, value);
 }
 
 NodeId node_a(NodeId id) {
@@ -571,9 +600,7 @@ NodeId node_a(NodeId id) {
 }
 
 void node_set_a(NodeId id, NodeId value) {
-    arena_write(id, FIELD_A_PAGE, value.page);
-    arena_write(id, FIELD_A_SLOT, value.slot);
-    arena_write(id, FIELD_A_BANK, value.bank);
+    arena_node_write(id, FIELD_A_PAGE, value);
 }
 
 NodeId node_b(NodeId id) {
@@ -581,9 +608,7 @@ NodeId node_b(NodeId id) {
 }
 
 void node_set_b(NodeId id, NodeId value) {
-    arena_write(id, FIELD_B_PAGE, value.page);
-    arena_write(id, FIELD_B_SLOT, value.slot);
-    arena_write(id, FIELD_B_BANK, value.bank);
+    arena_node_write(id, FIELD_B_PAGE, value);
 }
 
 NodeId node_c(NodeId id) {
@@ -591,9 +616,7 @@ NodeId node_c(NodeId id) {
 }
 
 void node_set_c(NodeId id, NodeId value) {
-    arena_write(id, FIELD_C_PAGE, value.page);
-    arena_write(id, FIELD_C_SLOT, value.slot);
-    arena_write(id, FIELD_C_BANK, value.bank);
+    arena_node_write(id, FIELD_C_PAGE, value);
 }
 
 NodeId node_next(NodeId id) {
@@ -601,9 +624,7 @@ NodeId node_next(NodeId id) {
 }
 
 void node_set_next(NodeId id, NodeId value) {
-    arena_write(id, FIELD_NEXT_PAGE, value.page);
-    arena_write(id, FIELD_NEXT_SLOT, value.slot);
-    arena_write(id, FIELD_NEXT_BANK, value.bank);
+    arena_node_write(id, FIELD_NEXT_PAGE, value);
 }
 
 cell token_matches_name(NodeId name) {

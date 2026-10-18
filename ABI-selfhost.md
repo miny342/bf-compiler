@@ -133,22 +133,25 @@ physical_static_cells() = ceil(G / 256) * 272 + N
 定数global accessや255 cell以下のinline accessも同じ変換を使うので、動的accessと同じcellを参照する。
 aggregate baseがpage境界に一致する必要はなく、配列の途中やstructのfield境界にpage headerが入り得る。
 
-### 3セルloadの共有要求
+### 3セルload/storeの共有要求
 
-BF backendは256セル以上のglobal regionへの3セルaggregate loadを、専用の共有accessor一回へまとめる。
-`load` intrinsicと通常の3セルaggregate読出しの両方に適用する。scalar操作の4 accessorに
-triple-read用1 accessorを追加し、添字の準備・page/slot選択・dispatch/復帰を共有する。
+BF backendは256セル以上のglobal regionへの3セルaggregate load/storeを、専用の共有accessor一回へまとめる。
+`load`／`store` intrinsicと通常の3セルaggregate読出し／書込みに適用する。scalar操作の4 accessorに
+必要なtriple-read／triple-write accessorだけを追加し、添字の準備・page/slot選択・dispatch/復帰を共有する。
 
-この要求があるprogramだけ、各pageの既存header末尾へ3セルの返却bufferを追加する。
+この要求があるprogramだけ、各pageの既存header末尾へ3セルの共通bufferを追加する。
+loadは返値用、storeは書込み値の往路用に使い、両方あってもbufferを追加しない。
 byte-PCはheader19、bit-PCは67（最大13bit）または131（14〜16bit）。通常activationの幅は増やさない。
 上のphysical式では16をheader幅C、272を256+Cへ置き換える。bufferは両PC packetとzero windowの外にある。
 選択したpayload先頭から3セルを保存copyし、pageをまたぐ場合は次pageのheaderを飛び越す。
 帰路は3セルのbufferをbase pageへ搬送し、site resumeがcallerの連続したlocalへ返す。
-無効な開始位置／spanでは3セルともzeroを返すが、source-levelの動的範囲内保証は必要である。
+storeはcallerで値をsnapshotし、nibble flagに従って3セルを搬送する。page間の往路でbufferを運び、
+選択した3セルをclear＋transferで上書きする。storeの帰路に値の搬送はない。
+無効な開始位置／spanではloadは3セルともzero、storeは変更なしとするが、source-levelの動的範囲内保証は必要である。
 
-public binary CIRは新opcodeを追加せず、3回のscalar要求へ展開する。小さいregion、他の幅、
-storeも既存のscalar展開を維持する。arenaの3セルgetterはbankを一度選び、bank末尾の2箇所だけ
-従来の1セルread＋advanceへ分割して、次のbankや最終bankの失敗を扱う。
+public binary CIRは新opcodeを追加せず、3回のscalar要求へ展開する。小さいregionと他の幅も
+既存のscalar展開を維持する。arenaの3セルgetter/setterはbankを一度選び、bank末尾の2箇所だけ
+従来の1セルread/write＋advanceへ分割して、次のbankや最終bankの失敗を扱う。
 
 ## Anchorとactivation stack
 

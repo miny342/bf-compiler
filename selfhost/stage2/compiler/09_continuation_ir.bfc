@@ -48,8 +48,9 @@ const cell IR_OUTPUT_STRING = 34;
 // Internal only: add a wrapped byte immediate without a transfer loop.
 // A_SLOT retains the old temporary slot for public CIR expansion.
 const cell IR_ADD_CONSTANT = 35;
-// BF-only triple read. Public CIR keeps the scalar expansion.
+// BF-only triple read/write. Public CIR keeps the scalar expansion.
 const cell IR_ARRAY_LOAD_THREE = 36;
+const cell IR_ARRAY_STORE_THREE = 37;
 cell lowering_batch_load;
 
 const cell VOID_RETURN_SLOT = 0xff;
@@ -983,6 +984,10 @@ void lower_ast_statement(NodeId statement) {
                 WideValue offset = wide_subtract(resolved_address(remote), base);
                 if (!wide_is_zero(offset)) { append_offset_ir_instruction(IR_OFFSET_ADD_CONSTANT, low, high, 0, offset); }
                 index = 0;
+                if (lowering_batch_load && cells == 3 && capacity.mid != 0 && capacity.high == 0) {
+                    append_array_ir_instruction(IR_ARRAY_STORE_THREE, snapshot, low, high, base, capacity, node_tag(remote));
+                    index = cells;
+                }
                 while (index < cells) {
                     cell portal_low = allocate_lowering_temp();
                     cell portal_high = allocate_lowering_temp();
@@ -1087,6 +1092,14 @@ void lower_ast_statement(NodeId statement) {
                 cell offset_low = allocate_lowering_temp();
                 cell offset_high = allocate_lowering_temp();
                 lower_dynamic_offset(left, offset_low, offset_high);
+                WideValue capacity = dynamic_region_cells(left);
+                if (lowering_batch_load && aggregate_cells == 3 && node_tag(left) == RESOLVED_GLOBAL_DYNAMIC
+                    && capacity.mid != 0 && capacity.high == 0) {
+                    append_dynamic_portal(IR_ARRAY_STORE_THREE, snapshot, left, offset_low, offset_high);
+                    release_lowering_temp(offset_low);
+                    release_lowering_temp(snapshot);
+                    return;
+                }
                 while (index < aggregate_cells) {
                     cell portal_low = allocate_lowering_temp();
                     cell portal_high = allocate_lowering_temp();

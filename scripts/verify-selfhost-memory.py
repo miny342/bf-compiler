@@ -49,7 +49,7 @@ def main():
                     count = lambda log: int(re.search(rb'(?m)^executed_rle_instructions=(\d+)$', log)[1])
                     assert count(native.stderr) == count(plain.stderr), (name, 'RLE counter')
             print(name + ': native/RLE output and counters matched', flush=True)
-            if args.public_cir and name in ['page', 'order', 'static']:
+            if args.public_cir and name in ['page', 'store-only', 'order', 'static']:
                 driver = work / 'cir-driver.bfc'
                 driver.write_bytes(run([str(ROOT / 'scripts/concat-stage2-compiler.sh'), 'cir']).stdout)
                 wire = work / (name + '.cir')
@@ -67,6 +67,15 @@ def main():
               [b''.join(bytes([1,p,s,v,(v+1)%256,(v+2)%256]) for p in [0,1,2]
                         for s in [0,1,15,16,253,254,255] if p<2 or s<=253
                         for v in [0,1,127,255])+b'\0'])
+        check('store-only', '''cell head;cell[3][256] g;cell tail;
+        void main(){head=71;tail=72;while(input()){cell p=input();cell s=input();
+          cell[3] b;b[0]=input();b[1]=input();b[2]=input();
+          store(g[p][s],b);output(b[0]);output(b[1]);output(b[2]);
+          output(g[p][s]);cell t=s+1;cell q=p;if(t==0){q+=1;}output(g[q][t]);
+          t+=1;if(t==0){q+=1;}output(g[q][t]);output(head);output(tail);}}''',
+              [b''.join(bytes([1,p,s,v,(v+1)%256,(v+2)%256]) for p in [0,1,2]
+                        for s in [0,1,15,16,253,254,255] if p<2 or s<=253
+                        for v in [255,0,127,1])+b'\0'])
         check('static', '''cell[3][256] g;macro read(b,p){load(b,p,3);}
         void main(){cell[2][4] b;b[1][0]=41;b[1][1]=42;b[1][2]=43;b[1][3]=99;
           g[2][0]=81;g[2][1]=82;store(g[0][255],b[1],3);read!(b[0],g[0][255]);
@@ -102,10 +111,11 @@ def main():
         minimal += section('cell arena_cell_read(', 'void reset_ast_arena(')
         minimal += section('NodeId arena_node_read(', 'NodeId node_name(')
         minimal += """void main(){cell mode=input();while(mode){NodeId id;id.bank=input();id.page=input();id.slot=input();
-            NodeId p=id;if(mode==1){arena_cell_write(p,0);arena_advance_in_place!(p,1);
-            arena_cell_write(p,255);arena_advance_in_place!(p,1);arena_cell_write(p,127);}
+            NodeId value;value.page=0;value.slot=255;value.bank=127;
+            if(mode==1){arena_node_write(id,0,value);}
             NodeId r=arena_node_read(id,0);output(r.page);output(r.slot);output(r.bank);
-            output(id.bank);output(id.page);output(id.slot);mode=input();}}"""
+            output(id.bank);output(id.page);output(id.slot);
+            output(value.page);output(value.slot);output(value.bank);mode=input();}}"""
         data = b''.join(bytes([1,b,p,s]) for b in range(16) for p in [0,254]
                         for s in [0,15,16,253,254,255] if b<15 or p<254 or s<=253) + b'\0'
         check('arena-banks', minimal, [data, bytes([2,15,254,254,0])])

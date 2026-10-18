@@ -834,7 +834,7 @@ startはglobalの多次元cell配列を最終cellまで添字指定したplace�
 範囲内に収まることを保証する。bank分割はarena helper側の仕事であり、別globalへはみ出さない。
 loadはstartの添字を左から右へ一度評価してからbufferを更新する。
 storeはbufferをsnapshotしてからstartの添字を左から右へ一度評価する。
-既知の開始位置は静的copyへ落とせる。3セルloadの要求共有はbackend最適化であり、意味規則ではない。
+既知の開始位置は静的copyへ落とせる。3セルload/storeの要求共有はbackend最適化であり、意味規則ではない。
 selfhostのbuffer幅は通常のlocal/frame容量制限にも従う。
 
 ### `abort`

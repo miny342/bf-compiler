@@ -146,3 +146,70 @@ fn node_next_loads_a_span_across_pages_and_banks_without_mutating_its_caller() {
         check(&program, bf.as_bytes(), &[2, 15, 254, slot, 0], b"BP");
     }
 }
+
+#[test]
+fn node_set_next_stores_a_span_preserving_its_caller_and_source() {
+    let source = include_str!("../../../../selfhost/stage2/compiler/06_arena.bfc");
+    let declarations = source.split_once("WideValue wide_from_cell(").unwrap().0;
+    let globals_start = source.find("cell[255][256] arena_cells_0;").unwrap();
+    let globals_end = source[globals_start..].find("NodeId arena_next;").unwrap() + globals_start;
+    let advance_start = source.find("macro arena_advance_in_place(").unwrap();
+    let advance_end = source[advance_start..].find("\ncell arena_read(").unwrap() + advance_start;
+    let io_start = source.find("cell arena_cell_read(").unwrap();
+    let io_end = source[io_start..].find("void reset_ast_arena(").unwrap() + io_start;
+    let helper_start = source.find("NodeId arena_node_read(").unwrap();
+    let helper_end = source[helper_start..].find("NodeId node_name(").unwrap() + helper_start;
+    let next_start = source.find("void node_set_next(").unwrap();
+    let next_end = source[next_start..]
+        .find("\ncell token_matches_name(")
+        .unwrap()
+        + next_start;
+    let fixture = format!(
+        "{declarations}
+        void fail(cell a,cell b){{output(a);output(b);abort();}}
+        {} {} {} {} {}
+        void main(){{cell mode=input();while(mode){{NodeId id;id.bank=input();id.page=input();id.slot=input();
+            NodeId value;value.page=0;value.slot=255;value.bank=127;
+            node_set_next(id,value);
+            output(value.page);output(value.slot);output(value.bank);
+            output(id.bank);output(id.page);output(id.slot);
+            NodeId cursor=arena_advance(id,1);output(arena_cell_read(cursor));
+            cursor=arena_advance(cursor,1);output(arena_cell_read(cursor));
+            cursor=arena_advance(cursor,1);output(arena_cell_read(cursor));mode=input();
+        }}}}",
+        &source[globals_start..globals_end],
+        &source[advance_start..advance_end],
+        &source[io_start..io_end],
+        &source[helper_start..helper_end],
+        &source[next_start..next_end]
+    );
+    let program = bfc::lower_source(&fixture).unwrap();
+    let bf = bfc::lower_continuations_with_codegen_options(
+        &program,
+        bfc::AbiCodegenOptions {
+            unlimited_tape: true,
+            nibble_transfer: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .to_source();
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for bank in 0..16u8 {
+        for page in [0, 254u8] {
+            for slot in [0, 1, 15, 16, 252, 253, 254, 255u8] {
+                if bank == 15 && page == 254 && slot > 252 {
+                    continue;
+                }
+                input.extend([1, bank, page, slot]);
+                expected.extend([0, 255, 127, bank, page, slot, 0, 255, 127]);
+            }
+        }
+    }
+    input.push(0);
+    check(&program, bf.as_bytes(), &input, &expected);
+    for slot in [253, 254, 255u8] {
+        check(&program, bf.as_bytes(), &[2, 15, 254, slot, 0], b"BP");
+    }
+}

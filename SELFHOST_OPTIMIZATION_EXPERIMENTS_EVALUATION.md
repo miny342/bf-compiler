@@ -655,3 +655,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-17: selfhostの17ページ以上のglobal portalでoffset highも既存nibble flag内の2 digit搬送へ。既存scratchを再利用しheader/frame増なし、16ページ以下・validity/carryはbyteを維持。既存nibble版比自己入力RLE−12.455%／圧縮BF＋0.295%、native op＋18.238%のためflag既定OFFを維持。両mode固定点・public CIR・4096/4097境界確認。評価: optimize_logs/SELFHOST_PORTAL_HIGH_NIBBLE_EVALUATION_20261017.md。
 
 2026-10-19: Rust/selfhostへload/store専用文を追加し、node_name/a/b/c/nextの連続3セルreadを共有portal一要求へ。固定化・通常frame拡張なし、page headerに返却buffer3セルだけ追加。自己入力bit+nibbleは新backend対照1498.38億→1296.99億RLE（−13.441%）、native op−14.992%、BF＋2.015%；byteもRLE−15.130%。4構成固定点・bank/page境界・公開CIR・native/RLE counter・16bit PCを確認。評価: optimize_logs/SELFHOST_SPAN_LOAD_EVALUATION_20261019.md。
+
+2026-10-19: selfhostの3セルstoreも共有accessor一要求へまとめ、node_set_name/a/b/c/nextを共通arena_node_writeへ。load bufferを共用してframe/header追加なし、bank末尾はscalar分割。追加source費用込みで前read版から自己入力bit+nibble1296.99億→1258.67億RLE（−2.955%）／byte2441.69億→2365.34億（−3.127%）、native opも減。圧縮BF＋3.68%／＋4.14%、展開BF＋28.44%／＋24.79%（uncompressed生成時間未測定）。全4設定回帰・4 compiler固定点・CIR・全16bank・16bit PC・586 testsを確認。評価: optimize_logs/SELFHOST_SPAN_STORE_EVALUATION_20261019.md。
