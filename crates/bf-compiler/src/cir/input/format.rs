@@ -386,12 +386,6 @@ impl SelfhostCirProgram {
             ));
         }
         for function in &self.functions {
-            if function.frame_cells == 0 {
-                return Err(SelfhostCirError::Invalid(format!(
-                    "function {} has an empty frame",
-                    function.id
-                )));
-            }
             let Some(entry) = continuations.get(&function.entry) else {
                 return Err(SelfhostCirError::Invalid(format!(
                     "function {} has unknown entry {}",

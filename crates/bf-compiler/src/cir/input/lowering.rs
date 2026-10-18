@@ -830,6 +830,85 @@ mod tests {
     }
 
     #[test]
+    fn zero_local_void_frames_round_trip_call_and_return() {
+        let program = SelfhostCirProgram::new(
+            0,
+            0,
+            vec![
+                SelfhostCirFunction {
+                    id: 0,
+                    entry: 1,
+                    frame_cells: 0,
+                    return_type: SelfhostCirReturnType::Void,
+                    parameters: vec![],
+                },
+                SelfhostCirFunction {
+                    id: 1,
+                    entry: 3,
+                    frame_cells: 0,
+                    return_type: SelfhostCirReturnType::Void,
+                    parameters: vec![],
+                },
+            ],
+            vec![
+                SelfhostCirContinuation {
+                    id: 1,
+                    function: 0,
+                    instructions: vec![],
+                    terminator: SelfhostCirTerminator::Call {
+                        callee: 1,
+                        arguments: vec![],
+                        return_to: 2,
+                    },
+                },
+                SelfhostCirContinuation {
+                    id: 2,
+                    function: 0,
+                    instructions: vec![],
+                    terminator: SelfhostCirTerminator::Halt,
+                },
+                SelfhostCirContinuation {
+                    id: 3,
+                    function: 1,
+                    instructions: vec![],
+                    terminator: SelfhostCirTerminator::ReturnVoid,
+                },
+            ],
+        )
+        .unwrap();
+        let decoded = SelfhostCirProgram::decode(&program.encode().unwrap()).unwrap();
+        assert_eq!(decoded, program);
+        assert!(run(&decoded).is_empty());
+        let lowered = lower_selfhost_cir(&decoded).unwrap();
+        for bit_pc in [false, true] {
+            let bf = crate::lower_continuations_with_codegen_options(
+                &lowered,
+                crate::AbiCodegenOptions {
+                    bit_pc,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                bf_interpreter::run(bf.to_source().as_bytes(), &[])
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let mut invalid = decoded.clone();
+        invalid.continuations[0]
+            .instructions
+            .push(SelfhostCirInstruction::Input { destination: 0 });
+        assert!(invalid.validate().is_err());
+        let mut invalid = decoded;
+        invalid.functions[1].parameters.push(SelfhostCirParameter {
+            destination: 0,
+            cells: 1,
+        });
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
     fn global_offset_forwarding_preserves_binary_cir_snapshots_and_consumption() {
         use SelfhostCirInstruction as I;
         for live in [false, true] {
