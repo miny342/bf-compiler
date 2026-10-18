@@ -409,6 +409,12 @@ fn inline_with_selection(
             })
             .collect();
     }
+    let explicit_fixed = cleaned
+        .functions()
+        .iter()
+        .filter(|f| f.fixed_context())
+        .map(|f| f.id())
+        .collect::<HashSet<_>>();
     let mut skipped = HashSet::new();
     loop {
         let reachable = graph.reachable(cleaned.main());
@@ -417,6 +423,7 @@ fn inline_with_selection(
             .iter()
             .filter(|c| reachable.contains(&c.id()) && !skipped.contains(&c.id()))
             .filter_map(|c| c.terminator().callee().map(|callee| (c.id(), callee)))
+            .filter(|&(_, callee)| !explicit_fixed.contains(&callee))
             .filter(|&(_, callee)| !is_closed || eligible.contains(&callee))
             .min_by_key(|&(site, callee)| (ranks[&callee], site));
         let Some((site, callee)) = candidate else {

@@ -199,6 +199,7 @@ pub(crate) struct HirLocal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HirFunction {
+    pub(crate) fixed: bool,
     pub(crate) id: FunctionId,
     pub(crate) name: String,
     pub(crate) offset: usize,

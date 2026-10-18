@@ -19,11 +19,14 @@ cell needs_array_portal(NodeId instruction) {
 // Allocate a resume immediately after its request, preserving function ranges.
 // IDs are assigned again only after all splices and accessor reservation.
 void split_portal_instruction(NodeId continuation, NodeId previous, NodeId instruction) {
-    NodeId resume = allocate_cells(CONTINUATION_CELLS);
+    NodeId resume = allocate_cells(continuation_cells());
     cell field;
     while (field < FIELD_DISPATCH_LOW) {
         arena_write(resume, field, arena_read(continuation, field));
         field += 1;
+    }
+    if (parser_has_fixed) {
+        write_context(resume, FIELD_CONTEXT, read_context(continuation, FIELD_CONTEXT));
     }
     node_set_next(continuation, resume);
     if (node_equals(last_continuation, continuation)) {
@@ -73,7 +76,7 @@ void prepare_array_portals() {
     NodeId tail;
     cell kind = IR_ARRAY_LOAD;
     while (kind <= IR_ARRAY_SUBTRACT) {
-        NodeId accessor = allocate_cells(CONTINUATION_CELLS);
+        NodeId accessor = allocate_cells(continuation_cells());
         arena_write(accessor, FIELD_KIND, NODE_CONTINUATION);
         node_set_tag(accessor, TERM_PORTAL_ACCESSOR);
         node_set_value(accessor, kind);
@@ -105,6 +108,7 @@ WideValue physical_static_cells() {
         }
         rounded = physical_page_origin(rounded);
     }
+    rounded = wide_add(rounded, stage8_fixed_cells);
     // Shared scratch sits outside user payload and page protocol headers.
     // It is zero at helper boundaries and never changes logical CIR addresses.
     if (NIBBLE_BF_TRANSFER) {

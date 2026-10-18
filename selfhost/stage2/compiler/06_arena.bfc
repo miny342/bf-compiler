@@ -26,6 +26,13 @@ const cell FIELD_C_SLOT = 16;
 const cell FIELD_C_BANK = 17;
 const cell FIELD_DISPATCH_LOW = 18;
 const cell FIELD_DISPATCH_HIGH = 19;
+// Function attribute byte survives macro expansion and descriptor replacement.
+const cell FIELD_FUNCTION_ATTRIBUTES = 18;
+// Descriptor fields: B_SLOT is DFS state, NEXT holds anchor-relative location.
+const cell FIELD_FIXED_STATE = 10;
+const cell FIELD_CONTEXT = 20;
+const cell FIELD_FIXED_SOURCE = 23;
+const cell FIELD_FIXED_CELLS = 26;
 
 struct NodeId {
     cell bank;
@@ -453,7 +460,8 @@ cell node_cell_count(cell kind) {
     if (kind == NODE_PARAMETER || kind == NODE_DECLARATION) {
         return 16;
     }
-    if (kind == NODE_FUNCTION || kind == NODE_IF_STATEMENT
+    if (kind == NODE_FUNCTION) { return 19; }
+    if (kind == NODE_IF_STATEMENT
         || kind == NODE_TYPE) {
         return 18;
     }

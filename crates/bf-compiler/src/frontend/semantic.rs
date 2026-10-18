@@ -974,6 +974,7 @@ impl<'a> FunctionAnalyzer<'a> {
             });
         }
         Ok(HirFunction {
+            fixed: function.fixed,
             id,
             name: function.name.text.clone(),
             offset: function.name.offset,

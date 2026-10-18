@@ -352,6 +352,8 @@ pub enum FrameInstruction {
 /// Static metadata needed to enter and validate a function.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FunctionDescriptor {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    fixed: bool,
     id: FunctionId,
     parameter_locations: Vec<ParameterLocation>,
     scalar_parameters: Vec<FrameSlot>,
@@ -386,6 +388,7 @@ impl FunctionDescriptor {
             return_type,
             entry,
             name: None,
+            fixed: false,
         }
     }
 
@@ -419,6 +422,7 @@ impl FunctionDescriptor {
             return_type,
             entry,
             name: None,
+            fixed: false,
         }
     }
 
@@ -505,6 +509,15 @@ impl FunctionDescriptor {
 
     pub(crate) fn with_entry(mut self, entry: ContinuationId) -> Self {
         self.entry = entry;
+        self
+    }
+
+    pub const fn fixed_context(&self) -> bool {
+        self.fixed
+    }
+
+    pub(crate) fn with_fixed_context(mut self, fixed: bool) -> Self {
+        self.fixed = fixed;
         self
     }
 

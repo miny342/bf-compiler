@@ -119,7 +119,8 @@ pub fn lower_selfhost_cir_with_options(
                     },
                 },
                 continuation_id(function.entry)?,
-            ))
+            )
+            .with_fixed_context(source.fixed_functions.contains(&function.id)))
         })
         .collect::<Result<Vec<_>, SelfhostCirLoweringError>>()?;
 
@@ -176,6 +177,8 @@ pub fn lower_selfhost_cir_with_options(
         functions,
         continuations,
     )?;
+    crate::cir::analysis::call_graph::requested_fixed_functions(&lowered)
+        .map_err(SelfhostCirLoweringError::Invalid)?;
     Ok(crate::cir::optimizer::optimize_continuations_with_options(
         &lowered, options,
     )?)

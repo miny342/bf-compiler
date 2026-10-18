@@ -5,6 +5,7 @@ const cell CIR_RECORD_FUNCTION = 1;
 const cell CIR_RECORD_CONTINUATION = 2;
 const cell CIR_RECORD_INSTRUCTION = 3;
 const cell CIR_RECORD_TERMINATOR = 4;
+const cell CIR_RECORD_FIXED = 5;
 const cell CIR_RECORD_END = 0xff;
 
 void emit_cir_u16(cell low, cell high) {
@@ -86,6 +87,10 @@ void emit_cir_function(NodeId function) {
             compiler_output!(1);
         }
         parameter = node_next(parameter);
+    }
+    if (arena_read(function, FIELD_FUNCTION_ATTRIBUTES)) {
+        compiler_output!(CIR_RECORD_FIXED);
+        emit_cir_u16(id.slot, id.page);
     }
 }
 

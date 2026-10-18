@@ -27,6 +27,7 @@ const cell ARRAY_LENGTH_CONSTANT = 2;
 
 // Set while parsing a function body, including nested blocks and conditions.
 cell parser_body_has_macro;
+cell parser_has_fixed;
 
 void append_ast_type(NodeId ty) {
     if (node_is_null(first_type)) {
@@ -916,19 +917,41 @@ void parse_ast_struct_definition() {
 }
 
 void parse_ast_top_level_item() {
+    cell fixed;
+    while (token_kind == TokenKind::Identifier && token_is_attribute()) {
+        next_token();
+        consume(TokenKind::LeftParen);
+        cell more = 1;
+        while (more) {
+            if (token_kind != TokenKind::Identifier || !token_is_fixed() || fixed) {
+                fail('J', 'F');
+            }
+            fixed = 1;
+            next_token();
+            if (token_kind == TokenKind::Comma) { next_token(); }
+            else { more = 0; }
+        }
+        consume(TokenKind::RightParen);
+    }
+    if (fixed) { parser_has_fixed = 1; }
+
     if (token_kind == TokenKind::Identifier && token_is_macro()) {
+        if (fixed) { fail('J', 'G'); }
         parse_ast_macro_definition();
         return;
     }
     if (token_kind == TokenKind::Identifier && token_is_const()) {
+        if (fixed) { fail('J', 'G'); }
         parse_ast_constant_definition();
         return;
     }
     if (token_kind == TokenKind::Identifier && token_is_enum()) {
+        if (fixed) { fail('J', 'G'); }
         parse_ast_enum_definition();
         return;
     }
     if (token_kind == TokenKind::Identifier && token_is_struct()) {
+        if (fixed) { fail('J', 'G'); }
         parse_ast_struct_definition();
         return;
     }
@@ -943,12 +966,13 @@ void parse_ast_top_level_item() {
         if (node_equals(value_type, inferred_type)) {
             fail('D', 'E');
         }
-        append_ast_function(
-            parse_ast_function_after_name(value_type, name)
-        );
+        NodeId function = parse_ast_function_after_name(value_type, name);
+        if (fixed) { arena_write(function, FIELD_FUNCTION_ATTRIBUTES, 1); }
+        append_ast_function(function);
         return;
     }
 
+    if (fixed) { fail('J', 'G'); }
     if (node_equals(value_type, void_type)) {
         fail('D', 'F');
     }
@@ -964,6 +988,7 @@ void parse_ast_top_level_item() {
 }
 
 void parse_ast_program() {
+    parser_has_fixed = 0;
     reset_ast_arena();
     read_character();
     next_token();

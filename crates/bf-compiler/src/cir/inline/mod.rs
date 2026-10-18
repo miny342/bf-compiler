@@ -89,7 +89,8 @@ fn descriptor(
         outbox,
         original.return_type(),
         original.entry(),
-    );
+    )
+    .with_fixed_context(original.fixed_context());
     match original.name() {
         Some(name) => rebuilt.with_name(name),
         None => rebuilt,

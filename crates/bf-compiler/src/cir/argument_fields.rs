@@ -61,7 +61,8 @@ pub(crate) fn expand(
                 f.outbox_cells(),
                 f.return_type(),
                 f.entry(),
-            );
+            )
+            .with_fixed_context(f.fixed_context());
             if let Some(name) = f.name() {
                 descriptor.with_name(name)
             } else {

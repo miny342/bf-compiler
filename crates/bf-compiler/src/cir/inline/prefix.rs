@@ -313,7 +313,8 @@ pub(crate) fn hoist_prefixes(
             function.outbox_cells(),
             function.return_type(),
             function.entry(),
-        );
+        )
+        .with_fixed_context(function.fixed_context());
         let descriptor = graph
             .functions
             .iter_mut()

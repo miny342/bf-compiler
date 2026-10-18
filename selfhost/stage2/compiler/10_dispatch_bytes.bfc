@@ -194,3 +194,8 @@ cell emit_dispatch_program(cell position) {
     compiler_output!(']');
     return position;
 }
+
+cell dispatch_persistent_offset(cell slot) { return slot; }
+cell emit_raw_move(cell position, cell destination) { return emit_move_to(position, destination); }
+cell emit_packet_one(cell position, cell destination) { return emit_add_constant(position, destination, 1); }
+cell emit_pc_bits(cell position, cell base, NodeId id) { return emit_initial_pc(position, id); }

@@ -18,6 +18,7 @@ const RECORD_FUNCTION: u8 = 1;
 const RECORD_CONTINUATION: u8 = 2;
 const RECORD_INSTRUCTION: u8 = 3;
 const RECORD_TERMINATOR: u8 = 4;
+const RECORD_FIXED: u8 = 5;
 const RECORD_END: u8 = 0xff;
 const MAX_U24: u32 = 0x00ff_ffff;
 
@@ -196,6 +197,7 @@ pub struct SelfhostCirContinuation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfhostCirProgram {
+    pub fixed_functions: Vec<u16>,
     pub static_cells: u32,
     pub main_function: u16,
     pub functions: Vec<SelfhostCirFunction>,
@@ -210,6 +212,7 @@ impl SelfhostCirProgram {
         continuations: Vec<SelfhostCirContinuation>,
     ) -> Result<Self, SelfhostCirError> {
         let program = Self {
+            fixed_functions: Vec::new(),
             static_cells,
             main_function,
             functions,
@@ -217,6 +220,12 @@ impl SelfhostCirProgram {
         };
         program.validate()?;
         Ok(program)
+    }
+
+    pub fn with_fixed_functions(mut self, functions: Vec<u16>) -> Result<Self, SelfhostCirError> {
+        self.fixed_functions = functions;
+        self.validate()?;
+        Ok(self)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, SelfhostCirError> {
@@ -231,7 +240,11 @@ impl SelfhostCirProgram {
                 )
             })
         });
-        output.extend_from_slice(if local_control { MAGIC_V2 } else { MAGIC });
+        output.extend_from_slice(if local_control || !self.fixed_functions.is_empty() {
+            MAGIC_V2
+        } else {
+            MAGIC
+        });
         push_u24(&mut output, self.static_cells)?;
         push_u16(&mut output, self.main_function);
         for function in &self.functions {
@@ -253,6 +266,10 @@ impl SelfhostCirProgram {
             for parameter in &function.parameters {
                 output.extend_from_slice(&[parameter.destination, parameter.cells]);
             }
+        }
+        for &function in &self.fixed_functions {
+            output.push(RECORD_FIXED);
+            push_u16(&mut output, function);
         }
         for continuation in &self.continuations {
             output.push(RECORD_CONTINUATION);
@@ -278,6 +295,7 @@ impl SelfhostCirProgram {
         };
         let static_cells = input.u24()?;
         let main_function = input.u16()?;
+        let mut fixed_functions = Vec::new();
         let mut functions = Vec::new();
         let mut continuations: Vec<SelfhostCirContinuation> = Vec::new();
         let mut current: Option<(u16, u16, Vec<SelfhostCirInstruction>)> = None;
@@ -315,6 +333,14 @@ impl SelfhostCirProgram {
                         parameters,
                     });
                 }
+                RECORD_FIXED => {
+                    if version != 2 || current.is_some() {
+                        return Err(
+                            input.error("fixed attribute requires a version-2 declaration record")
+                        );
+                    }
+                    fixed_functions.push(input.u16()?);
+                }
                 RECORD_CONTINUATION => {
                     if current.is_some() {
                         return Err(input.error("continuation has no terminator"));
@@ -350,7 +376,8 @@ impl SelfhostCirProgram {
                 _ => return Err(input.error(format!("unknown CIR record tag {tag}"))),
             }
         }
-        Self::new(static_cells, main_function, functions, continuations)
+        Self::new(static_cells, main_function, functions, continuations)?
+            .with_fixed_functions(fixed_functions)
     }
 
     pub fn validate(&self) -> Result<(), SelfhostCirError> {
@@ -366,6 +393,14 @@ impl SelfhostCirProgram {
             .collect::<HashMap<_, _>>();
         if functions.len() != self.functions.len() {
             return Err(SelfhostCirError::Invalid("duplicate function ID".into()));
+        }
+        let mut fixed = HashSet::new();
+        for &id in &self.fixed_functions {
+            if !functions.contains_key(&id) || !fixed.insert(id) {
+                return Err(SelfhostCirError::Invalid(
+                    "unknown or duplicate fixed function ID".into(),
+                ));
+            }
         }
         if !functions.contains_key(&self.main_function) {
             return Err(SelfhostCirError::Invalid("unknown main function".into()));
@@ -1219,5 +1254,21 @@ mod tests {
         };
         *cells = 0x0204;
         assert!(program.validate().is_err());
+    }
+    #[test]
+    fn fixed_attributes_round_trip_and_reach_the_allocated_backend() {
+        let p = sample_program().with_fixed_functions(vec![7]).unwrap();
+        let encoded = p.encode().unwrap();
+        assert!(encoded.starts_with(MAGIC_V2));
+        assert_eq!(SelfhostCirProgram::decode(&encoded).unwrap(), p);
+        let lowered = crate::cir::input::lowering::lower_selfhost_cir(&p).unwrap();
+        assert!(
+            lowered
+                .function(crate::cir::ir::FunctionId::new(7))
+                .unwrap()
+                .fixed_context()
+        );
+        assert!(sample_program().with_fixed_functions(vec![7, 7]).is_err());
+        assert!(sample_program().with_fixed_functions(vec![999]).is_err());
     }
 }

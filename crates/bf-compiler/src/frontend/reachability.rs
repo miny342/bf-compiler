@@ -124,6 +124,43 @@ pub(crate) fn visit_statement_calls(statement: &HirStatement, visit: &mut impl F
     }
 }
 
+/// Check explicit placement requests even for otherwise unreachable functions.
+pub(crate) fn validate_fixed(program: &HirProgram) -> Result<(), String> {
+    let mut states = vec![0u8; program.functions.len()];
+    for root in program.functions.iter().filter(|f| f.fixed) {
+        let mut pending = vec![(root.id, false)];
+        while let Some((id, expanded)) = pending.pop() {
+            if expanded {
+                states[id.index()] = 2;
+                continue;
+            }
+            match states[id.index()] {
+                1 => {
+                    return Err(format!(
+                        "fixed function graph reaches recursion at {}",
+                        program.functions[id.index()].name
+                    ));
+                }
+                2 => continue,
+                _ => {}
+            }
+            states[id.index()] = 1;
+            pending.push((id, true));
+            visit_statement_calls(&program.functions[id.index()].body, &mut |callee| {
+                pending.push((callee, false))
+            });
+            if id == program.entry {
+                for global in &program.globals {
+                    if let Some(value) = &global.initializer {
+                        visit_expression_calls(value, &mut |callee| pending.push((callee, false)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

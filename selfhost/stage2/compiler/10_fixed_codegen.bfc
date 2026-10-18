@@ -1,0 +1,243 @@
+// Dedicated global contexts. Selection is explicit; descendants are promoted
+// by the small DFS in lowering. No lifetime or frame-overlap analysis.
+WideValue stage8_fixed_cells;
+WideValue stage8_current_fixed;
+
+WideValue context_distance(NodeId value) {
+    WideValue result;
+    result.low = value.slot; result.mid = value.page; result.high = value.bank;
+    return result;
+}
+NodeId distance_context(WideValue value) {
+    NodeId result;
+    result.slot = value.low; result.page = value.mid; result.bank = value.high;
+    return result;
+}
+WideValue fixed_function_distance(NodeId function) {
+    return context_distance(node_next(node_c(function)));
+}
+cell fixed_function(NodeId function) {
+    return BIT_PC_DISPATCH && arena_read(node_c(function), FIELD_FIXED_STATE) == 2;
+}
+
+const cell TERM_FIXED_GATE = 10;
+
+void prepare_fixed_resumes() {
+    if (!parser_has_fixed || !BIT_PC_DISPATCH) { return; }
+    NodeId function = first_function;
+    while (!node_is_null(function)) {
+        arena_write(node_a(node_c(function)), FIELD_FIXED_CELLS, 1);
+        function = node_next(function);
+    }
+    NodeId continuation = first_continuation;
+    while (!node_is_null(continuation)) {
+        cell kind = node_tag(continuation);
+        if (kind == TERM_GOTO || kind == TERM_BRANCH) {
+            arena_write(node_name(continuation), FIELD_FIXED_CELLS, 1);
+            if (kind == TERM_BRANCH) {
+                arena_write(node_b(continuation), FIELD_FIXED_CELLS, 1);
+            }
+        } else if (kind == TERM_CALL) {
+            NodeId resume = node_b(continuation);
+            cell state = arena_read(resume, FIELD_FIXED_CELLS);
+            if (state == 0) { arena_write(resume, FIELD_FIXED_CELLS, 2); }
+            else if (state == 2) { arena_write(resume, FIELD_FIXED_CELLS, 3); }
+        }
+        continuation = node_next(continuation);
+    }
+    continuation = first_continuation;
+    while (!node_is_null(continuation)) {
+        NodeId next = node_next(continuation);
+        if (node_tag(continuation) == TERM_CALL && fixed_function(node_name(continuation))) {
+            NodeId resume = node_b(continuation);
+            if (arena_read(resume, FIELD_FIXED_CELLS) != 2) {
+                // CFG joins can reuse an empty call resume. Keep normal edges
+                // intact and give only this return origin its own entry gate.
+                NodeId gate = allocate_cells(continuation_cells());
+                node_set_tag(gate, TERM_FIXED_GATE);
+                node_set_name(gate, resume);
+                write_context(gate, FIELD_CONTEXT, read_context(continuation, FIELD_CONTEXT));
+                node_set_b(continuation, gate);
+                node_set_next(continuation, gate);
+                node_set_next(gate, next);
+            }
+        }
+        continuation = next;
+    }
+    NodeId id;
+    continuation = first_continuation;
+    while (!node_is_null(continuation)) {
+        id = next_continuation_dispatch_id(id);
+        set_continuation_dispatch_id(continuation, id);
+        continuation = node_next(continuation);
+    }
+}
+
+void plan_fixed_contexts() {
+    stage8_fixed_cells = wide_from_cell(0);
+    stage8_current_fixed = wide_from_cell(0);
+    if (!parser_has_fixed || !BIT_PC_DISPATCH) { return; }
+    WideValue cells = wide_add(wide_from_cell(stage8_frame_cells), wide_from_cell(34));
+    cells = wide_add(cells, wide_from_cell(stage8_outbox_cells));
+    NodeId function = first_function;
+    while (!node_is_null(function)) {
+        if (fixed_function(function)) {
+            stage8_fixed_cells = wide_add(stage8_fixed_cells, cells);
+            WideValue distance = stage8_fixed_cells;
+            if (NIBBLE_BF_TRANSFER) {
+                distance = wide_add(distance, wide_from_cell(NIBBLE_STATIC_CELLS));
+            }
+            node_set_next(node_c(function), distance_context(distance));
+        }
+        function = node_next(function);
+    }
+    NodeId continuation = first_continuation;
+    while (!node_is_null(continuation)) {
+        if (node_tag(continuation) == TERM_CALL) {
+            NodeId callee = node_name(continuation);
+            if (fixed_function(callee)) {
+                NodeId resume = node_b(continuation);
+                write_context(resume, FIELD_FIXED_SOURCE,
+                    distance_context(fixed_function_distance(callee)));
+                arena_write(resume, FIELD_FIXED_CELLS,
+                    arena_read(node_c(callee), FIELD_B_PAGE));
+            }
+        }
+        NodeId owner = read_context(continuation, FIELD_CONTEXT);
+        NodeId location;
+        if (!node_is_null(owner) && fixed_function(owner)) {
+            location = distance_context(fixed_function_distance(owner));
+        }
+        write_context(continuation, FIELD_CONTEXT, location);
+        continuation = node_next(continuation);
+    }
+}
+
+void emit_between_distances(WideValue from, WideValue to) {
+    cell left = from.high < to.high || (from.high == to.high
+        && (from.mid < to.mid || (from.mid == to.mid && from.low < to.low)));
+    if (left) { emit_repeat_wide('<', wide_subtract(to, from)); }
+    else { emit_repeat_wide('>', wide_subtract(from, to)); }
+}
+
+cell emit_fixed_stage_digit(cell position, cell source, WideValue distance, cell amount, cell restore, cell preserve) {
+    position = emit_loop_open(position, source);
+    compiler_output!('-');
+    if (preserve) { position = emit_add_constant(position, restore, amount); }
+    position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    position = emit_add_constant(position, 0, amount);
+    position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
+    return emit_loop_close(position, source);
+}
+
+cell emit_fixed_argument(cell position, cell source, WideValue distance, cell preserve) {
+    // Fixed-to-fixed movement is one RLE move regardless of distance. Only
+    // dynamic crossings pay scans, and benefit from bounded digit counts.
+    if (NIBBLE_BF_TRANSFER && wide_is_zero(stage8_current_fixed)) {
+        position = emit_nibble_split(position, source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+        position = emit_fixed_stage_digit(position, FRAME_SCRATCH_0, distance, 1, source, preserve);
+        return emit_fixed_stage_digit(position, 15, distance, 16, source, preserve);
+    }
+    if (preserve) { position = emit_clear(position, FRAME_RESTORE); }
+    position = emit_loop_open(position, source);
+    compiler_output!('-');
+    position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    position = emit_add_constant(position, 0, 1);
+    position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
+    if (preserve) { position = emit_add_constant(position, FRAME_RESTORE, 1); }
+    position = emit_loop_close(position, source);
+    if (preserve) { position = emit_transfer(position, FRAME_RESTORE, source, 0); }
+    return position;
+}
+
+cell emit_fixed_call(cell position, NodeId continuation) {
+    NodeId callee = node_name(continuation);
+    WideValue distance = fixed_function_distance(callee);
+    NodeId argument = node_c(continuation);
+    while (!node_is_null(argument)) {
+        cell source = node_value(argument);
+        cell target = arena_read(argument, FIELD_B_PAGE);
+        cell preserve = arena_read(argument, FIELD_A_SLOT);
+        cell cells = 1;
+        if (node_tag(argument) == AST_DECLARATION_ARRAY) {
+            cells = arena_read(argument, FIELD_A_PAGE);
+        }
+        cell index;
+        while (index < cells) {
+            WideValue target_distance = wide_subtract(distance,
+                wide_from_cell(dispatch_persistent_offset(physical_frame_slot(target + index))));
+            position = emit_fixed_argument(position,
+                physical_frame_slot(source + index), target_distance, preserve);
+            index += 1;
+        }
+        argument = node_next(argument);
+    }
+    position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    position = emit_add_constant(position, 0, 1);
+    position = emit_pc_bits(position, 1, continuation_dispatch_id(node_b(continuation)));
+    position = emit_raw_move(position, 0);
+    emit_repeat_character('>', stage8_frame_cells);
+    position = emit_packet_one(0, 0);
+    position = emit_pc_bits(position, 1,
+        continuation_dispatch_id(node_a(node_c(callee))));
+    position = emit_raw_move(position, 0);
+    emit_repeat_character('<', stage8_frame_cells);
+    set_dispatch_context!(1);
+    return 0;
+}
+
+cell emit_global_take(cell position, WideValue distance, cell destination) {
+    if (NIBBLE_BF_TRANSFER && wide_is_zero(stage8_current_fixed)) {
+        return emit_global_copy_nibbles(position, distance, destination, stage8_frame_cells, 0);
+    }
+    position = emit_clear(position, destination);
+    position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    compiler_output!('['); compiler_output!('-');
+    position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
+    position = emit_add_constant(position, destination, 1);
+    position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    compiler_output!(']');
+    return emit_global_to_current_distance(position, distance, stage8_frame_cells);
+}
+
+// The consumed incoming packet is the callee's saved resume, not the caller's
+// frontier. Exclusive resumes retain their IDs; shared CFG joins use private
+// entry gates that execute the original body without another dispatch.
+cell emit_fixed_resume(NodeId continuation, WideValue source) {
+    emit_repeat_wide('>', source);
+    cell position = emit_anchor_to_current(0, stage8_frame_cells);
+    set_dispatch_context!(1);
+    cell cells = arena_read(continuation, FIELD_FIXED_CELLS);
+    cell index;
+    while (index < cells) {
+        cell target = physical_frame_slot(stage8_outbox_base + index);
+        WideValue offset = wide_add(wide_from_cell(stage8_frame_cells), wide_from_cell(34));
+        offset = wide_add(offset, wide_from_cell(index));
+        WideValue distance = wide_subtract(source, offset);
+        position = emit_global_take(position, distance, target);
+        index += 1;
+    }
+    return position;
+}
+
+cell emit_fixed_return_payload(cell position, NodeId continuation) {
+    cell forward = arena_read(continuation, FIELD_C_PAGE);
+    cell slot = node_value(continuation);
+    cell cells = 1;
+    if (node_tag(continuation) == TERM_RETURN_ARRAY) {
+        cells = arena_read(continuation, FIELD_NAME_PAGE);
+    } else if (slot == VOID_RETURN_SLOT) { cells = 0; }
+    cell index;
+    while (index < cells) {
+        cell source = physical_frame_slot(slot + index);
+        if (forward) { source = physical_frame_slot(stage8_outbox_base + index); }
+        // Keep return values beyond both dispatcher zero windows. Ordinary
+        // locals/outbox can then be cleared before exposing the saved PC.
+        WideValue offset = wide_add(wide_from_cell(stage8_frame_cells), wide_from_cell(34));
+        offset = wide_add(offset, wide_from_cell(index));
+        WideValue distance = wide_subtract(stage8_current_fixed, offset);
+        position = emit_fixed_stage_digit(position, source, distance, 1, 0, 0);
+        index += 1;
+    }
+    return position;
+}

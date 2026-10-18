@@ -41,12 +41,41 @@ impl Parser {
             _ => {}
         }
 
+        let mut fixed = false;
+        while self.at(&TokenKind::Attribute) {
+            self.advance();
+            self.expect(TokenKind::LeftParen, "expected '(' after attribute")?;
+            loop {
+                let attribute = self.parse_name("expected an attribute name")?;
+                match attribute.text.as_str() {
+                    "fixed" if !fixed => fixed = true,
+                    "fixed" => {
+                        return Err(FrontendError::at(
+                            attribute.offset,
+                            "duplicate fixed attribute",
+                        ));
+                    }
+                    _ => return Err(FrontendError::at(attribute.offset, "unknown attribute")),
+                }
+                if !self.at(&TokenKind::Comma) {
+                    break;
+                }
+                self.advance();
+            }
+            self.expect(TokenKind::RightParen, "expected ')' after attributes")?;
+        }
         let ty = self.parse_type(true, true)?;
         let name = self.parse_name("expected a global variable or function name")?;
         if self.at(&TokenKind::LeftParen) {
             return self
-                .parse_function_after_name(ty, name)
+                .parse_function_after_name(ty, name, fixed)
                 .map(TopLevelItem::Function);
+        }
+        if fixed {
+            return Err(FrontendError::at(
+                name.offset,
+                "fixed applies only to functions",
+            ));
         }
         if matches!(ty, Type::Void) {
             return Err(FrontendError::at(
@@ -156,6 +185,7 @@ impl Parser {
         &mut self,
         return_type: Type,
         name: Name,
+        fixed: bool,
     ) -> Result<Function, FrontendError> {
         if matches!(return_type, Type::InferredCellArray) {
             return Err(FrontendError::at(
@@ -179,6 +209,7 @@ impl Parser {
         self.expect(TokenKind::RightParen, "expected ')' after parameters")?;
         let body = self.parse_block()?;
         Ok(Function {
+            fixed,
             return_type,
             name,
             parameters,

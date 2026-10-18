@@ -3,3 +3,6 @@
 mod globals_and_arrays;
 #[path = "language/types_and_macros.rs"]
 mod types_and_macros;
+
+#[path = "language/attributes.rs"]
+mod attributes;

@@ -91,8 +91,29 @@ NodeId next_continuation_dispatch_id(NodeId previous) {
     return result;
 }
 
+cell continuation_cells() {
+    if (parser_has_fixed) { return 27; }
+    return CONTINUATION_CELLS;
+}
+
+NodeId read_context(NodeId id, cell field) {
+    NodeId result;
+    result.page = arena_read(id, field);
+    result.slot = arena_read(id, field + 1);
+    result.bank = arena_read(id, field + 2);
+    return result;
+}
+void write_context(NodeId id, cell field, NodeId value) {
+    arena_write(id, field, value.page);
+    arena_write(id, field + 1, value.slot);
+    arena_write(id, field + 2, value.bank);
+}
+
 NodeId new_continuation() {
-    NodeId result = allocate_cells(CONTINUATION_CELLS);
+    NodeId result = allocate_cells(continuation_cells());
+    if (parser_has_fixed) {
+        write_context(result, FIELD_CONTEXT, lowering_current_function);
+    }
     arena_write(result, FIELD_KIND, NODE_CONTINUATION);
     NodeId previous = last_continuation;
     NodeId dispatch_id;
@@ -1286,6 +1307,28 @@ void lower_global_initializers() {
     }
 }
 
+// Mark a closed callee graph once. A gray node proves forbidden reentry.
+void visit_fixed_function(NodeId function) {
+    NodeId descriptor = node_c(function);
+    cell state = arena_read(descriptor, FIELD_FIXED_STATE);
+    if (state == 1) { fail('J', 'R'); }
+    if (state == 2) { return; }
+    arena_write(descriptor, FIELD_FIXED_STATE, 1);
+    NodeId continuation = node_a(descriptor);
+    cell more = 1;
+    while (more && !node_is_null(continuation)) {
+        if (!node_equals(read_context(continuation, FIELD_CONTEXT), function)) {
+            more = 0;
+        } else {
+            if (node_tag(continuation) == TERM_CALL) {
+                visit_fixed_function(node_name(continuation));
+            }
+            continuation = node_next(continuation);
+        }
+    }
+    arena_write(descriptor, FIELD_FIXED_STATE, 2);
+}
+
 void lower_ast_program() {
     first_continuation = null_node();
     last_continuation = null_node();
@@ -1312,5 +1355,14 @@ void lower_ast_program() {
         }
         node_set_value(descriptor, lowering_temp_max);
         function = node_next(function);
+    }
+    if (parser_has_fixed) {
+        function = first_function;
+        while (!node_is_null(function)) {
+            if (arena_read(function, FIELD_FUNCTION_ATTRIBUTES)) {
+                visit_fixed_function(function);
+            }
+            function = node_next(function);
+        }
     }
 }

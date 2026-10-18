@@ -13,6 +13,53 @@ fn call_edges(program: &ContinuationProgram) -> HashMap<FunctionId, Vec<Function
     edges
 }
 
+/// Explicit fixed roots require a closed acyclic descendant graph.
+pub(crate) fn requested_fixed_functions(
+    program: &ContinuationProgram,
+) -> Result<HashSet<FunctionId>, String> {
+    let roots = program
+        .functions()
+        .iter()
+        .filter(|f| f.fixed_context())
+        .map(|f| f.id())
+        .collect::<Vec<_>>();
+    if roots.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let edges = call_edges(program);
+    let mut states = HashMap::<FunctionId, u8>::new();
+    for root in roots {
+        let mut pending = vec![(root, false)];
+        while let Some((id, expanded)) = pending.pop() {
+            if expanded {
+                states.insert(id, 2);
+                continue;
+            }
+            match states.get(&id) {
+                Some(1) => {
+                    return Err(format!(
+                        "fixed function graph reaches recursion at function {}",
+                        id.index()
+                    ));
+                }
+                Some(2) => continue,
+                _ => {}
+            }
+            states.insert(id, 1);
+            pending.push((id, true));
+            pending.extend(
+                edges
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .map(|&callee| (callee, false)),
+            );
+        }
+    }
+    Ok(states.into_keys().collect())
+}
+
 /// Functions that reach any seed, including the seeds themselves.
 fn callers_of(
     edges: &HashMap<FunctionId, Vec<FunctionId>>,
@@ -73,6 +120,8 @@ pub(crate) fn global_context_functions(program: &ContinuationProgram) -> HashSet
             }
         }
     }
+    // Frontend and binary-CIR adapters validate explicit requests before codegen.
+    selected.extend(requested_fixed_functions(program).unwrap_or_default());
     selected
 }
 

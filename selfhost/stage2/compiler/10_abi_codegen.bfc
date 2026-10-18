@@ -209,6 +209,11 @@ cell emit_previous_context(cell position, cell frame_cells) {
 // frame stride to the left of the root, so a scan reaches static storage from
 // any recursion depth without materializing a pointer in a language cell.
 cell emit_current_to_anchor(cell position, cell frame_cells) {
+    if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)) {
+        position = emit_move_to(position, 0);
+        emit_repeat_wide('>', stage8_current_fixed);
+        return 0;
+    }
     position = emit_move_to(position, FRAME_ACTIVE);
     compiler_output!('[');
     emit_repeat_character('<', frame_cells);
@@ -217,6 +222,10 @@ cell emit_current_to_anchor(cell position, cell frame_cells) {
 }
 
 cell emit_anchor_to_current(cell position, cell frame_cells) {
+    if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)) {
+        emit_repeat_wide('<', stage8_current_fixed);
+        return 0;
+    }
     emit_repeat_character('>', frame_cells);
     compiler_output!('[');
     emit_repeat_character('>', frame_cells);
@@ -252,8 +261,13 @@ cell emit_current_to_global_distance(
     WideValue distance,
     cell frame_cells
 ) {
-    position = emit_current_to_anchor(position, frame_cells);
-    position = emit_anchor_to_global_distance(position, distance);
+    if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)) {
+        position = emit_move_to(position, 0);
+        emit_between_distances(stage8_current_fixed, distance);
+    } else {
+        position = emit_current_to_anchor(position, frame_cells);
+        position = emit_anchor_to_global_distance(position, distance);
+    }
     set_dispatch_context!(0);
     return position;
 }
@@ -263,8 +277,13 @@ cell emit_global_to_current_distance(
     WideValue distance,
     cell frame_cells
 ) {
-    position = emit_global_to_anchor_distance(position, distance);
-    position = emit_anchor_to_current(position, frame_cells);
+    if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)) {
+        emit_between_distances(distance, stage8_current_fixed);
+        position = 0;
+    } else {
+        position = emit_global_to_anchor_distance(position, distance);
+        position = emit_anchor_to_current(position, frame_cells);
+    }
     set_dispatch_context!(1);
     return position;
 }
@@ -374,7 +393,7 @@ cell emit_nibble_split(cell position, cell source, cell carry, cell bits, cell h
 }
 
 cell emit_global_copy_nibbles(
-    cell position, WideValue distance, cell destination, cell frame_cells
+    cell position, WideValue distance, cell destination, cell frame_cells, cell preserve
 ) {
     position = emit_clear(position, destination);
     WideValue scratch_distance = wide_from_cell(NIBBLE_STATIC_CELLS);
@@ -400,9 +419,13 @@ cell emit_global_copy_nibbles(
         position = emit_loop_open(position, digit);
         compiler_output!('-');
         position = emit_move_to(position, 0);
-        position = emit_anchor_to_global_distance(position, source_distance);
-        emit_repeat_character('+', contribution);
-        position = emit_global_to_current_distance(position, distance, frame_cells);
+        if (preserve) {
+            position = emit_anchor_to_global_distance(position, source_distance);
+            emit_repeat_character('+', contribution);
+            position = emit_global_to_current_distance(position, distance, frame_cells);
+        } else {
+            position = emit_global_to_current_distance(position, scratch_distance, frame_cells);
+        }
         position = emit_add_constant(position, destination, contribution);
         position = emit_current_to_global_distance(position, scratch_distance, frame_cells);
         position = emit_loop_close(position, digit);
@@ -421,7 +444,7 @@ cell emit_global_copy(
 ) {
     WideValue distance = physical_global_distance(global);
     if (NIBBLE_BF_TRANSFER) {
-        return emit_global_copy_nibbles(position, distance, destination, frame_cells);
+        return emit_global_copy_nibbles(position, distance, destination, frame_cells, 1);
     }
     position = emit_clear(position, destination);
     position = emit_clear(position, FRAME_RESTORE);
@@ -974,6 +997,9 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
 }
 
 cell emit_call_terminator(cell position, NodeId continuation) {
+    if (parser_has_fixed && fixed_function(node_name(continuation))) {
+        return emit_fixed_call(position, continuation);
+    }
     NodeId callee = node_name(continuation);
     NodeId resume = node_b(continuation);
     NodeId entry = node_a(node_c(callee));
@@ -1024,7 +1050,9 @@ cell emit_return_terminator(cell position, NodeId continuation) {
     cell frame_cells = stage8_frame_cells;
     cell slot = node_value(continuation);
     cell forward = arena_read(continuation, FIELD_C_PAGE);
-    if (node_tag(continuation) == TERM_RETURN_ARRAY) {
+    if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)) {
+        position = emit_fixed_return_payload(position, continuation);
+    } else if (node_tag(continuation) == TERM_RETURN_ARRAY) {
         cell length = arena_read(continuation, FIELD_NAME_PAGE);
         cell index;
         while (index < length) {
@@ -1069,7 +1097,9 @@ cell emit_return_terminator(cell position, NodeId continuation) {
         position = emit_clear(position, physical_frame_slot(stage8_outbox_base + clear_index));
         clear_index += 1;
     }
-    position = emit_previous_context(position, frame_cells);
+    if (!parser_has_fixed || wide_is_zero(stage8_current_fixed)) {
+        position = emit_previous_context(position, frame_cells);
+    }
     return position;
 }
 
@@ -1157,6 +1187,7 @@ void calculate_stage8_frame_size() {
 
 cell emit_continuation_program(cell position) {
     calculate_stage8_frame_size();
+    plan_fixed_contexts();
     return emit_dispatch_program(position);
 }
 
@@ -1166,6 +1197,7 @@ void compile_program_stage12() {
     analyze_ast_program();
     lower_ast_program();
     prepare_array_portals();
+    prepare_fixed_resumes();
     configure_dispatch_layout();
     balance_dispatch_ids();
     if (PROFILE_BF_OUTPUT) {

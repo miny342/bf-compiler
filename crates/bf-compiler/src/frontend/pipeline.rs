@@ -26,7 +26,19 @@ pub(crate) fn lower_hir(
     program: &HirProgram,
     options: ContinuationOptimizationOptions,
 ) -> Result<(ContinuationProgram, ContinuationOptimizationStats), ContinuationLoweringError> {
+    super::reachability::validate_fixed(program).map_err(|detail| {
+        ContinuationLoweringError::InvalidHir {
+            function: None,
+            detail,
+        }
+    })?;
     let lowered = lower_hir_unallocated(program)?;
+    crate::cir::analysis::call_graph::requested_fixed_functions(&lowered).map_err(|detail| {
+        ContinuationLoweringError::InvalidHir {
+            function: None,
+            detail,
+        }
+    })?;
     // Explicit source-only experiment; imported allocated CIR stays untouched.
     // Replace general cloning with closed-callee expansion even when general
     // function inlining is disabled for the comparison.

@@ -14,6 +14,7 @@ pub(crate) enum TokenKind {
     Struct,
     Const,
     Macro,
+    Attribute,
     Return,
     If,
     Else,
@@ -89,6 +90,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, FrontendError> {
                 }
                 let text = &source[start..position];
                 let kind = match text {
+                    "attribute" => TokenKind::Attribute,
                     "cell" => TokenKind::Cell,
                     "void" => TokenKind::Void,
                     "enum" => TokenKind::Enum,

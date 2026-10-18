@@ -731,6 +731,9 @@ static cell数と16-bit main function IDを持つ。その後にfunction、conti
 terminator recordが続き、`0xff`で終了する。
 
 - function recordはID、entry continuation、flat frame幅、return種別、parameterのdestination/幅を持つ。
+- version 2のrecord tag 5は`fixed`配置要求を持つfunction ID（16-bit little-endian）を表す。
+  function本体recordとは独立し、continuationの外に置く。未知・重複IDは拒否する。
+  Rust adapterは要求をFunctionDescriptorへ保持し、再帰へ到達する要求を拒否する。
 - continuation recordは16-bit dispatch IDとowner functionを明示する。
 - scalar slotは8-bit、dispatcher/function IDとlogical offset量は16-bit、global base/lengthは24-bitである。
 - call recordはcallee、resume、評価済みargumentのsource/destination/幅を持つ。
@@ -738,7 +741,7 @@ terminator recordが続き、`0xff`で終了する。
 - version 2はinstruction tag 30/31と8-bit condition slotでlocal loopの開閉を表す。
   同じcontinuation内で対応し、閉じるslotは開いたslotと一致する。動的portalを跨がず、
   入れ子は239段まで。Rust adapterは対応した列を`FrameInstruction::Loop`へ直接変換する。
-  version 1の命令・record配置は維持し、Rustのencoderはlocal loopを含まないprogramをversion 1で出す。
+  version 1の命令・record配置は維持し、Rustのencoderはlocal loopとfixed属性のどちらも含まないprogramをversion 1で出す。
 
 Rust decoderはrecordを直接typed vectorへ読み、flat frame全体を一つのaligned aggregateへ写す。
 配列命令はhidden continuationを挟むportal terminatorへ分割する。globalはdynamic accessされた区間だけを

@@ -355,7 +355,7 @@ Node current;
 - ローカル変数の有効範囲は宣言位置から、そのブロックの終端までとする。
 - 同じスコープで同名の識別子を複数宣言できない。
 - 内側のブロックから外側の変数をshadowできる。
-- `cell`、`void`、`enum`、`struct`、`const`、`macro`、`return`、`if`、`while`、`abort`
+- `cell`、`void`、`enum`、`struct`、`const`、`macro`、`attribute`、`return`、`if`、`while`、`abort`
   などの予約語は識別子に使用できない。
 - `input`、`output`、`output_str`、`len`は予約され、変数名またはfunction名として使用できない。
 
@@ -615,6 +615,32 @@ void emit(cell value) {
 - function名はfile scopeで解決し、定義より前から呼び出せる。
 - functionからglobal変数を参照できるが、callerのlocalを直接参照できない。
 - `&`、pointer、reference、参照渡しは持たない。
+
+### 関数属性（fixed context実験）
+
+```c
+attribute(fixed)
+cell read_value(cell index) {
+    return values[index];
+}
+```
+
+宣言直前の`attribute(name, ...)`で組込み属性を指定する。属性指定は繰り返せるが、
+同じ属性の重複、未知の属性、関数以外への指定はエラーとする。現在実装する属性は
+`fixed`のみで、属性の引数や利用者定義属性はない。`attribute`は予約語、`fixed`は
+属性位置でのみ特別な意味を持つ通常の識別子である。
+
+`fixed`は、関数とその推移的なcalleeをglobal側の固定contextへ配置する要求である。
+localの初期化、値渡し、return、abortの意味は通常関数と同じで、local値をcall間で
+永続化する指定ではない。再入を避けるため、指定関数から到達できるcall graphに
+直接再帰・相互再帰があれば拒否する。未使用の指定関数も検査対象とする。
+Rust frontendでは明示指定関数のfunction inlineを抑え、CIR最適化・割当て後も配置要求を保持する。
+
+これは性能評価中の実験であり、通常selfhost sourceには指定を追加していない。
+Rust BF backendはstatic frame有効時に要求を利用する。selfhost BF backendは
+`--enable-bit-dispatch`連結時にのみ固定配置を実装し、byte-PCでは通常の動的frameで実行する。
+Rust `--disable-static-frames`も配置要求を無効にできる。`--run-ir`では配置は実行方法に影響しない。
+公開binary CIRはversion 2の属性recordで要求を保持する。
 
 ### `main`
 

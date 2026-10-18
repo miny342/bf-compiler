@@ -79,6 +79,7 @@ pub(crate) struct Global {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Function {
+    pub(crate) fixed: bool,
     pub(crate) return_type: Type,
     pub(crate) name: Name,
     pub(crate) parameters: Vec<Parameter>,

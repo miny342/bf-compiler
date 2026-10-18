@@ -158,7 +158,8 @@ fn lower_hir_unallocated_with_alignment(
         lowerer.lower()?;
         let descriptor = lowerer
             .descriptor(lowered.entry)?
-            .with_name(function.name.clone());
+            .with_name(function.name.clone())
+            .with_fixed_context(function.fixed);
         functions.push(descriptor);
         continuations.extend(lowerer.continuations);
     }

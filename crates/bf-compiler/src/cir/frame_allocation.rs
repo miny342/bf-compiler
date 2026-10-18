@@ -244,7 +244,8 @@ pub(crate) fn allocate(
         function.outbox_cells(),
         function.return_type(),
         function.entry(),
-    );
+    )
+    .with_fixed_context(function.fixed_context());
     let descriptor = match function.name() {
         Some(name) => descriptor.with_name(name),
         None => descriptor,
