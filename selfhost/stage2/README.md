@@ -27,10 +27,25 @@ Rust製backendとの共通点・違いと、CIR経由でどちらのABIになる
 - `compiler/09_continuation_ir.bfc`: typed ASTからContinuation IRへのlowering
 - `compiler/09_bf_profile.bfc`: 軽量BFCDBG2の関数名・continuation・ABIマーカー
 - `compiler/10_abi_codegen.bfc`: static global、array portal、uniform frame、aggregate outbox ABI
+- `compiler/10_dispatch_bytes.bfc` / `10_dispatch_bits.bfc`: 連結時に選ぶPC配置とdispatcher
 - `compiler/main.bfc`: production標準入出力とentry point
 
 BF上で動くBFC製コンパイラの入力は1本のbyte streamなので、セルフコンパイル時は連結して渡す。
 `scripts/concat-stage2-compiler.sh main`がproduction sourceを連結し、各ファイル境界へ改行を補う。
+byte/bitのmoduleは同じinterfaceを実装するため、全ファイルを単純にcatせずこのscriptを使う。
+
+### bit dispatcherを試す
+
+`--enable-bit-dispatch`で、最大16bit・必要幅だけのPC列と破壊的bit treeを使う。
+nibble搬送と併用する場合は次のようにsourceを作る。
+
+```sh
+scripts/concat-stage2-compiler.sh profile --enable-nibble-transfer --enable-bit-dispatch > tmp/compiler-bit.bfc
+```
+
+このflagはselfhostのBF backend用で、Rust compilerのCLIへ渡すflagではない。
+通常版はbyte countdownのまま。bit版はPC/frame/portal headerを拡張し、local/outboxへ使えるcell数を減らす。
+配置は[ABI-selfhost.md](../../ABI-selfhost.md#選択式bit-pc-dispatcher)を参照。
 
 ### 巨大なBF出力を短縮する
 

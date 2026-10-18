@@ -128,6 +128,19 @@ void emit_cir_instruction(NodeId instruction) {
         compiler_output!(node_value(instruction));
         return;
     }
+    if (kind == IR_ADD_CONSTANT) {
+        // Preserve the wire format and its destructive-source semantics.
+        cell temporary = arena_read(instruction, FIELD_A_SLOT);
+        compiler_output!(CIR_RECORD_INSTRUCTION);
+        compiler_output!(IR_SET);
+        compiler_output!(temporary);
+        compiler_output!(instruction_source(instruction));
+        compiler_output!(CIR_RECORD_INSTRUCTION);
+        compiler_output!(IR_ADD);
+        compiler_output!(node_value(instruction));
+        compiler_output!(temporary);
+        return;
+    }
     if (kind == IR_MOVE) {
         // Keep the public format unchanged: Set(0), then destructive Add.
         cell destination = node_value(instruction);
@@ -219,6 +232,25 @@ cell cir_call_argument_count(NodeId continuation) {
 
 void emit_cir_terminator(NodeId continuation) {
     cell kind = node_tag(continuation);
+    if ((kind == TERM_RETURN || kind == TERM_RETURN_ARRAY)
+        && arena_read(continuation, FIELD_C_PAGE)) {
+        cell slot = node_value(continuation);
+        if (kind == TERM_RETURN_ARRAY) {
+            cell length = arena_read(continuation, FIELD_NAME_PAGE);
+            cell index;
+            while (index < length) {
+                compiler_output!(CIR_RECORD_INSTRUCTION);
+                compiler_output!(IR_COPY_OUTBOX);
+                compiler_output!(slot + index);
+                compiler_output!(index);
+                index += 1;
+            }
+        } else {
+            compiler_output!(CIR_RECORD_INSTRUCTION);
+            compiler_output!(IR_COPY_ABI_VALUE);
+            compiler_output!(slot);
+        }
+    }
     compiler_output!(CIR_RECORD_TERMINATOR);
     if (kind == TERM_GOTO) {
         compiler_output!(1);

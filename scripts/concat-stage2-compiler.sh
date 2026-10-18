@@ -4,33 +4,46 @@ set -euo pipefail
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 entry=main
 nibble_transfer=0
+bit_dispatch=0
 entry_selected=0
 for argument in "$@"; do
     case "$argument" in
         --enable-nibble-transfer)
             nibble_transfer=1
             ;;
+        --enable-bit-dispatch)
+            bit_dispatch=1
+            ;;
         main|compressed|profile|cir|test)
             if (( entry_selected )); then
-                echo "usage: $0 [main|compressed|profile|cir|test] [--enable-nibble-transfer]" >&2
+                echo "usage: $0 [main|compressed|profile|cir|test] [--enable-nibble-transfer] [--enable-bit-dispatch]" >&2
                 exit 2
             fi
             entry=$argument
             entry_selected=1
             ;;
         *)
-            echo "usage: $0 [main|compressed|profile|cir|test] [--enable-nibble-transfer]" >&2
+            echo "usage: $0 [main|compressed|profile|cir|test] [--enable-nibble-transfer] [--enable-bit-dispatch]" >&2
             exit 2
             ;;
     esac
 done
 
 emit_entry() {
-    sed "s/^const cell NIBBLE_BF_TRANSFER = 0;$/const cell NIBBLE_BF_TRANSFER = $nibble_transfer;/" "$1"
+    sed -e "s/^const cell NIBBLE_BF_TRANSFER = 0;$/const cell NIBBLE_BF_TRANSFER = $nibble_transfer;/" \
+        -e "s/^const cell BIT_PC_DISPATCH = 0;$/const cell BIT_PC_DISPATCH = $bit_dispatch;/" "$1"
 }
 
 # ファイル境界で字句が連結しないよう、各ソースの後ろに改行を補う。
 for source in "$repo_dir"/selfhost/stage2/compiler/[0-9][0-9]_*.bfc; do
+    case "${source##*/}" in
+        10_dispatch_bits.bfc)
+            if (( ! bit_dispatch )); then continue; fi
+            ;;
+        10_dispatch_bytes.bfc)
+            if (( bit_dispatch )); then continue; fi
+            ;;
+    esac
     if [[ "$entry" != test ]]; then
         case "${source##*/}" in
             00_legacy_stage4.bfc|03_legacy_symbols.bfc|04_legacy_codegen.bfc|05_parser.bfc)

@@ -1,0 +1,168 @@
+// Default byte-PC countdown implementation; bit code is not parsed in this build.
+void balance_dispatch_ids() {
+    cell width = dispatch_page_width(continuation_dispatch_id(last_continuation));
+    if (width == 0) {
+        return;
+    }
+    NodeId continuation = first_continuation;
+    NodeId id;
+    id.slot = 1;
+    while (!node_is_null(continuation)) {
+        set_continuation_dispatch_id(continuation, id);
+        continuation = node_next(continuation);
+        id.slot += 1;
+        if (id.slot == width) {
+            id.slot = 0;
+            id.page += 1;
+        }
+    }
+}
+
+cell emit_countdown_case(cell position, NodeId continuation) {
+    position = emit_loop_open(position, FRAME_BRANCH);
+    position = emit_move_to(position, FRAME_BRANCH);
+    compiler_output!('-');
+    position = emit_move_to(position, 0);
+    emit_profile_continuation!(continuation);
+    position = emit_dispatch_body(position, continuation);
+    emit_profile_category!(1);
+    position = emit_loop_close(position, FRAME_BRANCH);
+    return position;
+}
+
+cell emit_low_countdown_level(
+    cell position, NodeId continuation, cell remaining
+) {
+    position = emit_loop_open(position, FRAME_PC_LOW);
+    if (remaining == 0) {
+        position = emit_clear(position, FRAME_PC_LOW);
+        position = emit_clear(position, FRAME_BRANCH);
+    } else {
+        position = emit_move_to(position, FRAME_PC_LOW);
+        compiler_output!('-');
+        // Keep adjacent decrements nested as [-[-... so the interpreter can
+        // fold the descent. Returning to the origin here inserts <> per level.
+        NodeId next = node_next(continuation);
+        position = emit_low_countdown_level(position, next, remaining - 1);
+    }
+    position = emit_loop_close(position, FRAME_PC_LOW);
+    return emit_countdown_case(position, continuation);
+}
+
+cell emit_dispatch_page(cell position, NodeId first, NodeId after) {
+    NodeId first_id = continuation_dispatch_id(first);
+    NodeId last = first;
+    NodeId probe = node_next(first);
+    while (!node_equals(probe, after)) {
+        last = probe;
+        probe = node_next(probe);
+    }
+    NodeId last_id = continuation_dispatch_id(last);
+    position = emit_add_constant(
+        position, FRAME_PC_LOW, 0 - first_id.slot
+    );
+    position = emit_constant(position, FRAME_BRANCH, 1);
+    position = emit_low_countdown_level(
+        position, first, last_id.slot - first_id.slot
+    );
+    return position;
+}
+
+NodeId next_dispatch_page(NodeId first) {
+    NodeId first_id = continuation_dispatch_id(first);
+    NodeId result = node_next(first);
+    while (!node_is_null(result)) {
+        NodeId result_id = continuation_dispatch_id(result);
+        if (result_id.page != first_id.page) {
+            return result;
+        }
+        result = node_next(result);
+    }
+    return result;
+}
+
+cell emit_page_countdown_case(
+    cell position, NodeId first, NodeId after
+) {
+    position = emit_loop_open(position, FRAME_BRANCH);
+    position = emit_move_to(position, FRAME_BRANCH);
+    compiler_output!('-');
+    position = emit_dispatch_page(position, first, after);
+    position = emit_loop_close(position, FRAME_BRANCH);
+    return position;
+}
+
+cell emit_page_countdown_level(
+    cell position, NodeId first, cell remaining
+) {
+    NodeId after = next_dispatch_page(first);
+    position = emit_loop_open(position, FRAME_PC_HIGH);
+    if (remaining == 0) {
+        position = emit_clear(position, FRAME_PC_HIGH);
+        position = emit_clear(position, FRAME_BRANCH);
+    } else {
+        position = emit_move_to(position, FRAME_PC_HIGH);
+        compiler_output!('-');
+        position = emit_page_countdown_level(position, after, remaining - 1);
+    }
+    position = emit_loop_close(position, FRAME_PC_HIGH);
+    return emit_page_countdown_case(position, first, after);
+}
+
+cell emit_dispatch_countdown(cell position, NodeId first, NodeId last) {
+    NodeId first_id = continuation_dispatch_id(first);
+    NodeId last_id = continuation_dispatch_id(last);
+    position = emit_add_constant(
+        position, FRAME_PC_HIGH, 0 - first_id.page
+    );
+    position = emit_constant(position, FRAME_BRANCH, 1);
+    position = emit_page_countdown_level(
+        position, first, last_id.page - first_id.page
+    );
+    return position;
+}
+
+void configure_dispatch_layout() {}
+cell physical_frame_slot(cell slot) { return FRAME_DATA_BASE + slot; }
+cell portal_header_cells() { return 16; }
+cell emit_next_pc(cell position, NodeId id, cell replace) {
+    position = emit_constant(position, FRAME_NEXT_PC_LOW, id.slot);
+    return emit_constant(position, FRAME_NEXT_PC_HIGH, id.page);
+}
+cell emit_initial_pc(cell position, NodeId id) {
+    position = emit_constant(position, FRAME_PC_LOW, id.slot);
+    return emit_constant(position, FRAME_PC_HIGH, id.page);
+}
+cell emit_call_pc(cell position, NodeId entry, NodeId resume) {
+    position = emit_add_constant(position, FRAME_NEXT_PC_LOW, entry.slot);
+    position = emit_add_constant(position, FRAME_NEXT_PC_HIGH, entry.page);
+    position = emit_add_constant(position, FRAME_RETURN_PC_LOW, resume.slot);
+    return emit_add_constant(position, FRAME_RETURN_PC_HIGH, resume.page);
+}
+cell emit_return_pc(cell position) {
+    position = emit_transfer_to_previous_context(position,
+        FRAME_RETURN_PC_LOW, FRAME_NEXT_PC_LOW, stage8_frame_cells);
+    return emit_transfer_to_previous_context(position,
+        FRAME_RETURN_PC_HIGH, FRAME_NEXT_PC_HIGH, stage8_frame_cells);
+}
+cell emit_portal_return_pc(cell position) {
+    position = emit_transfer(position, 5, 3, 0);
+    return emit_transfer(position, 6, 4, 0);
+}
+cell emit_dispatch_step(cell position, NodeId first, NodeId last) {
+    position = emit_dispatch_countdown(position, first, last);
+    position = emit_transfer(position, FRAME_NEXT_PC_LOW, FRAME_PC_LOW, 0);
+    return emit_transfer(position, FRAME_NEXT_PC_HIGH, FRAME_PC_HIGH, 0);
+}
+WideValue physical_page_origin(WideValue address) {
+    WideValue overhead;
+    overhead.low = address.mid;
+    overhead.mid = address.high;
+    cell shifts = 4;
+    while (shifts != 0) {
+        overhead = wide_add(overhead, overhead);
+        shifts -= 1;
+    }
+    address.low = 0;
+    return wide_add(address, overhead);
+}

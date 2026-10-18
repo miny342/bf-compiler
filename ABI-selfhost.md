@@ -5,16 +5,23 @@
 旧文書のRust ABI version 0 / 1とは別の物理配置を使用する。
 
 `main`、`compressed`、`profile` entryは同じ配置を使う。BFの圧縮形式やprofile markerは配置を変えない。
-ソース連結時の`--enable-nibble-transfer`は、anchor手前に共有scratchを6 cell追加する。
+ソース連結時の`--enable-nibble-transfer`は、anchor手前に共有scratchを7 cell追加する。
 logical global address、frame幅、PC、CIRは変更しない。既定ではscratchを追加しない。
 `cir` entryはこのBF backendを通らず、Rust `--cir-input`へ渡した後のBFにはRust ABIが適用される。
 BFC製コンパイラをRustの`--run-ir`で実行する場合も、直接生成するBFには本仕様が適用される。
+
+以下の16-cell header／byte PCの記述は既定構成である。ソース連結時の
+`--enable-bit-dispatch`は[bit PC版](#選択式bit-pc-dispatcher)へ切り替え、frameとportal headerを拡張する。
+byte/bitの実装は`10_dispatch_bytes.bfc`／`10_dispatch_bits.bfc`の一方だけを連結する。
+`cir` entryはどちらも含まず、同flagで公開CIRの配置・形式は変わらない。
 
 主な実装箇所は次のとおり。
 
 - [08_semantic.bfc](selfhost/stage2/compiler/08_semantic.bfc): 型layout、logical global base、parameter/local slot。
 - [09_continuation_ir.bfc](selfhost/stage2/compiler/09_continuation_ir.bfc): temporary、引数snapshot、call/return、global initializer。
 - [10_abi_codegen.bfc](selfhost/stage2/compiler/10_abi_codegen.bfc): uniform frame、header、dispatch、call/return、inline array access。
+- [10_dispatch_bytes.bfc](selfhost/stage2/compiler/10_dispatch_bytes.bfc): 既定byte PCの配置・設定・countdown。
+- [10_dispatch_bits.bfc](selfhost/stage2/compiler/10_dispatch_bits.bfc): 選択式bit PCの配置・設定・bit tree。
 - [10_portal_codegen.bfc](selfhost/stage2/compiler/10_portal_codegen.bfc): global page配置、共有accessor、request/resume。
 
 ## Uniform frame
@@ -76,7 +83,7 @@ headerへparameter/localを割り当てない。portalでは同じ16-cell contex
 ## Globalの論理配置と物理配置
 
 `stage7_static_cells = G`をglobal payloadの総cell数とする。
-`N = 6`（`NIBBLE_BF_TRANSFER = 1`）、それ以外は`N = 0`を共有scratch幅とする。
+`N = 7`（`NIBBLE_BF_TRANSFER = 1`）、それ以外は`N = 0`を共有scratch幅とする。
 各globalには24-bitのlogical baseを
 割り当て、paddingなしでpayloadを詰める。型のflatten順序は[共通規約](ABI.md#共通する値の意味)に従う。
 
@@ -165,53 +172,74 @@ anchorからglobalへの距離は`H - physical_global(a)`で、24-bitの`WideVal
 
 ### 選択式nibble搬送
 
-`NIBBLE_BF_TRANSFER = 1`なら`[H-6,H)`を共有scratchとして予約し、global→frameのcopyに使う。
+`NIBBLE_BF_TRANSFER = 1`なら`[H-7,H)`を共有scratchとして予約し、global→frameのcopyに使う。
 global byteを消費しながら、固定距離移動でscratchの下位4bitをincrementして上位nibbleへcarryする。
 中間byte bufferと、それを使う追加の移動template/loopは出力しない。
 二つのdigitからglobalの元値とframeのdestinationを復元する間だけstackを走査する。
 scratchはhelper境界で全cellが0、source globalは保存される。
 この操作はuser functionを呼ばず、別のglobal/portal操作とinterleaveしない。
 
-共有portal要求ではpayloadとoffset low byteの搬送を分解する。validityをstageした後で
+共有portal要求ではpayloadとoffset low byte、17ページ以上の領域ではoffset high byteの搬送も分解する。
+16ページ以下の有効なhighは0..15なのでbyte搬送を維持する。validityをstageした後で
 使い終えたcaller headerの9、11..15をscratchにする。低nibbleを11、高nibbleを15へ作り、
 搬送後は全scratchが0、元のsource byteも消費される。
 PC・戻り先・dispatcherのBranchを保存し、portal側に既にstage済みのvalidity/carry/payloadも保持する。
+highはpayloadの後、base carryの計算前に同じscratchを利用し、portal field 12/13へ2桁を
+再合成せずに搬送する。同じglobal訪問で復路用の14/15にも加算する。
+16ページ以下ではhighを12/14へ直接搬送する。小さいvalidity/carryはbyte搬送のままとし、
+base carryだけはfield 11へ置き、accessorで12/14の両方へ加算する。
 loadのresumeでは、使い終えたpage headerの9、11..15でpayloadを直接分解し、元のportal fieldを消費してcallerへ届ける。
 anchor scratchへのbyte搬送を挟まず、ACTIVE・PC・Branchを保つ。
-high byteの搬送、page間payload搬送、page番号の既存nibble分解、frame間の引数・戻り値搬送はこのflagの対象外。
+accessor内ではslot byteを分解してNEXT_PCの3/4を2桁用に借り、page間もそのまま運ぶ。
+page内の要素選択は16 group×16 caseのcountdownで、3/4を消費してからNEXT_PCへ復帰codeを設定する。
+page間payload値そのものと、frame間の引数・戻り値搬送はこのflagの対象外。
 
 ## Callとreturn
 
-call前に引数を左から右へ評価してcaller temporaryへ保持する。aggregate引数も、後続の引数を
-評価する前に全leafをsnapshotする。`emit_call_terminator`は次を行う。
+call前に引数を左から右へ評価する。global、計算結果、動的placeはcaller temporaryへsnapshotする。
+アドレスを取れない静的local placeは後続の引数評価や別関数から変更できないため、元のlocalを
+引数sourceとして保持する。scalar、field、定数index、aggregateのいずれも対象となる。
+内部CALL_ARGUMENTのA_SLOT=1がこの保存対象を表す。`emit_call_terminator`は次を行う。
 
 ```text
 callee base = caller base + W
-clear callee[0..W]
+# free callee frame is already zero
 callee.ACTIVE = 1
 callee.NEXT_PC = callee entry
 callee.RETURN_PC = caller resume
-copy evaluated argument leaves to callee parameter slots
+move owned argument leaves / copy live local leaves to callee parameter slots
 pointer = callee base
 ```
 
 引数転送は隣のframeへの定数距離copyであり、この途中にuser functionやglobal scanを挟まない。
-return後のclearに加えてcall時もframe全体をclearする点は、Rustの通常allocationと異なる。
+所有temporaryはmoveし、live localはcalleeとcallerのRESTOREへ同時転送してから元セルへ復元する。
+local→temporary→calleeの中継は作らない。重複引数もそれぞれ元値を保持する。
+ただし直接の`return f(...)`では、全引数評価後に最後のlocal引数だけを消費moveする。
+それ以前の引数は保存するため、同じlocalや重なるaggregateを複数回渡す場合も古い値を保てる。
+公開CIRのCallは元々引数を保存するためsourceを直接記録でき、wire形式の追加は不要。
+returnが使用領域を消し、未使用paddingは最初からzeroを保つので、call前の全frame clearは省略する。
 
 `emit_return_terminator`は戻り値の種類に応じて次の処理を行う。
 
-- scalar: 結果をcalleeの`VALUE`へcopyし、callerの`VALUE`をclearして結果をmoveする。
-- void: callerの`VALUE`をclearする。
-- aggregate: 各leafをcalleeの`VALUE`で中継し、callerの`B + 16 + M + i`へ届ける。
+- scalar: 結果のlocal/temporaryからcallerの`VALUE`へ直接moveする。
+- void: 返値を搬送しない。
+- aggregate: 各leafをlocal/temporaryからcallerの`B + 16 + M + i`へ直接moveする。
 
-aggregateの場合も最終的な保存先はcallerのoutboxである。ただしbyte搬送のscratchとして`VALUE`を
-使うので、Rust側の「aggregate returnには`VALUE`を使用しない」をそのまま当てはめられない。
+scalar/aggregateとも受信側は一度だけ消費するzeroのinboxへ搬送する。
 outboxのoffsetは全frameで同じで、logical leafの番号が増えるほど右へ進む。
 
-その後はcalleeの`RETURN_PC`をcallerの`NEXT_PC`へmoveし、calleeの`W` cellすべてをclearして
+その後はcalleeの`RETURN_PC`をcallerの`NEXT_PC`へmoveし、calleeのheader、関数ごとのlocal最大使用範囲、
+共通outboxをclearして
 pointerをcaller baseへ戻す。dispatcher末尾がcallerの`NEXT_PC`を`PC`へmoveする。
-resumeの`IR_COPY_ABI_VALUE`または`IR_COPY_OUTBOX`が結果をcaller-owned temporaryへcopyする。
-outboxを読んだだけではclearせず、次のreturnで使うleafを上書きする。
+共通frame幅とそのpaddingの位置は変えない。return continuationのBには所有関数を記録し、
+lowering完了後のdescriptorから最大使用範囲を取得する。未使用paddingは一切書かない。
+resumeの`IR_COPY_ABI_VALUE`または`IR_COPY_OUTBOX`は結果をcaller-owned destinationへmoveする。
+直接の`return f(...)`はこの受信命令を省略し、return continuationのC_PAGE=1を目印に
+VALUE/outboxから親のinboxへ直接moveする。公開CIR用のvirtual return slotは予約したままにし、
+serializerでは従来の受信命令とreturnへ展開する。
+
+即値のlocal加減算は内部`IR_ADD_CONSTANT`で保持し、BFではwrap後の定数加算へ直接落とす。
+公開CIRでは保持しておいたtemporary slotへSetしてからAddする従来形式へ展開する。
 
 ## Dispatcherとpointer位置
 
@@ -231,6 +259,40 @@ dispatcher末尾が現在のcontextの`NEXT_PC`を`PC`へmoveし、offset 0の`A
 codegenの`position`は現在context baseからのoffsetである。frameを変えるhelperはbaseへ移動して
 `position = 0`へ基準を更新する。portal request/resumeも同様に原点を切り替える。
 個々のhelperの途中ではscratch上などにpointerを置けるが、trampoline終端は次のcontextのoffset 0である。
+
+### 選択式bit PC dispatcher
+
+`--enable-bit-dispatch`では、密なdispatch ID 1..65,535を再balancingせずbinaryで表す。
+最大IDを`n`、`b = ceil(log2(n + 1))`（1..16）とすると、headerの後ろは次の配置になる。
+
+```text
+0..15              16..16+b       16+b..16+2b     16+2b..16+3b     16+3b..
+従来のwork cells    CURRENT[b]     NEXT[b]        RETURN[b]        local/outbox
+```
+
+範囲は右端を含まない。`physical_frame_slot(q) = 16 + 3*b + q`、
+`W = 16 + 3*b + M + O <= 255`。従来の239 local/outbox cellsを全て使える構成ではない。
+compiler入力の一例では13bitで、header55、local最大98、outbox3、W156となる（既定W117）。
+16bitを使う場合のheaderは64 cellで、local/outboxの上限は191 cell。
+
+PCは生成時に0/1列を直接書くため、実行時のbyte分解を必要としない。通常goto/callでNEXTを、
+callerがcalleeへRETURNを設定する。branchの上書きだけNEXT全体をclearし、他は既知0へ加算する。
+returnはRETURNの各bitをcallerのNEXTへmoveする。dispatcherはCURRENTを破壊して選択し、
+case後にNEXTをCURRENTへ移してACTIVEで反復する。
+CURRENTとNEXTを分けることで、caseが次PCを書いても未終了の選択括弧を再実行しない。
+選択では旧PC byteの1/2をzero/one flagに借り、leaf到達時には両flagとCURRENT全bitが0になる。
+移動後contextでも同じoffsetが0になる契約で、普通のcall/returnやportalと接続する。
+未使用IDの枝は残りのbitを消費してACTIVEをclearする。
+
+portalは同じPC列を置くためheaderを`C = 32`（b<=5）、それ以外は`C = 64`へ丸める。
+`physical_page_origin(a) = floor(a/256) * (256+C)`、payloadはそこからC cell先に始まる。
+logical global addressは変更しない。page間でCURRENT/NEXT/RETURNは運ばず、RETURNはbase pageに保持する。
+共通accessorは帰路完了後RETURNをNEXTへmoveし、resumeはC cellのbase headerをclearする。
+nibble時にslotを借りる3/4はbit版でも0で使える。page strideとpayload offsetはCへ追従する。
+
+`--enable-nibble-transfer`とは独立したflagで、併用できる。RLEを減らす一方、frameとstatic領域、
+bit操作、生成BFが増えるので既定OFF。BFCDBG2ではdispatcherに`@P5;`を使い、
+profileのstable keyは`abi.dispatch.bits`となる。既定の`@P1;`／`abi.dispatch.countdown`は維持する。
 
 ## 動的aggregate access
 
@@ -258,27 +320,35 @@ page headerはframeと同じ16-cell contextだが、accessor内では次のよ�
 
 | Offset | Portalでの用途 |
 | --- | --- |
-| 0..6 | `ACTIVE`、`PC`、`NEXT_PC`、siteの`RETURN_PC` |
+| 0..2 | base pageの`ACTIVE`、消費するdispatch `PC` |
+| 3..4 | `NEXT_PC`。accessor内では既に0で、nibble時はslotの2桁、byte時は3に一時的なbase carryを置く |
+| 5..6 | siteの`RETURN_PC`。base pageに保持し、page間では運ばない |
 | 7 | 搬送するbyte（load結果、store/add/subtractの値） |
-| 8 | baseのずれを加えたpage内offset |
+| 8 | baseのずれを加えたpage内offset。nibble時はaccessorで3/4へ分解して消費 |
 | 9 | base pageでの有効範囲guard、load copyの復元scratch |
-| 10 | payload countdownのbranch flag |
-| 11 | 分解前のoffset high byte |
-| 12..13 | 往路の1-page / 16-page移動counter |
-| 14 | baseのずれによるcarry、次いで復路の1-page counter |
-| 15 | 復路の16-page counter |
+| 10 | page／payload countdownのbranch flag。各選択で消費して使い回す |
+| 11 | byte時はoffset high、nibble時はbaseのずれによるcarry |
+| 12..13 | 往路のpage low/high digit |
+| 14 | byte時はbase carry、次いで復路のpage low digit。nibble時はrequestから復路digitを設定 |
+| 15 | 復路のpage high digit |
 
-requestはbase pageのheaderをclearしてaccessorとresumeのcodeを設定し、caller temporaryから要求を
+初回のテープ、および直前のresumeがbase pageのheaderを0にするため、requestでの再clearは不要。
+requestはaccessorとresumeのcodeを既知0のlaneへ加算し、caller temporaryから要求を
 移した後、そのpageへdispatcher contextを切り替える。callerの`ACTIVE`は1のままにする。
 
-accessorはpage数をnibbleへ分解し、16-page stride（4,352 cell）と1-page stride（272 cell）で
-必要なfieldだけを搬送する。payloadそのものを入れ替えることはない。選択したpageで256 caseの
-countdownを実行し、同じ経路を逆向きにたどってbase pageへ戻る。
+byte時はoffset highのcountdownで選ばれた深さから往路・復路の4桁を定数設定する。
+nibble時はrequestの4桁を保持して使い、byteへの再合成・再分解はしない。
+各digitのcountdownで移動量を選び、16-page stride（4,352 cell）／1-page stride（272 cell）の
+整数倍だけ必要なfieldを一度で搬送する。digitの値だけ中間pageを順に進むloopは生成しない。
+baseのずれによるcarryがあるためlow digitは16まで受け入れ、page 256にも対応する。
+payloadそのものを入れ替えることはない。選択したpageで、byte時は256 case、nibble時は
+16 group×16 caseのcountdownを実行し、復路digitでbase pageへ戻る。
 このpayload selectorはload/store/add/subtractごとに一つで、配列長だけcase全体を複製しない。
 
 終了時はbase pageの`RETURN_PC`を`NEXT_PC`へmoveする。site固有のresumeがload結果をcallerへ
 回収し、base pageの16 cellをclearしてanchor経由でcurrent frameへ戻る。
-中間pageのheaderにはscratchが残り得るので、page間搬送は書込み先fieldを使用前にclearする。
+往路の搬送で元のfieldを0にし、要素選択で添字とbranchを、復路で帰路digitを消費するため、
+base以外のheaderは要求間で0になる。page間の書込み先を使用前にclearする必要もない。
 requestからresumeまでuser codeや別portalを実行せず、global pageの管理領域を非再入で共有する。
 
 現行accessorは、計算後のoffsetがregion長以上ならloadを0、writeを無操作にする。

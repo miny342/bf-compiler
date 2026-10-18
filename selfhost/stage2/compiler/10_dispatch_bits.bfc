@@ -1,0 +1,157 @@
+// Selected by concat --enable-bit-dispatch. Ordinary CIR and user slots stay logical.
+cell stage8_pc_bits;
+cell stage8_data_base;
+cell stage8_next_bits;
+cell stage8_return_bits;
+cell stage12_page_header;
+
+void configure_dispatch_layout() {
+    stage8_data_base = FRAME_DATA_BASE;
+    stage12_page_header = 16;
+    stage8_pc_bits = 0;
+    NodeId last_id = continuation_dispatch_id(last_continuation);
+    WideValue count;
+    count.low = last_id.slot; count.mid = last_id.page;
+    WideValue capacity = wide_from_cell(1);
+    while (capacity.high == 0 && (capacity.mid < count.mid
+        || (capacity.mid == count.mid && capacity.low <= count.low))) {
+        stage8_pc_bits += 1;
+        capacity = wide_add(capacity, capacity);
+    }
+    stage8_next_bits = 16 + stage8_pc_bits;
+    stage8_return_bits = stage8_next_bits + stage8_pc_bits;
+    stage8_data_base = stage8_return_bits + stage8_pc_bits;
+    stage12_page_header = 32;
+    if (stage8_data_base > 32) { stage12_page_header = 64; }
+}
+
+macro emit_pc_constant_bit(position, base, value, mask, bit) {
+    if (value >= mask) {
+        value -= mask;
+        position = emit_add_constant(position, base + bit, 1);
+    }
+}
+
+cell emit_pc_bits(cell position, cell base, NodeId id) {
+    cell value = id.page;
+    emit_pc_constant_bit!(position, base, value, 128, 15);
+    emit_pc_constant_bit!(position, base, value, 64, 14);
+    emit_pc_constant_bit!(position, base, value, 32, 13);
+    emit_pc_constant_bit!(position, base, value, 16, 12);
+    emit_pc_constant_bit!(position, base, value, 8, 11);
+    emit_pc_constant_bit!(position, base, value, 4, 10);
+    emit_pc_constant_bit!(position, base, value, 2, 9);
+    emit_pc_constant_bit!(position, base, value, 1, 8);
+    value = id.slot;
+    emit_pc_constant_bit!(position, base, value, 128, 7);
+    emit_pc_constant_bit!(position, base, value, 64, 6);
+    emit_pc_constant_bit!(position, base, value, 32, 5);
+    emit_pc_constant_bit!(position, base, value, 16, 4);
+    emit_pc_constant_bit!(position, base, value, 8, 3);
+    emit_pc_constant_bit!(position, base, value, 4, 2);
+    emit_pc_constant_bit!(position, base, value, 2, 1);
+    emit_pc_constant_bit!(position, base, value, 1, 0);
+    return position;
+}
+
+cell emit_clear_pc_bits(cell position, cell base) {
+    cell bit;
+    while (bit < stage8_pc_bits) {
+        position = emit_clear(position, base + bit);
+        bit += 1;
+    }
+    return position;
+}
+
+NodeId emit_bit_dispatch_level(NodeId first, cell remaining, cell zero_prefix) {
+    cell position;
+    if (remaining == 0 || node_is_null(first)) {
+        if (zero_prefix || node_is_null(first)) {
+            cell bit;
+            while (bit < remaining) {
+                position = emit_clear(position, 16 + bit);
+                bit += 1;
+            }
+            position = emit_clear(position, FRAME_ACTIVE);
+        } else {
+            emit_profile_continuation!(first);
+            position = emit_dispatch_body(position, first);
+            emit_profile_category!(1);
+            first = node_next(first);
+        }
+        position = emit_move_to(position, 0);
+        return first;
+    }
+    cell source = 16 + remaining - 1;
+    position = emit_add_constant(position, FRAME_PC_LOW, 1);
+    position = emit_loop_open(position, source);
+    compiler_output!('-');
+    position = emit_add_constant(position, FRAME_PC_LOW, 255);
+    position = emit_add_constant(position, FRAME_PC_HIGH, 1);
+    position = emit_loop_close(position, source);
+    position = emit_loop_open(position, FRAME_PC_LOW);
+    compiler_output!('-');
+    position = emit_move_to(position, 0);
+    first = emit_bit_dispatch_level(first, remaining - 1, zero_prefix);
+    position = emit_loop_close(0, FRAME_PC_LOW);
+    position = emit_loop_open(position, FRAME_PC_HIGH);
+    compiler_output!('-');
+    position = emit_move_to(position, 0);
+    first = emit_bit_dispatch_level(first, remaining - 1, 0);
+    position = emit_loop_close(0, FRAME_PC_HIGH);
+    position = emit_move_to(position, 0);
+    return first;
+}
+
+void balance_dispatch_ids() {}
+cell physical_frame_slot(cell slot) { return stage8_data_base + slot; }
+cell portal_header_cells() { return stage12_page_header; }
+cell emit_next_pc(cell position, NodeId id, cell replace) {
+    if (replace) { position = emit_clear_pc_bits(position, stage8_next_bits); }
+    return emit_pc_bits(position, stage8_next_bits, id);
+}
+cell emit_initial_pc(cell position, NodeId id) { return emit_pc_bits(position, 16, id); }
+cell emit_call_pc(cell position, NodeId entry, NodeId resume) {
+    position = emit_pc_bits(position, stage8_next_bits, entry);
+    return emit_pc_bits(position, stage8_return_bits, resume);
+}
+cell emit_return_pc(cell position) {
+    cell bit;
+    while (bit < stage8_pc_bits) {
+        position = emit_transfer_to_previous_context(position,
+            stage8_return_bits + bit, stage8_next_bits + bit, stage8_frame_cells);
+        bit += 1;
+    }
+    return position;
+}
+cell emit_portal_return_pc(cell position) {
+    cell bit;
+    while (bit < stage8_pc_bits) {
+        position = emit_transfer(position, stage8_return_bits + bit, stage8_next_bits + bit, 0);
+        bit += 1;
+    }
+    return position;
+}
+cell emit_dispatch_step(cell position, NodeId first, NodeId last) {
+    NodeId after = emit_bit_dispatch_level(first, stage8_pc_bits, 1);
+    if (!node_is_null(after)) { fail('J', 'A'); }
+    cell bit;
+    while (bit < stage8_pc_bits) {
+        position = emit_transfer(position, stage8_next_bits + bit, 16 + bit, 0);
+        bit += 1;
+    }
+    return position;
+}
+WideValue physical_page_origin(WideValue address) {
+    WideValue overhead;
+    overhead.low = address.mid;
+    overhead.mid = address.high;
+    cell shifts = 5;
+    if (stage12_page_header == 64) { shifts = 6; }
+    while (shifts != 0) {
+        overhead = wide_add(overhead, overhead);
+        shifts -= 1;
+    }
+    address.low = 0;
+    return wide_add(address, overhead);
+}

@@ -45,6 +45,9 @@ const cell IR_MOVE = 32;
 const cell IR_OUTPUT_CONSTANT = 33;
 // Internal only: literal output without allocating the literal array.
 const cell IR_OUTPUT_STRING = 34;
+// Internal only: add a wrapped byte immediate without a transfer loop.
+// A_SLOT retains the old temporary slot for public CIR expansion.
+const cell IR_ADD_CONSTANT = 35;
 
 const cell VOID_RETURN_SLOT = 0xff;
 // Continuation records use every common field plus a dense dispatch ID.
@@ -262,12 +265,14 @@ void finish_return(cell slot) {
         node_set_tag(lowering_current_continuation, TERM_RETURN);
     }
     node_set_value(lowering_current_continuation, slot);
+    node_set_b(lowering_current_continuation, lowering_current_function);
 }
 
 void finish_array_return(cell slot, cell length) {
     node_set_tag(lowering_current_continuation, TERM_RETURN_ARRAY);
     node_set_value(lowering_current_continuation, slot);
     arena_write(lowering_current_continuation, FIELD_NAME_PAGE, length);
+    node_set_b(lowering_current_continuation, lowering_current_function);
 }
 
 void finish_abort() {
@@ -278,6 +283,7 @@ void lower_ast_call(NodeId expression) {
     cell temporary_base = lowering_temp_next;
     NodeId first_argument;
     NodeId last_argument;
+    NodeId last_borrowed;
     NodeId argument = node_a(expression);
     NodeId function = node_b(expression);
     NodeId parameter = node_a(function);
@@ -285,18 +291,36 @@ void lower_ast_call(NodeId expression) {
         NodeId ir_argument = allocate_node(NODE_CALL_ARGUMENT);
         cell destination = arena_read(parameter, FIELD_C_PAGE);
         arena_write(ir_argument, FIELD_B_PAGE, destination);
+        cell kind = node_kind(argument);
+        // Local places cannot be addressed or modified by another function.
+        // Later argument calls therefore cannot change their value. Copy from
+        // the original cells at call emission instead of staging a snapshot.
+        // Globals and computed/dynamic places still need owned temporaries.
+        cell borrowed = (kind == NODE_NAME_EXPRESSION
+            || kind == NODE_FIELD_EXPRESSION || kind == NODE_INDEX_EXPRESSION)
+            && node_tag(argument) == RESOLVED_LOCAL;
+        if (borrowed) {
+            node_set_value(ir_argument, resolved_address(argument).low);
+            // CALL_ARGUMENT A_SLOT is otherwise unused (A_PAGE is length).
+            arena_write(ir_argument, FIELD_A_SLOT, 1);
+            last_borrowed = ir_argument;
+        }
         if (node_tag(parameter) == AST_DECLARATION_ARRAY) {
             cell length = node_value(parameter);
-            cell slot = allocate_lowering_cells(length);
-            lower_aggregate_expression(argument, slot, length);
+            if (!borrowed) {
+                cell slot = allocate_lowering_cells(length);
+                lower_aggregate_expression(argument, slot, length);
+                node_set_value(ir_argument, slot);
+            }
             node_set_tag(ir_argument, AST_DECLARATION_ARRAY);
-            node_set_value(ir_argument, slot);
             arena_write(ir_argument, FIELD_A_PAGE, length);
         } else {
-            cell slot = allocate_lowering_temp();
-            lower_ast_expression(argument, slot);
+            if (!borrowed) {
+                cell slot = allocate_lowering_temp();
+                lower_ast_expression(argument, slot);
+                node_set_value(ir_argument, slot);
+            }
             node_set_tag(ir_argument, AST_DECLARATION_SCALAR);
-            node_set_value(ir_argument, slot);
         }
         if (node_is_null(first_argument)) {
             first_argument = ir_argument;
@@ -308,6 +332,12 @@ void lower_ast_call(NodeId expression) {
         parameter = node_next(parameter);
     }
 
+    // CALL_EXPRESSION VALUE is private lowering metadata: direct return-call.
+    // Earlier local arguments stay intact even if their ranges overlap.
+    // Only the last borrowed region has no remaining argument reader.
+    if (node_value(expression) && !node_is_null(last_borrowed)) {
+        arena_write(last_borrowed, FIELD_A_SLOT, 0);
+    }
     NodeId resume = new_continuation();
     node_set_tag(lowering_current_continuation, TERM_CALL);
     node_set_name(lowering_current_continuation, function);
@@ -487,6 +517,7 @@ void lower_aggregate_expression(NodeId expression, cell destination, cell length
     }
     if (kind == NODE_CALL_EXPRESSION) {
         lower_ast_call(expression);
+        if (node_value(expression)) { return; }
         cell index;
         while (index < length) {
             append_ir_instruction(IR_COPY_OUTBOX, destination + index, index);
@@ -597,7 +628,9 @@ void lower_ast_expression(NodeId expression, cell destination) {
     }
     if (kind == NODE_CALL_EXPRESSION) {
         lower_ast_call(expression);
-        append_ir_instruction(IR_COPY_ABI_VALUE, destination, 0);
+        if (!node_value(expression)) {
+            append_ir_instruction(IR_COPY_ABI_VALUE, destination, 0);
+        }
         return;
     }
     if (kind == NODE_UNARY_EXPRESSION) {
@@ -645,6 +678,14 @@ void lower_ast_expression(NodeId expression, cell destination) {
         lower_ast_expression(node_a(expression), destination);
         cell right_slot = allocate_lowering_temp();
         if (binary_has_immediate(expression)) {
+            if (operator == AST_BINARY_ADD || operator == AST_BINARY_SUBTRACT) {
+                cell value = binary_immediate(expression);
+                if (operator == AST_BINARY_SUBTRACT) { value = 0 - value; }
+                append_ir_instruction(IR_ADD_CONSTANT, destination, value);
+                arena_write(lowering_instruction_tail, FIELD_A_SLOT, right_slot);
+                release_lowering_temp(right_slot);
+                return;
+            }
             append_ir_instruction(
                 IR_SET,
                 right_slot,
@@ -898,6 +939,21 @@ void lower_ast_statement(NodeId statement) {
     if (kind == NODE_ASSIGNMENT) {
         NodeId left = node_a(statement);
         cell aggregate_cells = bounded_type_cells(expression_type(left));
+        cell assignment = node_tag(statement);
+        if (node_tag(left) == RESOLVED_LOCAL
+            && (assignment == AST_ASSIGNMENT_ADD || assignment == AST_ASSIGNMENT_SUBTRACT)) {
+            NodeId right = node_b(statement);
+            cell right_kind = node_kind(right);
+            if (right_kind == NODE_LITERAL_EXPRESSION) {
+                cell value = literal_value(right);
+                if (assignment == AST_ASSIGNMENT_SUBTRACT) { value = 0 - value; }
+                cell temporary = allocate_lowering_temp();
+                append_ir_instruction(IR_ADD_CONSTANT, node_value(left), value);
+                arena_write(lowering_instruction_tail, FIELD_A_SLOT, temporary);
+                release_lowering_temp(temporary);
+                return;
+            }
+        }
         if (node_tag(left) == RESOLVED_LOCAL
             && node_tag(statement) == AST_ASSIGNMENT_SET) {
             NodeId right = node_b(statement);
@@ -905,7 +961,7 @@ void lower_ast_statement(NodeId statement) {
             cell direct = direct_assignment_kind(right, destination, aggregate_cells);
             if (direct == 2) { return; }
             if (direct) {
-                // Calls snapshot every argument before receiving into this
+                // Calls deliver every argument before receiving into this
                 // local. Static copies are admitted only for disjoint ranges.
                 if (type_is_aggregate(expression_type(left))) {
                     lower_aggregate_expression(right, destination, aggregate_cells);
@@ -1035,6 +1091,9 @@ void lower_ast_statement(NodeId statement) {
             // A static local place is owned by this dying activation. Return
             // its cells directly; globals and computed values need a snapshot.
             cell expression_kind = node_kind(expression);
+            if (expression_kind == NODE_CALL_EXPRESSION) {
+                node_set_value(expression, 1);
+            }
             cell direct = (expression_kind == NODE_NAME_EXPRESSION
                 || expression_kind == NODE_FIELD_EXPRESSION
                 || expression_kind == NODE_INDEX_EXPRESSION)
@@ -1059,6 +1118,11 @@ void lower_ast_statement(NodeId statement) {
                     lower_ast_expression(expression, slot);
                 }
                 finish_return(slot);
+            }
+            if (expression_kind == NODE_CALL_EXPRESSION) {
+                // The resume returns its inbox directly. Retain slot/length
+                // only for the public CIR's ordinary receive/return expansion.
+                arena_write(lowering_current_continuation, FIELD_C_PAGE, 1);
             }
         }
         lowering_current_continuation = null_node();

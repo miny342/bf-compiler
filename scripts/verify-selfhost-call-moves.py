@@ -22,6 +22,15 @@ Triple identity(Triple p) { return p; }
 Triple repeated(Triple a, Triple b, cell n) {
     Triple r; r.x=a.x+b.y+n; r.y=a.y+b.z; r.z=a.z+b.x; return r;
 }
+Triple tail_repeat(Triple p) { return repeated(p,p,p.x); }
+cell overlapping(Triple a, cell v, Triple b) {
+    return a.x+a.y+a.z+v+b.x+b.y+b.z;
+}
+cell tail_overlap(Triple p) { return overlapping(p,p.y,p); }
+cell tail_nested(Triple p) { return sum(p.x,scalar_field(p)); }
+cell non_tail(Triple p) { return sum(p.x,p.y)+p.x; }
+cell scalar_mix(cell v, Triple p) { return v+p.x+p.y+p.z; }
+cell reverse_mix(Triple p, cell v) { return v+p.x+p.y+p.z; }
 cell change(cell n) { global.x=n; global.y=n+1; global.z=n+2; return n; }
 cell first(Triple p, cell n) { output(p.x);output(p.y);output(p.z);return n; }
 Triple get_global() { return global; }
@@ -33,6 +42,7 @@ cell recur_scalar(cell a, cell d) { if(d) { return recur_scalar(a+1,d-1); } retu
 cell even(cell d, cell v) { if(d) { return odd(d-1,v+1); } return v; }
 cell odd(cell d, cell v) { if(d) { return even(d-1,v+1); } return v; }
 cell[32] echo(cell[32] p) { return p; }
+cell[32] tail_echo(cell[32] p) { return echo(p); }
 Triple pick_field(Triple p) { Box b; b.value=p; return b.value; }
 Triple pick_element(Triple p) { Triple[2] a; a[1]=p; return a[1]; }
 Box make_box(Triple p) { Box b; b.pad=255; b.value=p; return b; }
@@ -50,9 +60,16 @@ void main() {
         output(q.x);output(q.y);output(q.z);output(p.x);output(p.y);output(p.z);
         Triple r=repeated(p,p,b);output(r.x);output(r.y);output(r.z);
         output(p.x);output(p.y);output(p.z);
+        Triple tail=tail_repeat(p);output(tail.x);output(tail.y);output(tail.z);
+        output(tail_overlap(p));output(tail_nested(p));output(non_tail(p));
+        output(p.x);output(p.y);output(p.z);
         global=p;
         // The first argument must remain the old snapshot when change runs.
         cell t=first(global,change(b));output(t);
+        // A local place survives a later argument call without materializing
+        // another snapshot. Scalar and repeated aggregate sources stay live.
+        t=first(p,change(b));output(t);
+        output(sum(a,side(b)));output(a);output(b);
         Triple g=get_global();output(g.x);output(g.y);output(g.z);
         output(global.x);output(global.y);output(global.z);
         Triple deep=recurse(p,3);output(deep.x);output(deep.y);output(deep.z);
@@ -68,7 +85,7 @@ void main() {
         output(scalar_field(p));
         cell[32] payload; cell j;
         while(j<32) { payload[j]=a+j; j+=1; }
-        cell[32] copy=echo(payload);j=0;
+        cell[32] copy=tail_echo(payload);j=0;
         while(j<32) { output(copy[j]);output(payload[j]);j+=1; }
         output(pick_byte(payload));output(payload[31]);output(global_y());
         cell k;if(a<32){k=a;}
@@ -111,6 +128,17 @@ void main() {
         output(p.x);output(p.y);output(p.z);output(payload[31]);
         // Repeated projections reuse dirty temporary cells and evaluate once.
         hits=0;output(make(side(a)).y);output(make(side(b)).x);output(hits);
+        // A call result overwrites its local source, but later argument
+        // readers (including overlapping aggregate views) still see the old value.
+        cell v=a;v=sum(v,v);output(v);output(a);
+        v=a;v=sum(v,side(v));output(v);output(a);
+        Triple alias=p;alias.x=scalar_mix(alias.x,alias);
+        output(alias.x);output(alias.y);output(alias.z);
+        alias=p;alias.x=reverse_mix(alias,alias.x);
+        output(alias.x);output(alias.y);output(alias.z);
+        alias=p;alias.x=scalar_mix(alias.x,make(a));
+        output(alias.x);output(alias.y);output(alias.z);
+        output(p.x);output(p.y);output(p.z);
     }
 }
 """
@@ -124,7 +152,8 @@ def fixture(values):
         g = [b, (b+1) & 255, (b+2) & 255]
         data.extend((1, a, b))
         result = [2*a, a, *p, *p, p[0]+p[1]+b, p[1]+p[2], p[2]+p[0], *p,
-                  *p, b, *g, *g, a+3, p[1], p[2], *p, *g, *p, a+3, a, b,
+                  3*a+1, 2*a+3, 2*a+2, 7*a+7, 2*a+1, 3*a+1, *p,
+                  *p, b, *p, b, a+b, a, b, *g, *g, a+3, p[1], p[2], *p, *g, *p, a+3, a, b,
                   a+b, a, b, *p, *p, p[1]]
         result.extend(x for j in range(32) for x in (a+j, a+j))
         k = a if a < 32 else 0
@@ -134,6 +163,8 @@ def fixture(values):
         result.extend((*p, *p, *p, a+31, a+31, 2*a+1))
         result.extend((2*a+b+1, b, *p, *p, a+31, a+31, *g, *g, 2*a+2*b+1, 7, 104, 105, 2, 255, 1))
         result.extend((a+1,b+2,*p,a+1,a+2,a+3,a+31,a+2,a+1,*p,a+31,a+1,b,2))
+        result.extend((2*a,a,2*a,a,4*a+3,a+1,a+2,4*a+3,a+1,a+2,
+                       4*a+3,a+1,a+2,*p))
         expected.extend(x & 255 for x in result)
     data.append(0)
     return bytes(data), bytes(expected)
@@ -145,9 +176,12 @@ def main():
     parser.add_argument("--interpreter", required=True, type=Path)
     parser.add_argument("--selfhost-compiler", type=Path)
     parser.add_argument("--enable-nibble-transfer", action="store_true")
+    parser.add_argument("--enable-bit-dispatch", action="store_true")
     args = parser.parse_args()
     compiler, interpreter = str(args.compiler.resolve()), str(args.interpreter.resolve())
     flags = ["--enable-nibble-transfer"] if args.enable_nibble_transfer else []
+    if args.enable_bit_dispatch:
+        flags.append("--enable-bit-dispatch")
 
     def run(command, data=b""):
         result = subprocess.run(command, input=data, capture_output=True, cwd=ROOT, timeout=300)

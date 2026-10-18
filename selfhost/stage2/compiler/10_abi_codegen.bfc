@@ -1,7 +1,8 @@
 // 16-bit logical offset portalとaggregate outboxを持つ第12段階Continuation ABI backend。
 // 全functionを同じframe幅にすることで、直接・相互再帰を同じcall/return
 // sequenceで扱う。PCとreturn PCはarena handleとは別の16-bit dispatch ID。
-// Rustの16-cell chunk ABIとは別方式で、16-cell headerに可変長dataを続ける。
+// 既定の16-cell headerに可変長dataを続ける。bit版は必要幅のPC列を追加する。
+// PC／配置／選択はconcatが10_dispatch_bytes/bitsの一方だけを組み込む。
 
 const cell FRAME_ACTIVE = 0;
 const cell FRAME_PC_LOW = 1;
@@ -47,31 +48,6 @@ cell dispatch_page_width(NodeId count) {
     return width;
 }
 
-// Run once after lowering, before the BF profile header. Rewrite only the
-// backend's dispatch fields, keeping NodeId references and CIR unchanged.
-// IDs remain nonzero and increasing, including across function boundaries.
-void balance_dispatch_ids() {
-    cell width = dispatch_page_width(continuation_dispatch_id(last_continuation));
-    if (width == 0) {
-        return;
-    }
-    NodeId continuation = first_continuation;
-    NodeId id;
-    id.slot = 1;
-    while (!node_is_null(continuation)) {
-        set_continuation_dispatch_id(continuation, id);
-        continuation = node_next(continuation);
-        id.slot += 1;
-        if (id.slot == width) {
-            id.slot = 0;
-            id.page += 1;
-        }
-    }
-}
-
-cell physical_frame_slot(cell slot) {
-    return FRAME_DATA_BASE + slot;
-}
 
 cell emit_add_constant(cell position, cell destination, cell value) {
     if (value == 0) {
@@ -504,14 +480,17 @@ cell emit_transfer_to_global(
     return position;
 }
 
-// lower_ast_call stages every argument into distinct owned temporaries before
-// the call. They are released at resume, so none needs to survive this move.
+// Owned call temporaries are released at resume and can be consumed.
 cell emit_transfer_to_next_context(
     cell position,
     cell source,
     cell destination,
-    cell frame_cells
+    cell frame_cells,
+    cell preserve
 ) {
+    if (preserve) {
+        position = emit_clear(position, FRAME_RESTORE);
+    }
     position = emit_move_to(position, source);
     compiler_output!('[');
     compiler_output!('-');
@@ -523,8 +502,15 @@ cell emit_transfer_to_next_context(
     position = emit_move_to(position, 0);
     emit_repeat_character('<', frame_cells);
     position = 0;
+    if (preserve) {
+        position = emit_move_to(position, FRAME_RESTORE);
+        compiler_output!('+');
+    }
     position = emit_move_to(position, source);
     compiler_output!(']');
+    if (preserve) {
+        position = emit_transfer(position, FRAME_RESTORE, source, 0);
+    }
     position = emit_move_to(position, 0);
     return position;
 }
@@ -908,6 +894,8 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
         position = emit_add_constant(position, FRAME_RESTORE, 0 - value);
     } else if (kind == IR_ADD) {
         position = emit_transfer(position, source, destination, 0);
+    } else if (kind == IR_ADD_CONSTANT) {
+        position = emit_add_constant(position, destination, instruction_source(instruction));
     } else if (kind == IR_SUBTRACT) {
         position = emit_transfer(position, source, destination, 1);
     } else if (kind == IR_NEGATE) {
@@ -992,16 +980,14 @@ cell emit_call_terminator(cell position, NodeId continuation) {
     // Portals only visit globals or the current frame. Thus the free frame
     // above the frontier is already zero, including scratch and outbox.
     position = emit_add_constant(position, FRAME_ACTIVE, 1);
-    position = emit_add_constant(position, FRAME_NEXT_PC_LOW, entry_id.slot);
-    position = emit_add_constant(position, FRAME_NEXT_PC_HIGH, entry_id.page);
-    position = emit_add_constant(position, FRAME_RETURN_PC_LOW, resume_id.slot);
-    position = emit_add_constant(position, FRAME_RETURN_PC_HIGH, resume_id.page);
+    position = emit_call_pc(position,entry_id,resume_id);
     position = emit_previous_context(position, frame_cells);
 
     NodeId argument = node_c(continuation);
     while (!node_is_null(argument)) {
         cell source = node_value(argument);
         cell destination = arena_read(argument, FIELD_B_PAGE);
+        cell preserve = arena_read(argument, FIELD_A_SLOT);
         cell cells = 1;
         if (node_tag(argument) == AST_DECLARATION_ARRAY) {
             cells = arena_read(argument, FIELD_A_PAGE);
@@ -1012,7 +998,8 @@ cell emit_call_terminator(cell position, NodeId continuation) {
                 position,
                 physical_frame_slot(source + index),
                 physical_frame_slot(destination + index),
-                frame_cells
+                frame_cells,
+                preserve
             );
             index += 1;
         }
@@ -1025,44 +1012,47 @@ cell emit_call_terminator(cell position, NodeId continuation) {
 cell emit_return_terminator(cell position, NodeId continuation) {
     cell frame_cells = stage8_frame_cells;
     cell slot = node_value(continuation);
+    cell forward = arena_read(continuation, FIELD_C_PAGE);
     if (node_tag(continuation) == TERM_RETURN_ARRAY) {
         cell length = arena_read(continuation, FIELD_NAME_PAGE);
         cell index;
         while (index < length) {
+            cell source = slot + index;
+            if (forward) { source = stage8_outbox_base + index; }
             // Every resume consumes the whole returned payload. Caller
             // inboxes start zero and no user instruction writes them.
             position = emit_transfer_to_previous_context(
                 position,
-                physical_frame_slot(slot + index),
+                physical_frame_slot(source),
                 physical_frame_slot(stage8_outbox_base + index),
                 frame_cells
             );
             index += 1;
         }
     } else if (slot != VOID_RETURN_SLOT) {
+        cell source = physical_frame_slot(slot);
+        if (forward) { source = FRAME_VALUE; }
         position = emit_transfer_to_previous_context(
             position,
-            physical_frame_slot(slot),
+            source,
             FRAME_VALUE,
             frame_cells
         );
     }
-    position = emit_transfer_to_previous_context(
-        position,
-        FRAME_RETURN_PC_LOW,
-        FRAME_NEXT_PC_LOW,
-        frame_cells
-    );
-    position = emit_transfer_to_previous_context(
-        position,
-        FRAME_RETURN_PC_HIGH,
-        FRAME_NEXT_PC_HIGH,
-        frame_cells
-    );
+    position = emit_return_pc(position);
 
+    // Only this function's local high-water mark can have been written.
+    // The common frame's padding stays zero; outbox is shared separately.
+    NodeId function = node_b(continuation);
+    cell clear_cells = physical_frame_slot(node_value(node_c(function)));
     cell clear_index;
-    while (clear_index < frame_cells) {
+    while (clear_index < clear_cells) {
         position = emit_clear(position, clear_index);
+        clear_index += 1;
+    }
+    clear_index = 0;
+    while (clear_index < stage8_outbox_cells) {
+        position = emit_clear(position, physical_frame_slot(stage8_outbox_base + clear_index));
         clear_index += 1;
     }
     position = emit_previous_context(position, frame_cells);
@@ -1078,20 +1068,17 @@ cell emit_continuation_terminator(cell position, NodeId continuation) {
     } else if (kind == TERM_GOTO) {
         NodeId target = node_name(continuation);
         NodeId target_id = continuation_dispatch_id(target);
-        position = emit_constant(position, FRAME_NEXT_PC_LOW, target_id.slot);
-        position = emit_constant(position, FRAME_NEXT_PC_HIGH, target_id.page);
+        position = emit_next_pc(position, target_id, 0);
     } else if (kind == TERM_BRANCH) {
         NodeId then_target = node_name(continuation);
         NodeId else_target = node_b(continuation);
         NodeId then_id = continuation_dispatch_id(then_target);
         NodeId else_id = continuation_dispatch_id(else_target);
-        position = emit_constant(position, FRAME_NEXT_PC_LOW, else_id.slot);
-        position = emit_constant(position, FRAME_NEXT_PC_HIGH, else_id.page);
+        position = emit_next_pc(position, else_id, 0);
         cell condition = physical_frame_slot(node_value(continuation));
         position = emit_loop_open(position, condition);
         position = emit_clear(position, condition);
-        position = emit_constant(position, FRAME_NEXT_PC_LOW, then_id.slot);
-        position = emit_constant(position, FRAME_NEXT_PC_HIGH, then_id.page);
+        position = emit_next_pc(position, then_id, 1);
         position = emit_loop_close(position, condition);
     } else if (kind == TERM_CALL) {
         emit_profile_category!(3);
@@ -1118,113 +1105,9 @@ cell emit_dispatch_body(cell position, NodeId continuation) {
     return emit_continuation_terminator(position, continuation);
 }
 
-// PcLowを最小IDで正規化し、入れ子loopを一段進むたびに破壊的に
-// decrementする。Branchは一致したcaseだけが一度消費する。
-cell emit_countdown_case(cell position, NodeId continuation) {
-    position = emit_loop_open(position, FRAME_BRANCH);
-    position = emit_move_to(position, FRAME_BRANCH);
-    compiler_output!('-');
-    position = emit_move_to(position, 0);
-    emit_profile_continuation!(continuation);
-    position = emit_dispatch_body(position, continuation);
-    emit_profile_category!(1);
-    position = emit_loop_close(position, FRAME_BRANCH);
-    return position;
-}
-
-cell emit_low_countdown_level(
-    cell position, NodeId continuation, cell remaining
-) {
-    position = emit_loop_open(position, FRAME_PC_LOW);
-    if (remaining == 0) {
-        position = emit_clear(position, FRAME_PC_LOW);
-        position = emit_clear(position, FRAME_BRANCH);
-    } else {
-        position = emit_move_to(position, FRAME_PC_LOW);
-        compiler_output!('-');
-        // Keep adjacent decrements nested as [-[-... so the interpreter can
-        // fold the descent. Returning to the origin here inserts <> per level.
-        NodeId next = node_next(continuation);
-        position = emit_low_countdown_level(position, next, remaining - 1);
-    }
-    position = emit_loop_close(position, FRAME_PC_LOW);
-    return emit_countdown_case(position, continuation);
-}
-
-cell emit_dispatch_page(cell position, NodeId first, NodeId after) {
-    NodeId first_id = continuation_dispatch_id(first);
-    NodeId last = first;
-    NodeId probe = node_next(first);
-    while (!node_equals(probe, after)) {
-        last = probe;
-        probe = node_next(probe);
-    }
-    NodeId last_id = continuation_dispatch_id(last);
-    position = emit_add_constant(
-        position, FRAME_PC_LOW, 0 - first_id.slot
-    );
-    position = emit_constant(position, FRAME_BRANCH, 1);
-    position = emit_low_countdown_level(
-        position, first, last_id.slot - first_id.slot
-    );
-    return position;
-}
-
-NodeId next_dispatch_page(NodeId first) {
-    NodeId first_id = continuation_dispatch_id(first);
-    NodeId result = node_next(first);
-    while (!node_is_null(result)) {
-        NodeId result_id = continuation_dispatch_id(result);
-        if (result_id.page != first_id.page) {
-            return result;
-        }
-        result = node_next(result);
-    }
-    return result;
-}
-
-cell emit_page_countdown_case(
-    cell position, NodeId first, NodeId after
-) {
-    position = emit_loop_open(position, FRAME_BRANCH);
-    position = emit_move_to(position, FRAME_BRANCH);
-    compiler_output!('-');
-    position = emit_dispatch_page(position, first, after);
-    position = emit_loop_close(position, FRAME_BRANCH);
-    return position;
-}
-
-cell emit_page_countdown_level(
-    cell position, NodeId first, cell remaining
-) {
-    NodeId after = next_dispatch_page(first);
-    position = emit_loop_open(position, FRAME_PC_HIGH);
-    if (remaining == 0) {
-        position = emit_clear(position, FRAME_PC_HIGH);
-        position = emit_clear(position, FRAME_BRANCH);
-    } else {
-        position = emit_move_to(position, FRAME_PC_HIGH);
-        compiler_output!('-');
-        position = emit_page_countdown_level(position, after, remaining - 1);
-    }
-    position = emit_loop_close(position, FRAME_PC_HIGH);
-    return emit_page_countdown_case(position, first, after);
-}
 
 // Page numbers and the low bytes within each page are consecutive, including
 // after balancing, so both levels can use countdown without equality scans.
-cell emit_dispatch_countdown(cell position, NodeId first, NodeId last) {
-    NodeId first_id = continuation_dispatch_id(first);
-    NodeId last_id = continuation_dispatch_id(last);
-    position = emit_add_constant(
-        position, FRAME_PC_HIGH, 0 - first_id.page
-    );
-    position = emit_constant(position, FRAME_BRANCH, 1);
-    position = emit_page_countdown_level(
-        position, first, last_id.page - first_id.page
-    );
-    return position;
-}
 
 void calculate_stage8_frame_size() {
     cell maximum;
@@ -1244,13 +1127,15 @@ void calculate_stage8_frame_size() {
         }
         function = node_next(function);
     }
-    if (stage8_outbox_cells > 0xef
-        || maximum > 0xef - stage8_outbox_cells) {
+    cell available = 255 - physical_frame_slot(0);
+    if (stage8_outbox_cells > available
+        || maximum > available - stage8_outbox_cells) {
         fail('H', 'T');
     }
     stage8_outbox_base = maximum;
-    stage8_frame_cells = FRAME_DATA_BASE + maximum + stage8_outbox_cells;
+    stage8_frame_cells = physical_frame_slot(maximum + stage8_outbox_cells);
 }
+
 
 cell emit_continuation_program(cell position) {
     calculate_stage8_frame_size();
@@ -1261,17 +1146,14 @@ cell emit_continuation_program(cell position) {
     NodeId main_entry = node_a(node_c(main_function));
     NodeId main_entry_id = continuation_dispatch_id(main_entry);
     position = emit_constant(position, FRAME_ACTIVE, 1);
-    position = emit_constant(position, FRAME_PC_LOW, main_entry_id.slot);
-    position = emit_constant(position, FRAME_PC_HIGH, main_entry_id.page);
+    position = emit_initial_pc(position,main_entry_id);
     position = emit_move_to(position, FRAME_ACTIVE);
     compiler_output!('[');
 
     NodeId first = first_continuation;
     NodeId last = last_continuation;
     emit_profile_category!(1);
-    position = emit_dispatch_countdown(position, first, last);
-    position = emit_transfer(position, FRAME_NEXT_PC_LOW, FRAME_PC_LOW, 0);
-    position = emit_transfer(position, FRAME_NEXT_PC_HIGH, FRAME_PC_HIGH, 0);
+    position = emit_dispatch_step(position,first,last);
     position = emit_move_to(position, FRAME_ACTIVE);
     compiler_output!(']');
     return position;
@@ -1283,6 +1165,7 @@ void compile_program_stage12() {
     analyze_ast_program();
     lower_ast_program();
     prepare_array_portals();
+    configure_dispatch_layout();
     balance_dispatch_ids();
     if (PROFILE_BF_OUTPUT) {
         emit_profile_header();

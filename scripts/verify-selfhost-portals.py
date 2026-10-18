@@ -15,12 +15,15 @@ def main():
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--interpreter", required=True, type=Path)
     parser.add_argument("--enable-nibble-transfer", action="store_true")
+    parser.add_argument("--enable-bit-dispatch", action="store_true")
     parser.add_argument("--selfhost-compiler", type=Path,
                         help="also generate each fixture with this BF compiler and compare bytes")
     args = parser.parse_args()
     compiler = str(args.compiler.resolve())
     interpreter = str(args.interpreter.resolve())
     codegen_flags = ["--enable-nibble-transfer"] if args.enable_nibble_transfer else []
+    if args.enable_bit_dispatch:
+        codegen_flags.append("--enable-bit-dispatch")
     (ROOT / "tmp").mkdir(exist_ok=True)
 
     def run(command, data=b""):
@@ -45,7 +48,8 @@ def main():
                 bootstrapped = run([interpreter, "--unlimited-tape", "--no-progress",
                                     str(args.selfhost_compiler.resolve())], program.encode()).stdout
                 assert bootstrapped == bf, (name, "BF and IR compiler outputs differ")
-            assert len(bf) < maximum_bytes, (name, len(bf))
+            limit = maximum_bytes * 2 if args.enable_bit_dispatch else maximum_bytes
+            assert len(bf) < limit, (name, len(bf))
             artifact = path.with_suffix(".bf")
             artifact.write_bytes(bf)
             result = run([interpreter, "--unlimited-tape", "--no-progress",
@@ -53,6 +57,16 @@ def main():
                           "--profile-format", "json", str(artifact)], data)
             assert result.stdout == expected, (name, result.stdout[:100], expected[:100])
             report = json.loads(result.stderr)
+            if name in {"page-256-carry", "sixteen-page-boundary",
+                        "seventeenth-partial-page", "aggregate-page-reuse"}:
+                reference = run([interpreter, "--unlimited-tape", "--no-progress", "--stats",
+                                 "--disable-clear", "--disable-scan", "--disable-transfer",
+                                 "--disable-countdown", "--disable-compare",
+                                 "--disable-remote-transfer", str(artifact)], data)
+                assert reference.stdout == expected, (name, "RLE-only output differs")
+                count = re.search(rb"(?m)^executed_rle_instructions=(\d+)$", reference.stderr)
+                assert count and int(count[1]) == report["run_stats"]["executed_rle_instructions"], (
+                    name, "native and RLE-only counters differ")
             functions = {s["label"] for s in report["profile"]["sites"] if s["kind"] == "function"}
             assert {"portal0", "portal1", "portal2", "portal3"} <= functions
             if ordinary:
@@ -104,6 +118,19 @@ def main():
         check("partial-page", bounds, bytes((2, 128)))
         check("out-of-bounds", bounds, bytes((3, 0)), bytes(4))
 
+        # The high byte fits in one nibble through 4096 cells; 4097 needs a
+        # second digit on its last element. An unaligned base also exercises
+        # the independent carry, plus invalid accesses and repeated requests.
+        for name, shape, last, invalid in [
+            ("sixteen-page-boundary", "[16][256]", (15, 255), (16, 0)),
+            ("seventeenth-partial-page", "[17][241]", (16, 240), (16, 241)),
+        ]:
+            program = (f"cell before;cell{shape} data;"
+                       "void main(){before=13;while(input()){cell p=input();cell i=input();"
+                       "data[p][i]=input();output(data[p][i]);}output(before);}")
+            payload = bytes((1, *last, 81, 1, *invalid, 82, 1, *last, 83, 0))
+            check(name, program, payload, bytes((81, 0, 83, 13)))
+
         recursive = """cell[255][256] a;cell marker;cell[255][256] b;
             cell visit(cell p,cell depth){a[p][255]=p;b[p][0]=255-p;
                 if(depth){output(visit(p+1,depth-1));}
@@ -111,6 +138,28 @@ def main():
             void main(){marker=89;output(visit(15,3));output(marker);
                 output(a[15][255]);output(b[18][0]);}"""
         check("recursive-regions", recursive, b"")
+
+        # Three-byte elements straddle physical page boundaries. Repeated
+        # scalar/aggregate accesses must leave every borrowed protocol lane
+        # ready for a different accessor and a call. Invalid scalar requests
+        # are checked separately above; Rust IR rejects invalid aggregates.
+        aggregate = """struct Triple{cell x;cell y;cell z;}
+            cell before;cell marker;Triple[255] items;cell after;
+            Triple echo(Triple value){return value;}
+            void main(){before=81;marker=82;after=83;
+                while(input()){cell i=input();Triple value;
+                    value.x=input();value.y=input();value.z=input();
+                    items[i]=value;Triple got=echo(items[i]);
+                    output(got.x);output(got.y);output(got.z);
+                    items[i].y+=17;items[i].z-=39;
+                    cell next=i+1;if(next==255){next=0;}
+                    got=items[i];items[next]=got;got=items[next];
+                    output(got.x);output(got.y);output(got.z);
+                    output(before);output(marker);output(after);}}
+            """
+        payload = b"".join(bytes((1, i, (i*19)%256, (i*7)%256, 255-i))
+                           for i in (84, 85, 170, 254, 0, 84, 254, 85)) + b"\0"
+        check("aggregate-page-reuse", aggregate, payload, maximum_bytes=400_000)
 
         calls = ("cell[255][256] a;" + "".join(
             f"cell f{i}(){{return {i % 256};}}" for i in range(270))

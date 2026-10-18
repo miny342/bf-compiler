@@ -2,7 +2,8 @@
 //!
 //! Header: @BFCDBG2; (@Fhhhh:hex_utf8_name;)* @ENDDBG;
 //! Body: @Chhhh; selects a nonzero 16-bit continuation ID. @P0; restores its
-//! body, @P1; selects shared dispatch (and clears the continuation), and
+//! body, @P1; selects countdown dispatch, @P5; selects bit dispatch (both clear
+//! the continuation), and
 //! @P2;/@P3;/@P4; select compare/call/return children of the current continuation.
 //! Function entries partition continuation IDs, not physical emission order.
 
@@ -103,6 +104,7 @@ pub(super) fn decode(source: &[u8], header: usize) -> Result<ProfileMap, Embedde
     let mut categories = HashMap::new();
     let mut context = None;
     let mut active = ProfileSiteId(0);
+    let mut bit_dispatch = None;
     let mut ordinal = 0_u64;
     let mut ranges: Vec<ProfileRange> = Vec::new();
     while cursor < source.len() {
@@ -151,6 +153,13 @@ pub(super) fn decode(source: &[u8], header: usize) -> Result<ProfileMap, Embedde
             } else if record == b"P1" {
                 context = None;
                 active = ProfileSiteId(1);
+            } else if record == b"P5" {
+                context = None;
+                active = *bit_dispatch.get_or_insert_with(|| {
+                    let id = sites.len() as u32;
+                    sites.push(site(id, Some(0), "abi", "abi.dispatch.bits", "dispatcher"));
+                    ProfileSiteId(id)
+                });
             } else {
                 let (category, key) = match record {
                     b"P2" => (2, "abi.frame.compare"),
@@ -238,6 +247,38 @@ mod tests {
         changed.push(b' ');
         assert!(map.validate_for_source(&changed).is_err());
         assert!(embed_profile_markers(std::str::from_utf8(source).unwrap(), &map).is_err());
+    }
+
+    #[test]
+    fn bit_dispatch_marker_has_its_own_root_site_and_restores_context() {
+        let source = b"@BFCRLE2;@BFCDBG2;@F0001:6d61696e;@ENDDBG;\
+            @P1;+@P5;>@C0001;.@P3;-@P5;<";
+        let map = embedded_profile_map(source).unwrap().unwrap();
+        map.validate_for_source(source).unwrap();
+        let countdown = map
+            .sites
+            .iter()
+            .find(|s| s.stable_key == "abi.dispatch.countdown")
+            .unwrap();
+        let bits = map
+            .sites
+            .iter()
+            .find(|s| s.stable_key == "abi.dispatch.bits")
+            .unwrap();
+        assert_ne!(countdown.id, bits.id);
+        assert_eq!(bits.parent, Some(ProfileSiteId(0)));
+        assert_eq!(map.ranges.iter().filter(|r| r.site == bits.id).count(), 2);
+        let call = map
+            .sites
+            .iter()
+            .find(|s| s.stable_key == "abi.call")
+            .unwrap();
+        let continuation = map
+            .sites
+            .iter()
+            .find(|s| s.stable_key == "function.0.continuation.1")
+            .unwrap();
+        assert_eq!(call.parent, Some(continuation.id));
     }
 
     #[test]

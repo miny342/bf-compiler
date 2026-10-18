@@ -568,10 +568,14 @@ void node_set_c(NodeId id, NodeId value) {
 }
 
 NodeId node_next(NodeId id) {
+    // NEXT_PAGE/SLOT/BANK are consecutive. The by-value id is private.
+    arena_advance_in_place!(id, FIELD_NEXT_PAGE);
     NodeId result;
-    result.page = arena_read(id, FIELD_NEXT_PAGE);
-    result.slot = arena_read(id, FIELD_NEXT_SLOT);
-    result.bank = arena_read(id, FIELD_NEXT_BANK);
+    result.page = arena_cell_read(id);
+    arena_advance_in_place!(id, 1);
+    result.slot = arena_cell_read(id);
+    arena_advance_in_place!(id, 1);
+    result.bank = arena_cell_read(id);
     return result;
 }
 

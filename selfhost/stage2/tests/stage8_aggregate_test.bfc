@@ -35,5 +35,7 @@ void test_stage8_aggregates() {
     }
     expect_test(!node_is_null(array_call_argument)
         && node_tag(array_call_argument) == AST_DECLARATION_ARRAY
-        && arena_read(array_call_argument, FIELD_A_PAGE) == 3, 'U');
+        && arena_read(array_call_argument, FIELD_A_PAGE) == 3
+        && arena_read(array_call_argument, FIELD_A_SLOT) == 1
+        && node_value(array_call_argument) == 0, 'U');
 }

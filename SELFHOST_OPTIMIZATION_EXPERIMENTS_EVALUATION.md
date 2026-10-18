@@ -1,5 +1,15 @@
 # Selfhost 最適化実験の評価
 
+2026-10-18: selfhostに最大16bit・必要幅だけのcompile-time bit PC／破壊的btree dispatcherを独立`--enable-bit-dispatch`で採用、通常call/returnとportalに対応。nibble自己入力byte1,604.12億→bit1,397.06億RLE（−12.91%）、native op＋12.17%／圧縮BF＋25.13%／frame117→156のため既定OFF。16bit・32,768 entry・両固定点・CIR・RLE counter・clippy確認。評価: optimize_logs/SELFHOST_BIT_DISPATCH_EVALUATION_20261018.md。
+
+2026-10-18: selfhostのbyte/bit PC配置・設定・選択をmode moduleへ分け、concat時に一方だけを選択。未使用emitterの構築費用を除き、既定IR wall中央値16.617→16.615秒を維持、既定の同じ旧入力BFもbyte不変。bit profileはP5／abi.dispatch.bitsで識別。評価: optimize_logs/SELFHOST_BIT_DISPATCH_EVALUATION_20261018.md。
+
+2026-10-18: selfhost portalのpage往復をdigit countdownからの一括ジャンプへ変更し、要求間のzero契約で転送先／request開始時の再clearを省略。countdown dispatcher・16-cell headerを維持。nibble改善込みの自己入力RLEは既定−11.979%／ON−20.225%、両固定点・実stage2生成・境界・RLE counter確認。評価: optimize_logs/SELFHOST_PORTAL_DIGIT_NAVIGATION_EVALUATION_20261018.md。
+
+2026-10-18: selfhost byte portalのhigh countdown到達深さで往復4桁を直接設定し、逐次更新と帰路copyを削除、既定採用。同じ旧入力の最終native op−6.473%、global dispatcher／CIR形式は維持。評価: optimize_logs/SELFHOST_PORTAL_DIGIT_NAVIGATION_EVALUATION_20261018.md。
+
+2026-10-18: selfhostの既存nibble flag内でpage2桁の表現を保持して帰路も同時設定、deadなNEXT_PC 3/4にslot2桁を保持してpage間搬送。通常frame増加なし、圧縮BF＋1.207%、slot追加分のnative op増はflag内へ限定。評価: optimize_logs/SELFHOST_PORTAL_DIGIT_NAVIGATION_EVALUATION_20261018.md。
+
 > 現在のABIはD=16のみをサポートする。以下のD=8への言及は実験当時の記録である。
 
 ## 検証済みの採否
@@ -621,3 +631,15 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-16: Rust実験aggregate=slideの4cell以上でpage間buffer搬送をslide化。転送先0領域を目印として再利用、追加scratchなし。17/33/64cell展開BF−36.17/−54.30/−63.15%、RLE＋0.28〜0.32%、生成量削減として採用。3cell以下とcompiler BF不変、selfhost未移植。評価: optimize_logs/RUST_AGGREGATE_PAGE_SLIDE_EVALUATION_20261016.md。
 
 2026-10-17: Rust新版array portalをlocal-combined／aggregate slide／対応packet slide込みで既定化し、--disable-array-portalで旧版を保持。local payload借用Callの暗黙readを寿命解析へ反映。通常・三optionの自己入力stage2がoracle一致、三option BFは評価済み442.11MB／577.14億RLEと同一。selfhost未移植。評価: optimize_logs/RUST_ARRAY_PORTAL_DEFAULT_EVALUATION_20261017.md。
+
+2026-10-17: Rustの1〜16cell aggregate引数をinline選択後・割り当て前にfield parameterへ分割し、中継snapshotをscalar replacement／copy forwardingで省く最適化を既定採用。固定compiler入力のRLE通常−17.652%／三option−9.780%、native opも減少、public wire／返値規約不変、selfhost backend未移植。評価: optimize_logs/RUST_NODEID_ARGUMENT_COPY_EVALUATION_20261017.md。
+
+2026-10-17: selfhost node_nextのprivate NodeIdを順送りしarena_read中継とoffset再計算を省略（readは3要求のまま）。同じ旧入力のstage2実行RLE−1.753%、新source全段−1.703%、stage2/3固定点一致。Rust field引数化との相互作用でstage1三optionは単独比＋0.323%だが全bootstrap RLE−2.873%、571 tests／clippy／内部test成功。評価: optimize_logs/RUST_NODEID_ARGUMENT_COPY_EVALUATION_20261017.md。
+
+2026-10-17: selfhostの静的local（scalar／field／定数index／aggregate）を一時snapshotへ詰め直さず直接calleeへ保存copyする引数搬送を既定採用。global／計算値は所有snapshotを維持、公開CIR形式不変。固定compiler入力のstage2→3 RLE−9.522%。評価: optimize_logs/SELFHOST_DIRECT_ARGUMENTS_EVALUATION_20261017.md。
+2026-10-17: selfhostの構築時に分かるliteral Add/Subと静的localのliteral +=/-=を内部IR_ADD_CONSTANTへまとめ、BFの定数加算へ直接lowering。公開CIRはSet→Addへ展開、全65,536 byte pair確認。直接引数版からRLE追加−0.471%。評価: optimize_logs/SELFHOST_DIRECT_ARGUMENTS_EVALUATION_20261017.md。
+2026-10-17: selfhostのreturn cleanupをheader＋関数localの最大使用範囲＋共通outboxへ限定し、書かれない共通frame paddingのclearを省略。共通frame幅とfree frameのzero契約を維持、即値併用版からRLE追加−0.620%。評価: optimize_logs/SELFHOST_DIRECT_ARGUMENTS_EVALUATION_20261017.md。
+
+2026-10-17: selfhostのdirect return-callで全引数評価後の最後の静的local引数だけを消費moveへ。先行する重複／重なりは保存し、CFG全走査なしで寿命を利用。自己入力RLE単独−0.820%、全範囲解析は構築費用で見送り。評価: optimize_logs/SELFHOST_CALL_LIFETIME_EVALUATION_20261017.md。
+2026-10-17: selfhostのdirect return-callのVALUE/outbox→local→親inboxを直接forwardへ。public CIRは従来の受信命令＋returnへ展開しwire不変、virtual slot予約は維持。tail消費併用で自己入力RLE−0.893%、全段合計−0.688%。評価: optimize_logs/SELFHOST_CALL_LIFETIME_EVALUATION_20261017.md。
+2026-10-17: selfhostの17ページ以上のglobal portalでoffset highも既存nibble flag内の2 digit搬送へ。既存scratchを再利用しheader/frame増なし、16ページ以下・validity/carryはbyteを維持。既存nibble版比自己入力RLE−12.455%／圧縮BF＋0.295%、native op＋18.238%のためflag既定OFFを維持。両mode固定点・public CIR・4096/4097境界確認。評価: optimize_logs/SELFHOST_PORTAL_HIGH_NIBBLE_EVALUATION_20261017.md。

@@ -49,8 +49,8 @@ void test_dispatch_encoding() {
     }
     allocated = new_continuation();
     allocated = new_continuation();
-    // 257 entries use width 17. Verify every ID, including zero low bytes,
-    // and ensure the null PC stays reserved.
+    // Byte mode balances 257 entries into width 17; bit mode keeps dense IDs.
+    // Verify zero low bytes and keep null PC reserved in both modes.
     balance_dispatch_ids();
     NodeId continuation = first_continuation;
     NodeId expected;
@@ -59,10 +59,18 @@ void test_dispatch_encoding() {
         expect_test(node_equals(continuation_dispatch_id(continuation), expected), 'D');
         continuation = node_next(continuation);
         expected.slot += 1;
-        if (expected.slot == 17) {
-            expected.slot = 0;
-            expected.page += 1;
+        if (BIT_PC_DISPATCH) {
+            if (expected.slot == 0) { expected.page += 1; }
+        } else {
+            if (expected.slot == 17) {
+                expected.slot = 0;
+                expected.page += 1;
+            }
         }
     }
-    expect_test(expected.page == 15 && expected.slot == 3, 'D');
+    if (BIT_PC_DISPATCH) {
+        expect_test(expected.page == 1 && expected.slot == 2, 'D');
+    } else {
+        expect_test(expected.page == 15 && expected.slot == 3, 'D');
+    }
 }
