@@ -192,6 +192,9 @@ cell[255][256] arena_cells_14;
 cell[255][256] arena_cells_15;
 NodeId arena_next;
 cell arena_exhausted;
+// Cold allocations consume zero free storage. Released tail nodes are
+// zeroed before rewinding; reset switches to clearing reused allocations.
+cell arena_reused;
 // Parsing owns name next links for interning; semantics later reuses them.
 // Mix length with the last spelling byte so numbered names do not share a chain.
 // MAX_NAME is 64. Separate byte arrays keep dynamic accesses at stride one.
@@ -358,6 +361,7 @@ void arena_cell_write(NodeId position, cell value) {
 }
 
 void reset_ast_arena() {
+    if (!node_is_null(arena_next)) { arena_reused = 1; }
     semantic_names_indexed = 0;
     arena_next.bank = 0;
     arena_next.page = 0;
@@ -404,8 +408,17 @@ NodeId allocate_cells(cell count) {
     }
     NodeId position = arena_next;
     NodeId result = position;
+    if (!arena_reused) {
+        // A byte-sized allocation crosses at most one page. Check the final
+        // occupied cell before advancing, preserving allocation error B/T.
+        cell step = count - 1;
+        if (position.bank == ARENA_LAST_BANK && position.page == ARENA_LAST_PAGE
+            && step > 255 - position.slot) { fail('B', 'T'); }
+        arena_advance_in_place!(position, step);
+        count = 1;
+    }
     while (count != 0) {
-        arena_cell_write(position, 0);
+        if (arena_reused) { arena_cell_write(position, 0); }
         if (position.bank == ARENA_LAST_BANK
             && position.page == ARENA_LAST_PAGE && position.slot == 0xff) {
             arena_exhausted = 1;
@@ -479,9 +492,20 @@ cell node_cell_count(cell kind) {
 
 cell release_last_node(NodeId id) {
     cell kind = node_kind(id);
-    NodeId after = arena_advance(id, node_cell_count(kind));
+    cell count = node_cell_count(kind);
+    NodeId after = arena_advance(id, count);
     if (!node_equals(after, arena_next)) {
         return 0;
+    }
+    if (!arena_reused) {
+        // Keep the cold free region zero even when literal folding rewinds it.
+        // The advance to `after` was checked above, including the final step.
+        NodeId position = id;
+        while (count != 0) {
+            arena_cell_write(position, 0);
+            arena_advance_in_place!(position, 1);
+            count -= 1;
+        }
     }
     arena_next = id;
     arena_exhausted = 0;

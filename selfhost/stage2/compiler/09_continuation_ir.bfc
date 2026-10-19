@@ -101,16 +101,10 @@ cell continuation_cells() {
 }
 
 NodeId read_context(NodeId id, cell field) {
-    NodeId result;
-    result.page = arena_read(id, field);
-    result.slot = arena_read(id, field + 1);
-    result.bank = arena_read(id, field + 2);
-    return result;
+    return arena_node_read(id, field);
 }
 void write_context(NodeId id, cell field, NodeId value) {
-    arena_write(id, field, value.page);
-    arena_write(id, field + 1, value.slot);
-    arena_write(id, field + 2, value.bank);
+    arena_node_write(id, field, value);
 }
 
 NodeId new_continuation() {
@@ -157,17 +151,20 @@ void append_ir_instruction(cell kind, cell destination, cell source) {
 }
 
 WideValue instruction_address(NodeId instruction) {
+    NodeId packed = node_a(instruction);
     WideValue result;
-    result.low = arena_read(instruction, FIELD_A_PAGE);
-    result.mid = arena_read(instruction, FIELD_A_SLOT);
-    result.high = arena_read(instruction, FIELD_A_BANK);
+    result.low = packed.page;
+    result.mid = packed.slot;
+    result.high = packed.bank;
     return result;
 }
 
 void set_instruction_address(NodeId instruction, WideValue address) {
-    arena_write(instruction, FIELD_A_PAGE, address.low);
-    arena_write(instruction, FIELD_A_SLOT, address.mid);
-    arena_write(instruction, FIELD_A_BANK, address.high);
+    NodeId packed;
+    packed.page = address.low;
+    packed.slot = address.mid;
+    packed.bank = address.high;
+    node_set_a(instruction, packed);
 }
 
 void append_global_ir_instruction(

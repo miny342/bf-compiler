@@ -69,6 +69,60 @@ void test_compact_node_sizes() {
         && binary_has_immediate(binary) && binary_immediate(binary) == 7, '<');
 }
 
+void test_arena_cold_and_reused() {
+    reset_ast_arena();
+    expect_test(!arena_reused, 'r');
+
+    // Rewinding must restore zero free storage, including fields not written
+    // by the next allocation. Merely skipping allocation clears would fail.
+    NodeId dirty = allocate_node(NODE_TYPE);
+    NodeId position = arena_advance(dirty, 1);
+    cell remaining = 17;
+    while (remaining) {
+        arena_cell_write(position, 255);
+        remaining -= 1;
+        if (remaining) { arena_advance_in_place!(position, 1); }
+    }
+    expect_test(release_last_node(dirty), 's');
+    NodeId clean = allocate_cells(18);
+    expect_test(node_equals(clean, dirty), 't');
+    position = clean;
+    remaining = 18;
+    while (remaining) {
+        expect_test(arena_cell_read(position) == 0, 'u');
+        remaining -= 1;
+        if (remaining) { arena_advance_in_place!(position, 1); }
+    }
+
+    // Cold allocation can cross the physical end of an arena bank in one step.
+    arena_next.bank = 0; arena_next.page = ARENA_LAST_PAGE; arena_next.slot = 250;
+    NodeId block = allocate_cells(17);
+    expect_test(block.bank == 0 && block.page == ARENA_LAST_PAGE && block.slot == 250
+        && arena_next.bank == 1 && arena_next.page == 0 && arena_next.slot == 11
+        && !arena_exhausted, 'v');
+    position = block;
+    remaining = 17;
+    while (remaining) {
+        expect_test(arena_cell_read(position) == 0, 'w');
+        arena_cell_write(position, 127);
+        remaining -= 1;
+        if (remaining) { arena_advance_in_place!(position, 1); }
+    }
+
+    reset_ast_arena();
+    expect_test(arena_reused, 'x');
+    arena_next = block;
+    clean = allocate_cells(17);
+    expect_test(node_equals(clean, block), 'y');
+    position = clean;
+    remaining = 17;
+    while (remaining) {
+        expect_test(arena_cell_read(position) == 0, 'z');
+        remaining -= 1;
+        if (remaining) { arena_advance_in_place!(position, 1); }
+    }
+}
+
 void test_arena_page_boundary() {
     reset_ast_arena();
     cell index;

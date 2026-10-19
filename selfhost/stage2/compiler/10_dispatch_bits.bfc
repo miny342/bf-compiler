@@ -108,12 +108,13 @@ NodeId emit_bit_tree_level(NodeId first, cell remaining, cell zero_prefix, cell 
             emit_repeat_character('>', 17);
         } else {
             NodeId body = first;
-            if (node_tag(first) == TERM_FIXED_GATE) { body = node_name(first); }
-            cell portal_entry = node_tag(body) == TERM_PORTAL_ACCESSOR;
+            cell body_kind = node_tag(first);
+            if (body_kind == TERM_FIXED_GATE) { body = node_name(first); body_kind = node_tag(body); }
+            cell portal_entry = body_kind == TERM_PORTAL_ACCESSOR;
             NodeId instruction = node_a(body);
             cell portal_resume = !node_is_null(instruction)
                 && node_tag(instruction) == IR_PORTAL_RESUME;
-            if (node_tag(body) == TERM_PORTAL_WIRE_RETURN) { portal_resume = 1; }
+            if (body_kind == TERM_PORTAL_WIRE_RETURN) { portal_resume = 1; }
             cell origin = stage8_frame_cells;
             if (portal_entry) { origin = 33; }
             else if (portal_resume) { origin = 16; }
@@ -134,10 +135,10 @@ NodeId emit_bit_tree_level(NodeId first, cell remaining, cell zero_prefix, cell 
             set_dispatch_context!(0);
             origin = stage8_frame_cells;
             if (portal_entry) { origin = 16; }
-            else if (node_tag(body) == TERM_PORTAL_WIRE
-                || (node_tag(body) == TERM_PORTAL && node_is_null(node_next(node_c(body))))) { origin = 33; }
+            else if (body_kind == TERM_PORTAL_WIRE
+                || (body_kind == TERM_PORTAL && node_is_null(node_next(node_c(body))))) { origin = 33; }
             if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)
-                && (node_tag(body) == TERM_RETURN || node_tag(body) == TERM_RETURN_ARRAY)) {
+                && (body_kind == TERM_RETURN || body_kind == TERM_RETURN_ARRAY)) {
                 origin = 0;
             }
             emit_repeat_character('>', origin);

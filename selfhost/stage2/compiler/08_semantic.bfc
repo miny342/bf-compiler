@@ -72,8 +72,11 @@ const cell CONSTANT_STATE_DONE = 2;
 WideValue type_cells(NodeId ty) {
     WideValue result;
     result.low = node_value(ty);
-    result.mid = arena_read(ty, FIELD_B_SLOT);
-    result.high = arena_read(ty, FIELD_B_BANK);
+    // B holds layout state, size mid and size high. Read both size bytes
+    // together; the extra state byte is bounded to visiting/done (1/2).
+    NodeId packed = node_b(ty);
+    result.mid = packed.slot;
+    result.high = packed.bank;
     return result;
 }
 
@@ -84,17 +87,20 @@ void set_type_cells(NodeId ty, WideValue cells) {
 }
 
 WideValue struct_field_offset(NodeId field) {
+    NodeId packed = arena_node_read(field, FIELD_TAG);
     WideValue result;
-    result.low = node_value(field);
-    result.mid = node_tag(field);
-    result.high = arena_read(field, FIELD_B_PAGE);
+    result.low = packed.slot;
+    result.mid = packed.page;
+    result.high = packed.bank;
     return result;
 }
 
 void set_struct_field_offset(NodeId field, WideValue offset) {
-    node_set_value(field, offset.low);
-    node_set_tag(field, offset.mid);
-    arena_write(field, FIELD_B_PAGE, offset.high);
+    NodeId packed;
+    packed.page = offset.mid;
+    packed.slot = offset.low;
+    packed.bank = offset.high;
+    arena_node_write(field, FIELD_TAG, packed);
 }
 
 WideValue resolved_address(NodeId expression) {
@@ -128,17 +134,20 @@ void set_projection(NodeId expression, WideValue amount, cell kind) {
 }
 
 WideValue global_base(NodeId global) {
+    NodeId packed = node_c(global);
     WideValue result;
-    result.low = arena_read(global, FIELD_C_PAGE);
-    result.mid = arena_read(global, FIELD_C_SLOT);
-    result.high = arena_read(global, FIELD_C_BANK);
+    result.low = packed.page;
+    result.mid = packed.slot;
+    result.high = packed.bank;
     return result;
 }
 
 void set_global_base(NodeId global, WideValue base) {
-    arena_write(global, FIELD_C_PAGE, base.low);
-    arena_write(global, FIELD_C_SLOT, base.mid);
-    arena_write(global, FIELD_C_BANK, base.high);
+    NodeId packed;
+    packed.page = base.low;
+    packed.slot = base.mid;
+    packed.bank = base.high;
+    node_set_c(global, packed);
 }
 
 WideValue global_cells(NodeId global) {
