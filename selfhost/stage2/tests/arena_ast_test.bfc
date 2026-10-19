@@ -37,7 +37,8 @@ void test_compact_node_sizes() {
         && node_cell_count(NODE_INSTRUCTION) == 18, '6');
     expect_test(node_cell_count(NODE_NAME_EXPRESSION) == 20
         && node_cell_count(NODE_GLOBAL) == 20, '7');
-    expect_test(node_cell_count(NODE_FUNCTION) == 18
+    // Function attributes reserve one cell beyond the original 18-cell record.
+    expect_test(node_cell_count(NODE_FUNCTION) == 19
         && node_cell_count(NODE_CONTINUATION) == 20, '8');
 
     reset_ast_arena();

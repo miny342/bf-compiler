@@ -63,13 +63,6 @@ void prepare_portal_wires() {
     NodeId tail = first_portal_wire;
     while (!node_is_null(node_next(tail))) { tail = node_next(tail); }
     node_set_next(tail, first_continuation); first_continuation = first_portal_wire;
-    NodeId id;
-    continuation = first_continuation;
-    while (!node_is_null(continuation)) {
-        id = next_continuation_dispatch_id(id);
-        set_continuation_dispatch_id(continuation, id);
-        continuation = node_next(continuation);
-    }
 }
 
 // Only these emitters name the free packet directly. No general Move/slot
@@ -120,15 +113,16 @@ cell emit_wire_argument_byte(cell position, cell source, cell target, cell split
 }
 cell emit_wire_collect(cell position, cell source, cell target) {
     cell offset = stage8_frame_cells - dispatch_persistent_offset(target);
-    position = emit_move_to(position, 0);
-    emit_repeat_character('>', stage8_frame_cells); emit_repeat_character('>', source);
+    // Begin and end at the result local, without detouring through frame 0.
+    position = emit_clear(position, target);
+    emit_repeat_character('>', offset); emit_repeat_character('>', source);
     compiler_output!('['); compiler_output!('-');
     emit_repeat_character('<', source); emit_repeat_character('<', offset);
     compiler_output!('+');
     emit_repeat_character('>', offset); emit_repeat_character('>', source);
     compiler_output!(']');
-    emit_repeat_character('<', source); emit_repeat_character('<', stage8_frame_cells);
-    return 0;
+    emit_repeat_character('<', source); emit_repeat_character('<', offset);
+    return target;
 }
 
 cell emit_wire_request(cell position, NodeId continuation) {
@@ -170,13 +164,21 @@ cell emit_wire_request(cell position, NodeId continuation) {
     return emit_next_pc(position, continuation_dispatch_id(node_next(instruction)), 0);
 }
 
+// Shared wires never use fixed contexts. Scan directly between the free
+// packet and anchor; returning to the packet does not visit the caller head.
 cell emit_wire_packet_to_global(cell position, WideValue distance) {
-    position = emit_wire_leave(position);
-    return emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    position = emit_raw_move(position, 0);
+    emit_repeat_character('<', stage8_frame_cells);
+    compiler_output!('['); emit_repeat_character('<', stage8_frame_cells); compiler_output!(']');
+    set_dispatch_context!(0);
+    return emit_anchor_to_global_distance(0, distance);
 }
 cell emit_wire_global_to_packet(cell position, WideValue distance) {
-    position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
-    return emit_wire_enter(position);
+    position = emit_global_to_anchor_distance(position, distance);
+    emit_repeat_character('>', stage8_frame_cells);
+    compiler_output!('['); emit_repeat_character('>', stage8_frame_cells); compiler_output!(']');
+    set_dispatch_context!(0);
+    return 0;
 }
 cell emit_wire_stage_digit(cell position, cell source, cell target, WideValue distance, cell contribution) {
     position = emit_loop_open(position, source); compiler_output!('-');
@@ -257,8 +259,7 @@ cell emit_wire_return(cell position, NodeId continuation) {
             index += 1;
         }
     }
-    cell field;
-    while (field != portal_header_cells()) { position = emit_clear(position, field); field += 1; }
+    position = emit_portal_cleanup(position, node_value(continuation) == IR_ARRAY_STORE);
     position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
     position = emit_wire_restore_pc(position);
     return emit_wire_leave(position);
@@ -271,7 +272,6 @@ cell emit_wire_resume(cell position, NodeId instruction) {
         cell index;
         while (index < count) {
             cell target = physical_frame_slot(node_value(instruction) + index);
-            position = emit_clear(position, target);
             position = emit_wire_collect(position, 48 + index, target);
             index += 1;
         }

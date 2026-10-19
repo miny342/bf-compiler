@@ -62,6 +62,7 @@ void prepare_array_portals() {
     stage12_portals = 0;
     stage12_span_portals = 0;
     first_portal_accessor = null_node();
+    first_portal_wire = null_node();
     NodeId continuation = first_continuation;
     while (!node_is_null(continuation)) {
         NodeId instruction = node_a(continuation);
@@ -106,6 +107,8 @@ void prepare_array_portals() {
     }
     node_set_next(tail, first_continuation);
     first_continuation = first_portal_accessor;
+    // Insert all shared bodies before assigning dense IDs, once.
+    prepare_portal_wires();
     NodeId id;
     continuation = first_continuation;
     while (!node_is_null(continuation)) {
@@ -335,6 +338,19 @@ cell emit_portal_request(cell position, NodeId continuation) {
     return emit_current_to_global_distance(position, distance, stage8_frame_cells);
 }
 
+// Dispatch consumes both portal PC packets and their zero windows before
+// the resume runs. Only the first 16 protocol cells can retain request data.
+// Read results are drained by the resume; invalid stores may retain buffer data.
+cell emit_portal_cleanup(cell position, cell clear_buffer) {
+    cell field;
+    while (field != 16) { position = emit_clear(position, field); field += 1; }
+    if (stage12_span_portals && clear_buffer) {
+        field = portal_buffer_base();
+        while (field != portal_header_cells()) { position = emit_clear(position, field); field += 1; }
+    }
+    return position;
+}
+
 cell emit_portal_resume(cell position, NodeId instruction) {
     WideValue distance = portal_origin_distance(instruction);
     if (node_tag(instruction) == IR_ARRAY_LOAD_THREE) {
@@ -405,11 +421,7 @@ cell emit_portal_resume(cell position, NodeId instruction) {
             position = emit_loop_close(position, value_source);
         }
     }
-    cell field;
-    while (field != portal_header_cells()) {
-        position = emit_clear(position, field);
-        field += 1;
-    }
+    position = emit_portal_cleanup(position, !portal_is_load(node_tag(instruction)));
     position = emit_move_to(position, 0);
     return emit_global_to_current_distance(position, distance, stage8_frame_cells);
 }

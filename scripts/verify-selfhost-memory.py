@@ -36,11 +36,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='selfhost-memory-', dir=ROOT / 'tmp') as directory:
         work = Path(directory)
 
-        def check(name, source, datasets, rle=True):
+        def check(name, source, datasets, rle=True, expected_outputs=None):
             src = work / (name + '.bfc'); src.write_text(source)
             bf = work / (name + '.bf'); bf.write_bytes(generate(source))
-            for data in datasets:
-                expected = run([compiler, '--run-ir', str(src)], data).stdout
+            for index, data in enumerate(datasets):
+                expected = (expected_outputs[index] if expected_outputs is not None
+                            else run([compiler, '--run-ir', str(src)], data).stdout)
                 native = run([interpreter, '--unlimited-tape', '--no-progress', '--stats', str(bf)], data)
                 assert native.stdout == expected, (name, data, native.stdout, expected)
                 if rle:
@@ -98,6 +99,33 @@ def main():
             'cell rec(cell n){if(n){S r=get(0,255);return r.a+r.b+r.c+rec(n-1);}return 0;}',
             'void main(){g[0][255]=1;g[1][0]=2;g[1][1]=255;output(rec(5));}'
         ]), [b''])
+        # Invalid spans have the BF portal's bounded-access semantics: a load
+        # returns zeros and a store changes nothing. Rust IR rejects them, so
+        # model those cases independently. Alternate valid/invalid requests and
+        # scalar/triple reads to expose stale index, buffer or dispatch state.
+        requests = [(2, 253, (255, 127, 1)), (2, 254, (0, 0, 0)),
+                    (255, 255, (255, 255, 255)), (0, 15, (0, 1, 0)),
+                    (0, 15, (0, 0, 0)), (0, 255, (1, 0, 255)),
+                    (3, 0, (1, 1, 1)), (2, 253, (0, 0, 0))]
+        memory = bytearray(768)
+        expected = bytearray()
+        for page, slot, value in requests:
+            start = page * 256 + slot
+            if start + 3 <= len(memory):
+                memory[start:start + 3] = bytes(value)
+                expected.extend(memory[start:start + 3])
+            else:
+                expected.extend(bytes(3))
+            expected.append(memory[start] if start < len(memory) else 0)
+            expected.extend((81, 82))
+        data = b''.join(bytes((1, page, slot, *value))
+                        for page, slot, value in requests) + b'\0'
+        check('invalid-span-reuse', '''cell before;cell[3][256] g;cell after;
+        void main(){before=81;after=82;while(input()){cell p=input();cell s=input();
+          cell[3] b;b[0]=input();b[1]=input();b[2]=input();store(g[p][s],b);
+          load(b,g[p][s]);output(b[0]);output(b[1]);output(b[2]);
+          output(g[p][s]);output(before);output(after);}}''',
+              [data], expected_outputs=[bytes(expected)])
         # Exercise the production arena helper through the actual BF compiler,
         # including all banks, page boundaries and the scalar bank-end fallback.
         arena = (ROOT / 'selfhost/stage2/compiler/06_arena.bfc').read_text()

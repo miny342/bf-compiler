@@ -63,8 +63,9 @@ cell emit_add_constant(cell position, cell destination, cell value) {
 }
 
 cell emit_frame_copy(cell position, cell source, cell destination) {
+    // Restore is zero at instruction boundaries; every preserving copy
+    // drains it back into its source before returning.
     position = emit_clear(position, destination);
-    position = emit_clear(position, FRAME_RESTORE);
     position = emit_move_to(position, source);
     compiler_output!('[');
     compiler_output!('-');
@@ -446,8 +447,9 @@ cell emit_global_copy(
     if (NIBBLE_BF_TRANSFER) {
         return emit_global_copy_nibbles(position, distance, destination, frame_cells, 1);
     }
+    // Restore is zero at instruction boundaries; every preserving copy
+    // drains it back into its source before returning.
     position = emit_clear(position, destination);
-    position = emit_clear(position, FRAME_RESTORE);
     position = emit_current_to_global_distance(position, distance, frame_cells);
     compiler_output!('[');
     compiler_output!('-');
@@ -517,9 +519,8 @@ cell emit_transfer_to_next_context(
 ) {
     cell restore = FRAME_RESTORE;
     if (BIT_PC_DISPATCH) { restore = FRAME_PC_LOW; }
-    if (preserve) {
-        position = emit_clear(position, restore);
-    }
+    // Argument copies also drain restore before preparing the next argument.
+    // In bit mode the borrowed PC bit is zero after dispatch consumption.
     position = emit_move_to(position, source);
     compiler_output!('[');
     compiler_output!('-');
@@ -881,16 +882,18 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
         }
     }
     cell destination = physical_frame_slot(node_value(instruction));
-    cell source = physical_frame_slot(instruction_source(instruction));
+    // Decode the logical operand once. Immediate operands are not local slots;
+    // map to a physical cell only in the branches that actually read a local.
+    cell source = instruction_source(instruction);
     if (kind == IR_SET) {
-        position = emit_constant(position, destination, instruction_source(instruction));
+        position = emit_constant(position, destination, source);
     } else if (kind == IR_COPY) {
-        position = emit_frame_copy(position, source, destination);
+        position = emit_frame_copy(position, physical_frame_slot(source), destination);
     } else if (kind == IR_MOVE) {
         // Owned assignment temporaries are disjoint from the destination and
         // released immediately after delivery; preserving them is unnecessary.
         position = emit_clear(position, destination);
-        position = emit_transfer(position, source, destination, 0);
+        position = emit_transfer(position, physical_frame_slot(source), destination, 0);
     } else if (kind == IR_COPY_ABI_VALUE) {
         // The resume consumes each call result once, before another call can
         // overwrite it. User variables were never stored in this ABI inbox.
@@ -901,7 +904,7 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
         position = emit_transfer(
             position,
             physical_frame_slot(
-                stage8_outbox_base + instruction_source(instruction)
+                stage8_outbox_base + source
             ),
             destination,
             0
@@ -909,7 +912,7 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
     } else if (kind == IR_INPUT) {
         position = emit_input(position, destination);
     } else if (kind == IR_OUTPUT) {
-        position = emit_move_to(position, source);
+        position = emit_move_to(position, physical_frame_slot(source));
         compiler_output!('.');
     } else if (kind == IR_OUTPUT_STRING) {
         position = emit_literal_string(position, node_a(instruction));
@@ -917,17 +920,17 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
         // Restore is zero between instructions: copy restores consume it,
         // and nibble splitting drains its carry. No user cell aliases it.
         // Emit from it and undo the known constant with one RLE operation.
-        cell value = instruction_source(instruction);
+        cell value = source;
         position = emit_move_to(position, FRAME_RESTORE);
         position = emit_add_constant(position, FRAME_RESTORE, value);
         compiler_output!('.');
         position = emit_add_constant(position, FRAME_RESTORE, 0 - value);
     } else if (kind == IR_ADD) {
-        position = emit_transfer(position, source, destination, 0);
+        position = emit_transfer(position, physical_frame_slot(source), destination, 0);
     } else if (kind == IR_ADD_CONSTANT) {
-        position = emit_add_constant(position, destination, instruction_source(instruction));
+        position = emit_add_constant(position, destination, source);
     } else if (kind == IR_SUBTRACT) {
-        position = emit_transfer(position, source, destination, 1);
+        position = emit_transfer(position, physical_frame_slot(source), destination, 1);
     } else if (kind == IR_NEGATE) {
         position = emit_frame_negate(position, destination);
     } else if (kind == IR_SET_GLOBAL) {
@@ -965,19 +968,19 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
     } else if (kind == IR_BOOLEANIZE) {
         position = emit_frame_booleanize(position, destination);
     } else if (kind == IR_EQUAL || kind == IR_NOT_EQUAL) {
-        position = emit_transfer(position, source, destination, 1);
+        position = emit_transfer(position, physical_frame_slot(source), destination, 1);
         if (kind == IR_EQUAL) {
             position = emit_frame_not(position, destination);
         } else {
             position = emit_frame_booleanize(position, destination);
         }
     } else if (kind == IR_LESS || kind == IR_GREATER_EQUAL) {
-        position = emit_frame_less(position, destination, source, destination);
+        position = emit_frame_less(position, destination, physical_frame_slot(source), destination);
         if (kind == IR_GREATER_EQUAL) {
             position = emit_frame_not(position, destination);
         }
     } else if (kind == IR_GREATER || kind == IR_LESS_EQUAL) {
-        position = emit_frame_less(position, source, destination, destination);
+        position = emit_frame_less(position, physical_frame_slot(source), destination, destination);
         if (kind == IR_LESS_EQUAL) {
             position = emit_frame_not(position, destination);
         }
@@ -1202,7 +1205,6 @@ void compile_program_stage12() {
     lowering_batch_load = 1;
     lower_ast_program();
     prepare_array_portals();
-    prepare_portal_wires();
     prepare_fixed_resumes();
     configure_dispatch_layout();
     balance_dispatch_ids();
