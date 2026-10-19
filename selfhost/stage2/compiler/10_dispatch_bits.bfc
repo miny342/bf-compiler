@@ -113,6 +113,7 @@ NodeId emit_bit_tree_level(NodeId first, cell remaining, cell zero_prefix, cell 
             NodeId instruction = node_a(body);
             cell portal_resume = !node_is_null(instruction)
                 && node_tag(instruction) == IR_PORTAL_RESUME;
+            if (node_tag(body) == TERM_PORTAL_WIRE_RETURN) { portal_resume = 1; }
             cell origin = stage8_frame_cells;
             if (portal_entry) { origin = 33; }
             else if (portal_resume) { origin = 16; }
@@ -133,7 +134,8 @@ NodeId emit_bit_tree_level(NodeId first, cell remaining, cell zero_prefix, cell 
             set_dispatch_context!(0);
             origin = stage8_frame_cells;
             if (portal_entry) { origin = 16; }
-            else if (node_tag(body) == TERM_PORTAL) { origin = 33; }
+            else if (node_tag(body) == TERM_PORTAL_WIRE
+                || (node_tag(body) == TERM_PORTAL && node_is_null(node_next(node_c(body))))) { origin = 33; }
             if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)
                 && (node_tag(body) == TERM_RETURN || node_tag(body) == TERM_RETURN_ARRAY)) {
                 origin = 0;
@@ -265,4 +267,19 @@ WideValue physical_page_origin(WideValue address) {
     }
     address.low = 0;
     return wide_add(address, overhead);
+}
+
+// These routines operate only in the raw portal packet coordinate context.
+cell emit_wire_save_pc(cell position, NodeId id) { return emit_pc_bits(position, 66, id); }
+cell emit_wire_restore_pc(cell position) {
+    position = emit_packet_one(position, 0);
+    cell bit;
+    while (bit < stage8_pc_bits) {
+        position = emit_raw_move(position, 66 + bit);
+        compiler_output!('['); compiler_output!('-');
+        position = emit_raw_move(position, 1 + bit); compiler_output!('+');
+        position = emit_raw_move(position, 66 + bit); compiler_output!(']');
+        bit += 1;
+    }
+    return position;
 }

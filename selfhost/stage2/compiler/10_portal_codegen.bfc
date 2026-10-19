@@ -1,7 +1,7 @@
 // BF-only lowering for large global dynamic regions. Logical addresses and CIR
 // stay packed. Physical globals use [16 protocol cells | 256 payload cells].
-// Four scalar accessors plus optional triple-read/write accessors precede user
-// continuations. A shared 3-cell buffer extends the header, not ordinary frames. A request
+// Scalar/triple reads share one accessor, and scalar/triple writes share one.
+// A shared 3-cell buffer extends only page headers. A request
 // switches the dispatcher context to its base page; its site-specific resume
 // transports the result back to the still-active caller frame.
 const cell TERM_PORTAL = 8;
@@ -9,14 +9,12 @@ const cell TERM_PORTAL_ACCESSOR = 9;
 const cell IR_PORTAL_RESUME = 29;
 cell stage12_portals;
 cell stage12_span_portals;
-cell stage12_load_portals;
-cell stage12_store_portals;
 
 cell portal_buffer_base() {
     if (stage12_span_portals) { return portal_header_cells() - 3; }
     return portal_header_cells();
 }
-cell portal_accessor_count() { return 4 + stage12_load_portals + stage12_store_portals; }
+cell portal_accessor_count() { return 4; }
 cell portal_is_span(cell kind) { return kind == IR_ARRAY_LOAD_THREE || kind == IR_ARRAY_STORE_THREE; }
 cell portal_is_load(cell kind) { return kind == IR_ARRAY_LOAD || kind == IR_ARRAY_LOAD_THREE; }
 NodeId first_portal_accessor;
@@ -63,8 +61,6 @@ void split_portal_instruction(NodeId continuation, NodeId previous, NodeId instr
 void prepare_array_portals() {
     stage12_portals = 0;
     stage12_span_portals = 0;
-    stage12_load_portals = 0;
-    stage12_store_portals = 0;
     first_portal_accessor = null_node();
     NodeId continuation = first_continuation;
     while (!node_is_null(continuation)) {
@@ -77,8 +73,6 @@ void prepare_array_portals() {
                 }
                 if (portal_is_span(node_tag(instruction))) {
                     stage12_span_portals = 1;
-                    if (node_tag(instruction) == IR_ARRAY_LOAD_THREE) { stage12_load_portals = 1; }
-                    else { stage12_store_portals = 1; }
                 }
                 split_portal_instruction(continuation, previous, instruction);
                 stage12_portals = 1;
@@ -108,10 +102,7 @@ void prepare_array_portals() {
         }
         tail = accessor;
         remaining -= 1;
-        if (kind == IR_ARRAY_SUBTRACT) {
-            kind = IR_ARRAY_STORE_THREE;
-            if (stage12_load_portals) { kind = IR_ARRAY_LOAD_THREE; }
-        } else { kind += 1; }
+        kind += 1;
     }
     node_set_next(tail, first_continuation);
     first_continuation = first_portal_accessor;
@@ -159,6 +150,9 @@ WideValue portal_origin_distance(NodeId instruction) {
 void emit_portal_profile_headers() {
     if (!stage12_portals) {
         return;
+    }
+    if (!node_is_null(first_portal_wire)) {
+        compiler_output_str!("@F0001:706f7274616c5f776972655f72756e74696d65;");
     }
     NodeId accessor = first_portal_accessor;
     cell kind;
@@ -274,8 +268,8 @@ cell emit_portal_request(cell position, NodeId continuation) {
     cell kind = node_tag(instruction);
     NodeId accessor = first_portal_accessor;
     cell count = kind - IR_ARRAY_LOAD;
-    if (kind == IR_ARRAY_LOAD_THREE) { count = 4; }
-    else if (kind == IR_ARRAY_STORE_THREE) { count = 4 + stage12_load_portals; }
+    if (kind == IR_ARRAY_LOAD_THREE) { count = 0; }
+    else if (kind == IR_ARRAY_STORE_THREE) { count = 1; }
     while (count != 0) {
         accessor = node_next(accessor);
         count -= 1;
@@ -287,6 +281,11 @@ cell emit_portal_request(cell position, NodeId continuation) {
     // No nested request can run before this request's resume clears the base
     // header, including the invalid-access path. All five lanes start zero.
     position = emit_add_constant(position, FRAME_ACTIVE, 1);
+    if (stage12_span_portals && (portal_is_load(kind) || kind == IR_ARRAY_STORE || kind == IR_ARRAY_STORE_THREE)) {
+        cell count = 1;
+        if (portal_is_span(kind)) { count = 3; }
+        position = emit_add_constant(position, 7, count);
+    }
     position = emit_portal_call_pc(position,entry_id,resume_id);
     position = emit_move_to(position, 0);
     position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
@@ -300,7 +299,9 @@ cell emit_portal_request(cell position, NodeId continuation) {
             index += 1;
         }
     } else if (!portal_is_load(kind)) {
-        position = emit_portal_stage(position, physical_frame_slot(node_value(instruction)), 7, distance);
+        cell target = 7;
+        if (stage12_span_portals && kind == IR_ARRAY_STORE) { target = portal_buffer_base(); }
+        position = emit_portal_stage(position, physical_frame_slot(node_value(instruction)), target, distance);
     }
     cell low = physical_frame_slot(arena_read(instruction, FIELD_NAME_PAGE));
     cell high = physical_frame_slot(arena_read(instruction, FIELD_NAME_SLOT));
@@ -370,6 +371,8 @@ cell emit_portal_resume(cell position, NodeId instruction) {
             index += 1;
         }
     } else if (node_tag(instruction) == IR_ARRAY_LOAD) {
+        cell value_source = FRAME_VALUE;
+        if (stage12_span_portals) { value_source = portal_buffer_base(); }
         // Clear the caller destination before transporting the loaded byte.
         position = emit_move_to(position, 0);
         position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
@@ -378,7 +381,7 @@ cell emit_portal_resume(cell position, NodeId instruction) {
         if (NIBBLE_BF_TRANSFER) {
             // Decompose in the page header. Its request scratch is dead here;
             // routing the byte via anchor scratch would duplicate long moves.
-            position = emit_nibble_split(position, FRAME_VALUE, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+            position = emit_nibble_split(position, value_source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
             cell digit = FRAME_SCRATCH_0;
             cell contribution = 1;
             while (digit <= 15) {
@@ -393,13 +396,13 @@ cell emit_portal_resume(cell position, NodeId instruction) {
                 contribution = 16;
             }
         } else {
-            position = emit_loop_open(position, 7);
+            position = emit_loop_open(position, value_source);
             compiler_output!('-');
             position = emit_move_to(position, 0);
             position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
             position = emit_add_constant(position, physical_frame_slot(node_value(instruction)), 1);
             position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
-            position = emit_loop_close(position, 7);
+            position = emit_loop_close(position, value_source);
         }
     }
     cell field;
@@ -486,7 +489,10 @@ cell emit_portal_page_case(
             } else {
                 position = emit_portal_move_field(position, 8, distance, 0);
             }
-            if (kind == IR_ARRAY_STORE_THREE) {
+            if (stage12_span_portals && (kind == IR_ARRAY_LOAD || kind == IR_ARRAY_STORE)) {
+                position = emit_portal_move_field(position, 7, distance, 0);
+            }
+            if (kind == IR_ARRAY_STORE_THREE || (stage12_span_portals && kind == IR_ARRAY_STORE)) {
                 cell index;
                 while (index != 3) {
                     position = emit_portal_move_field(position, portal_buffer_base() + index, distance, 0);
@@ -501,9 +507,9 @@ cell emit_portal_page_case(
             position = emit_portal_move_field(position, 14, distance, 0);
             position = emit_portal_move_field(position, 15, distance, 0);
         } else {
-            if (kind == IR_ARRAY_LOAD) {
+            if (kind == IR_ARRAY_LOAD && !stage12_span_portals) {
                 position = emit_portal_move_field(position, 7, distance, 1);
-            } else if (kind == IR_ARRAY_LOAD_THREE) {
+            } else if (kind == IR_ARRAY_LOAD_THREE || (stage12_span_portals && kind == IR_ARRAY_LOAD)) {
                 cell index;
                 while (index != 3) {
                     position = emit_portal_move_field(position, portal_buffer_base() + index, distance, 1);
@@ -584,25 +590,73 @@ cell emit_portal_payload_store(cell position, WideValue offset, cell source) {
     return emit_loop_close(0, source);
 }
 
+cell emit_portal_markers(cell position, cell index) {
+    position = emit_loop_open(position, 7);
+    compiler_output!('-');
+    position = emit_add_constant(position, 9 + index, 1);
+    if (index != 2) { position = emit_portal_markers(position, index + 1); }
+    return emit_loop_close(position, 7);
+}
+
+cell emit_portal_slide(cell position, cell kind, cell element) {
+    cell data = portal_buffer_base();
+    // At a selected payload leaf, slot (8), validity (9), selector flag (10),
+    // carry (11) and page counter (12) are all consumed. Reuse 9..11 as markers,
+    // with zero sentinels 8/12; clear them before unwinding selector/validity.
+    cell marker = 9;
+    position = emit_portal_markers(position, 0);
+    WideValue offset = wide_add(wide_from_cell(element), wide_from_cell(portal_header_cells()));
+    if (element >= 254) {
+        cell index;
+        while (index != 3) {
+            position = emit_loop_open(position, marker + index);
+            compiler_output!('-');
+            WideValue target = wide_add(offset, wide_from_cell(index));
+            if (index > 255 - element) { target = wide_add(target, wide_from_cell(portal_header_cells())); }
+            if (kind == IR_ARRAY_LOAD) { position = emit_portal_payload_copy(position, target, data + index); }
+            else { position = emit_portal_payload_store(position, target, data + index); }
+            position = emit_loop_close(position, marker + index);
+            index += 1;
+        }
+        return position;
+    }
+    position = emit_loop_open(position, marker);
+    compiler_output!('-');
+    if (kind == IR_ARRAY_LOAD) {
+        position = emit_move_to(position, 0);
+        emit_repeat_wide('>', offset);
+        compiler_output!('['); compiler_output!('-');
+        emit_repeat_wide('<', offset);
+        position = emit_add_constant(0, data, 1);
+        position = emit_add_constant(position, marker, 1);
+        position = emit_move_to(position, 0);
+        emit_repeat_wide('>', offset);
+        compiler_output!(']');
+        emit_repeat_wide('<', offset);
+        position = emit_loop_open(0, marker);
+        compiler_output!('-');
+        position = emit_move_to(position, 0);
+        emit_repeat_wide('>', offset); compiler_output!('+');
+        emit_repeat_wide('<', offset);
+        position = emit_loop_close(0, marker);
+    } else {
+        position = emit_portal_payload_store(position, offset, data);
+    }
+    position = emit_add_constant(position, marker, 1);
+    position = emit_move_to(position, marker + 1);
+    compiler_output!(']');
+    // Processed markers are 1. Drain them while rewinding to the left sentinel.
+    compiler_output!('<'); compiler_output!('['); compiler_output!('-'); compiler_output!('<'); compiler_output!(']');
+    return 8;
+}
+
 cell emit_portal_payload_case(cell position, cell kind, cell element) {
     position = emit_loop_open(position, 10);
     compiler_output!('-');
     position = emit_move_to(position, 0);
     WideValue offset = wide_add(wide_from_cell(element), wide_from_cell(portal_header_cells()));
-    if (portal_is_span(kind)) {
-        cell index;
-        while (index != 3) {
-            WideValue location = wide_add(offset, wide_from_cell(index));
-            if (element > 253 && index > 255 - element) {
-                location = wide_add(location, wide_from_cell(portal_header_cells()));
-            }
-            if (kind == IR_ARRAY_LOAD_THREE) {
-                position = emit_portal_payload_copy(position, location, portal_buffer_base() + index);
-            } else {
-                position = emit_portal_payload_store(position, location, portal_buffer_base() + index);
-            }
-            index += 1;
-        }
+    if (stage12_span_portals && (kind == IR_ARRAY_LOAD || kind == IR_ARRAY_STORE)) {
+        position = emit_portal_slide(position, kind, element);
     } else if (kind == IR_ARRAY_LOAD) {
         position = emit_clear(position, 7);
         position = emit_clear(position, 9);

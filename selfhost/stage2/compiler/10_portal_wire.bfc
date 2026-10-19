@@ -1,0 +1,280 @@
+// Portal-only call convention. Ordinary instructions keep ordinary local slots.
+// Free packet: index34/38 and40/44, carry45, validity46, width47; store
+// digits48/52,54/58,60/64; saved PC66..81. Read results reuse48..50. PC/zero windows
+// 0..33 are untouched by arguments; scratch 9..15 is dead between dispatches.
+const cell TERM_PORTAL_WIRE = 12;
+const cell TERM_PORTAL_WIRE_RETURN = 13;
+const cell IR_WIRE_RESUME = 38;
+NodeId first_portal_wire;
+
+NodeId find_portal_wire(NodeId instruction) {
+    cell kind = IR_ARRAY_STORE;
+    if (portal_is_load(node_tag(instruction))) { kind = IR_ARRAY_LOAD; }
+    cell width = 1;
+    if (portal_is_span(node_tag(instruction))) { width = 3; }
+    WideValue address = instruction_address(instruction);
+    NodeId wire = first_portal_wire;
+    while (!node_is_null(wire)) {
+        NodeId prototype = node_c(wire);
+        WideValue other = instruction_address(prototype);
+        if (node_value(wire) == kind && address.low == other.low
+            && address.mid == other.mid && address.high == other.high
+            && arena_read(instruction, FIELD_C_PAGE) == arena_read(prototype, FIELD_C_PAGE)
+            && arena_read(instruction, FIELD_C_SLOT) == arena_read(prototype, FIELD_C_SLOT)) {
+            if (width == 3) {
+                arena_write(wire, FIELD_NAME_PAGE, width);
+                arena_write(node_b(wire), FIELD_NAME_PAGE, width);
+            }
+            return wire;
+        }
+        wire = node_next(node_b(wire));
+    }
+    wire = allocate_cells(continuation_cells());
+    NodeId resume = allocate_cells(continuation_cells());
+    node_set_tag(wire, TERM_PORTAL_WIRE);
+    node_set_tag(resume, TERM_PORTAL_WIRE_RETURN);
+    node_set_value(wire, kind); node_set_value(resume, kind);
+    node_set_c(wire, instruction); node_set_c(resume, instruction);
+    arena_write(wire, FIELD_NAME_PAGE, width);
+    arena_write(resume, FIELD_NAME_PAGE, width);
+    node_set_b(wire, resume); node_set_next(wire, resume);
+    node_set_next(resume, first_portal_wire); first_portal_wire = wire;
+    return wire;
+}
+
+// Record requests before emission. A shared body knows its region and maximum
+// width, but does not depend on where a caller's locals happen to be placed.
+void prepare_portal_wires() {
+    first_portal_wire = null_node();
+    if (!stage12_span_portals || parser_has_fixed) { return; }
+    NodeId continuation = first_continuation;
+    while (!node_is_null(continuation)) {
+        if (node_tag(continuation) == TERM_PORTAL) {
+            NodeId instruction = node_c(continuation);
+            cell kind = node_tag(instruction);
+            if (portal_is_load(kind) || kind == IR_ARRAY_STORE || kind == IR_ARRAY_STORE_THREE) {
+                node_set_next(instruction, find_portal_wire(instruction));
+                node_set_tag(node_a(node_b(continuation)), IR_WIRE_RESUME);
+            }
+        }
+        continuation = node_next(continuation);
+    }
+    if (node_is_null(first_portal_wire)) { return; }
+    NodeId tail = first_portal_wire;
+    while (!node_is_null(node_next(tail))) { tail = node_next(tail); }
+    node_set_next(tail, first_continuation); first_continuation = first_portal_wire;
+    NodeId id;
+    continuation = first_continuation;
+    while (!node_is_null(continuation)) {
+        id = next_continuation_dispatch_id(id);
+        set_continuation_dispatch_id(continuation, id);
+        continuation = node_next(continuation);
+    }
+}
+
+// Only these emitters name the free packet directly. No general Move/slot
+// classification is added. The ordinary activation size never changes here.
+cell emit_wire_enter(cell position) {
+    position = emit_move_to(position, 0);
+    emit_repeat_character('>', stage8_frame_cells);
+    set_dispatch_context!(0);
+    return 0;
+}
+cell emit_wire_leave(cell position) {
+    position = emit_raw_move(position, 0);
+    emit_repeat_character('<', stage8_frame_cells);
+    set_dispatch_context!(1);
+    return 0;
+}
+cell emit_wire_argument(cell position, cell source, cell target) {
+    cell scratch = BIT_PC_DISPATCH && source < FRAME_DATA_BASE && source != FRAME_VALUE;
+    cell offset;
+    if (scratch) { offset = target - source; }
+    else { offset = stage8_frame_cells - dispatch_persistent_offset(source); }
+    position = emit_loop_open(position, source); compiler_output!('-');
+    emit_repeat_character('>', offset);
+    if (!scratch) { emit_repeat_character('>', target); }
+    compiler_output!('+');
+    if (!scratch) { emit_repeat_character('<', target); }
+    emit_repeat_character('<', offset);
+    return emit_loop_close(source, source);
+}
+// Generate the decomposition directly in its final packet digit cells. The
+// argument lanes/guards start zero and are consumed by the shared body; carry15
+// is cleared once by the request and drained after every byte. No digit copy.
+cell emit_wire_argument_byte(cell position, cell source, cell target, cell split) {
+    if (NIBBLE_BF_TRANSFER && split) {
+        cell offset = stage8_frame_cells - dispatch_persistent_offset(source);
+        position = emit_loop_open(position, source); compiler_output!('-');
+        emit_repeat_character('>', offset); set_dispatch_context!(0);
+        position = emit_nibble_increment(0, target - 1, target, target + 4, 15, 0);
+        emit_repeat_character('<', offset); set_dispatch_context!(1);
+        position = emit_loop_close(source, source);
+        emit_repeat_character('>', offset); set_dispatch_context!(0);
+        position = 0;
+        position = emit_nibble_pack(position, target);
+        position = emit_transfer(position, 15, target + 4, 0);
+        return emit_wire_leave(position);
+    }
+    return emit_wire_argument(position, source, target);
+}
+cell emit_wire_collect(cell position, cell source, cell target) {
+    cell offset = stage8_frame_cells - dispatch_persistent_offset(target);
+    position = emit_move_to(position, 0);
+    emit_repeat_character('>', stage8_frame_cells); emit_repeat_character('>', source);
+    compiler_output!('['); compiler_output!('-');
+    emit_repeat_character('<', source); emit_repeat_character('<', offset);
+    compiler_output!('+');
+    emit_repeat_character('>', offset); emit_repeat_character('>', source);
+    compiler_output!(']');
+    emit_repeat_character('<', source); emit_repeat_character('<', stage8_frame_cells);
+    return 0;
+}
+
+cell emit_wire_request(cell position, NodeId continuation) {
+    NodeId instruction = node_c(continuation);
+    cell kind = node_tag(instruction);
+    cell low = physical_frame_slot(arena_read(instruction, FIELD_NAME_PAGE));
+    cell high = physical_frame_slot(arena_read(instruction, FIELD_NAME_SLOT));
+    position = emit_portal_validity(position, instruction);
+    position = emit_wire_argument(position, 14, 46);
+    position = emit_clear(position, 15);
+    WideValue base = instruction_address(instruction);
+    if (base.low != 0) {
+        position = emit_add_constant(position, low, base.low);
+        position = emit_frame_copy(position, low, 4);
+        position = emit_portal_less_constant(position, 4, 3, base.low);
+        position = emit_wire_argument(position, 3, 45);
+    }
+    if (!portal_is_load(kind)) {
+        cell count = 1;
+        if (portal_is_span(kind)) { count = 3; }
+        cell index;
+        while (index < count) {
+            position = emit_wire_argument_byte(position,
+                physical_frame_slot(node_value(instruction) + index), 48 + index + index + index + index + index + index, 1);
+            index += 1;
+        }
+    }
+    cell pages = arena_read(instruction, FIELD_C_SLOT);
+    cell split = pages > 16 || (pages == 16 && arena_read(instruction, FIELD_C_PAGE) != 0);
+    position = emit_wire_argument_byte(position, high, 40, split);
+    position = emit_wire_argument_byte(position, low, 34, 1);
+    position = emit_clear(position, 3); position = emit_clear(position, 4);
+    position = emit_wire_enter(position);
+    cell count = 1;
+    if (portal_is_span(kind)) { count = 3; }
+    position = emit_add_constant(position, 47, count);
+    position = emit_wire_save_pc(position, continuation_dispatch_id(node_b(continuation)));
+    position = emit_wire_leave(position);
+    return emit_next_pc(position, continuation_dispatch_id(node_next(instruction)), 0);
+}
+
+cell emit_wire_packet_to_global(cell position, WideValue distance) {
+    position = emit_wire_leave(position);
+    return emit_current_to_global_distance(position, distance, stage8_frame_cells);
+}
+cell emit_wire_global_to_packet(cell position, WideValue distance) {
+    position = emit_global_to_current_distance(position, distance, stage8_frame_cells);
+    return emit_wire_enter(position);
+}
+cell emit_wire_stage_digit(cell position, cell source, cell target, WideValue distance, cell contribution) {
+    position = emit_loop_open(position, source); compiler_output!('-');
+    position = emit_wire_packet_to_global(position, distance);
+    position = emit_add_constant(position, target, contribution);
+    if (target == 12 || target == 13) { position = emit_add_constant(position, target + 2, contribution); }
+    position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
+    return emit_loop_close(position, source);
+}
+cell emit_wire_stage_byte(cell position, cell source, cell target, WideValue distance) {
+    position = emit_wire_stage_digit(position, source, target, distance, 1);
+    if (NIBBLE_BF_TRANSFER) { position = emit_wire_stage_digit(position, source + 4, target, distance, 16); }
+    return position;
+}
+
+cell emit_wire_body(cell position, NodeId continuation) {
+    NodeId prototype = node_c(continuation);
+    WideValue distance = portal_origin_distance(prototype);
+    cell kind = node_value(continuation);
+    NodeId accessor = first_portal_accessor;
+    if (kind == IR_ARRAY_STORE) { accessor = node_next(accessor); }
+    position = emit_wire_enter(position);
+    position = emit_wire_packet_to_global(position, distance);
+    position = emit_add_constant(position, 0, 1);
+    position = emit_portal_call_pc(position, continuation_dispatch_id(accessor),
+        continuation_dispatch_id(node_b(continuation)));
+    position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
+    position = emit_wire_stage_digit(position, 47, 7, distance, 1);
+    position = emit_wire_stage_digit(position, 46, 9, distance, 1);
+    if (kind == IR_ARRAY_STORE) {
+        cell index;
+        cell width = arena_read(continuation, FIELD_NAME_PAGE);
+        while (index < width) {
+            position = emit_wire_stage_byte(position, 48 + index + index + index + index + index + index,
+                portal_buffer_base() + index, distance);
+            index += 1;
+        }
+    }
+    cell target = 11;
+    if (NIBBLE_BF_TRANSFER) {
+        position = emit_wire_stage_digit(position, 44, 13, distance, 1);
+        target = 12;
+    }
+    position = emit_wire_stage_digit(position, 40, target, distance, 1);
+    target = 14;
+    if (NIBBLE_BF_TRANSFER) { target = 11; }
+    position = emit_wire_stage_digit(position, 45, target, distance, 1);
+    position = emit_wire_stage_byte(position, 34, 8, distance);
+    return emit_wire_packet_to_global(position, distance);
+}
+
+cell emit_wire_return(cell position, NodeId continuation) {
+    WideValue distance = portal_origin_distance(node_c(continuation));
+    if (node_value(continuation) == IR_ARRAY_LOAD) {
+        cell index;
+        cell width = arena_read(continuation, FIELD_NAME_PAGE);
+        while (index < width) {
+            cell source = portal_buffer_base() + index;
+            if (NIBBLE_BF_TRANSFER) {
+                position = emit_nibble_split(position, source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+                cell digit = FRAME_SCRATCH_0;
+                cell contribution = 1;
+                while (digit <= 15) {
+                    position = emit_loop_open(position, digit); compiler_output!('-');
+                    position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
+                    position = emit_add_constant(position, 48 + index, contribution);
+                    position = emit_wire_packet_to_global(position, distance);
+                    position = emit_loop_close(position, digit);
+                    digit += 4; contribution = 16;
+                }
+            } else {
+                position = emit_loop_open(position, source); compiler_output!('-');
+                position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
+                position = emit_add_constant(position, 48 + index, 1);
+                position = emit_wire_packet_to_global(position, distance);
+                position = emit_loop_close(position, source);
+            }
+            index += 1;
+        }
+    }
+    cell field;
+    while (field != portal_header_cells()) { position = emit_clear(position, field); field += 1; }
+    position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
+    position = emit_wire_restore_pc(position);
+    return emit_wire_leave(position);
+}
+
+cell emit_wire_resume(cell position, NodeId instruction) {
+    if (portal_is_load(node_tag(instruction))) {
+        cell count = 1;
+        if (portal_is_span(node_tag(instruction))) { count = 3; }
+        cell index;
+        while (index < count) {
+            cell target = physical_frame_slot(node_value(instruction) + index);
+            position = emit_clear(position, target);
+            position = emit_wire_collect(position, 48 + index, target);
+            index += 1;
+        }
+    }
+    return position;
+}

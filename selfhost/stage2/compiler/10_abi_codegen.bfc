@@ -871,6 +871,7 @@ cell emit_literal_string(cell position, NodeId expression) {
 
 cell emit_ir_instruction(cell position, NodeId instruction) {
     cell kind = node_tag(instruction);
+    if (kind == IR_WIRE_RESUME) { return emit_wire_resume(position, node_a(instruction)); }
     if (kind == IR_PORTAL_RESUME) {
         return emit_portal_resume(position, node_a(instruction));
     }
@@ -1105,7 +1106,10 @@ cell emit_return_terminator(cell position, NodeId continuation) {
 
 cell emit_continuation_terminator(cell position, NodeId continuation) {
     cell kind = node_tag(continuation);
+    if (kind == TERM_PORTAL_WIRE) { return emit_wire_body(position, continuation); }
+    if (kind == TERM_PORTAL_WIRE_RETURN) { return emit_wire_return(position, continuation); }
     if (kind == TERM_PORTAL) {
+        if (!node_is_null(node_next(node_c(continuation)))) { return emit_wire_request(position, continuation); }
         return emit_portal_request(position, continuation);
     } else if (kind == TERM_PORTAL_ACCESSOR) {
         return emit_portal_accessor(position, node_value(continuation));
@@ -1198,6 +1202,7 @@ void compile_program_stage12() {
     lowering_batch_load = 1;
     lower_ast_program();
     prepare_array_portals();
+    prepare_portal_wires();
     prepare_fixed_resumes();
     configure_dispatch_layout();
     balance_dispatch_ids();
