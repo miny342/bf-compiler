@@ -70,12 +70,19 @@ void lower_wide_access(cell kind, cell data, NodeId expression, cell cells) {
         cell operation = kind;
         if (cells == 3 && kind == IR_WIDE_ARRAY_LOAD) { operation = IR_WIDE_ARRAY_LOAD_THREE; width = 3; }
         else if (cells == 3 && kind == IR_WIDE_ARRAY_STORE) { operation = IR_WIDE_ARRAY_STORE_THREE; width = 3; }
-        cell request_low = allocate_lowering_temp(); cell request_mid = allocate_lowering_temp(); cell request_bank = allocate_lowering_temp();
-        append_ir_instruction(IR_COPY, request_low, low); append_ir_instruction(IR_COPY, request_mid, mid);
-        append_ir_instruction(IR_COPY, request_bank, bank);
-        append_array_ir_instruction(operation, data + index, request_low, request_mid, base, capacity, RESOLVED_GLOBAL_DYNAMIC);
-        arena_write(lowering_instruction_tail, ARRAY_IR_FIELD_OFFSET_BANK, request_bank);
-        release_lowering_temp(request_low);
+        if (index + width == cells) {
+            // The owned offset dies with the final request. Let the portal
+            // consume it, including the common one-cell and grouped span case.
+            append_array_ir_instruction(operation, data + index, low, mid, base, capacity, RESOLVED_GLOBAL_DYNAMIC);
+            arena_write(lowering_instruction_tail, ARRAY_IR_FIELD_OFFSET_BANK, bank);
+        } else {
+            cell request_low = allocate_lowering_temp(); cell request_mid = allocate_lowering_temp(); cell request_bank = allocate_lowering_temp();
+            append_ir_instruction(IR_COPY, request_low, low); append_ir_instruction(IR_COPY, request_mid, mid);
+            append_ir_instruction(IR_COPY, request_bank, bank);
+            append_array_ir_instruction(operation, data + index, request_low, request_mid, base, capacity, RESOLVED_GLOBAL_DYNAMIC);
+            arena_write(lowering_instruction_tail, ARRAY_IR_FIELD_OFFSET_BANK, request_bank);
+            release_lowering_temp(request_low);
+        }
         index += width;
         if (index < cells) { append_wide_offset(IR_WIDE_OFFSET_CONSTANT, low, mid, bank, 0, wide_from_cell(1)); }
     }

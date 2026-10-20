@@ -97,6 +97,18 @@ def main():
           g[b][p][s]-=1;output(g[b][p][s]);output(b);output(p);output(s);}}''',
               [b''.join(bytes([1,b,p,s,v]) for b in [0,1] for p in [0,1,255]
                         for s in [0,254,255] for v in [0,1,127,255])+b'\0'])
+        check('wide-general-span', '''cell[2][256][256] g;
+        void main(){cell b=input();cell p=input();cell s=input();cell[5] a;
+          a[0]=1;a[1]=255;a[2]=0;a[3]=127;a[4]=254;store(g[b][p][s],a);
+          a[0]=0;a[4]=0;load(a,g[b][p][s]);
+          output(a[0]);output(a[1]);output(a[2]);output(a[3]);output(a[4]);
+          output(b);output(p);output(s);}''',
+              [bytes(row) for row in [(0,255,253),(0,255,255),(1,255,251)]])
+        check('wide-invalid-bank', '''cell before;cell[2][256][256] g;cell after;
+        void main(){before=71;after=72;cell b=input();cell p=input();cell s=input();
+          g[b][p][s]=255;output(g[b][p][s]);output(before);output(after);}''',
+              [bytes(row) for row in [(2,0,0),(2,255,255),(255,255,255)]],
+              expected_outputs=[bytes([0,71,72])]*3)
         wide_rows = [(b,p,s,v) for b in [0,1] for p in [0,254,255]
                      for s in [0,253,254,255] for v in [0,1,127,255]]
         wide_data = b''.join(bytes([1,b,p,s,v,(v+1)%256,(v+2)%256]) for b,p,s,v in wide_rows)+b'\0'

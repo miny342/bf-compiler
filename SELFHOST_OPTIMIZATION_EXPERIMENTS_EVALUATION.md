@@ -667,3 +667,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-20: selfhostの共有portalをpacket直通Scan・消費済みPC領域のclear省略・ID一括付与・local起点collectへ整理し、通常保存copyの既知0 Restore再clearとBF emitterのoperand再読も除去。byte/bit両規約を維持し、自己入力bit+nibble RLE−1.755%／native op−2.846%／圧縮BF−3.143%、byte RLE−1.547%／native−2.244%／BF−2.850%、非圧縮RLE−0.310%。4設定・invalid span・16bit PC・全byte比較/call/CIR・内部test・fmt/clippy確認。評価: optimize_logs/SELFHOST_PORTAL_SCRATCH_CLEANUP_EVALUATION_20261020.md。
 
 2026-10-20: 実験ブランチのみ、global動的offsetを24bit化しarenaを一本のcell[32][256][256]へ統合。Rustは256³末尾まで、selfhostは2MiB・CIR v3・span・4設定・固定点を確認。自己入力bit+nibble RLE1070.85億→1202.19億（＋12.266%）、展開BF0.95→2.56GBのためmain未採用。容量倍増・PC13→14bitも含む。評価: optimize_logs/SELFHOST_WIDE_GLOBAL_ARRAY_EVALUATION_20261020.md。
+
+2026-10-20: 24bit global実験内で、最後の要求のowned添字3byteを直接消費し、page digit再合成/再分解をcarry時だけに限定、bank境界の重複validity比較を除去。小fixture RLE−21.047%／native時間中央値−8.87%、自己入力RLE1202.19億→1107.13億（−7.907%）、固定旧sourceでも−7.825%。4設定・5cell span・無効bank・16bit PC・公開CIR・固定点・clippy確認。mainは未統合。評価: optimize_logs/SELFHOST_WIDE_GLOBAL_ARRAY_TUNING_20261020.md。

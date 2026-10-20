@@ -111,3 +111,9 @@ Cの3byte、projection kindは専用field20に置くため、これらのAST rec
 Rustのwide helperは処理後にordinary contextへ戻ってからunwindする別規約であり、
 両backendのheader番号を見た目で揃えない。wide portalのpage stride変更時はbyte/bit双方の
 `physical_page_origin`、headerサイズ、pageとbankの往復を合わせて確認する。
+
+
+wide loweringのoffset3byteはowned temporaryである。最後の要求ではportalへ直接渡し、
+後続要素が残るときだけsnapshotを作る。span3も一要求なので元offsetを直接消費できる。
+nibble要求のpage往路/復路digitはportal入口でも保持し、unaligned baseのslot carryがある場合だけ
+byteへ戻して補正する。bank境界で終わるscalar領域のvalidityはbank一つの比較で足りる。

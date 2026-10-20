@@ -20,6 +20,12 @@ cell emit_wide_validity(cell position, NodeId instruction) {
     WideValue limit;
     limit.low = length.page; limit.mid = length.slot; limit.high = length.bank;
     if (portal_is_span(node_tag(instruction))) { limit = wide_subtract(limit, wide_from_cell(2)); }
+    // At an exact bank boundary lower bytes cannot make an offset valid:
+    // compare the bank once instead of also testing equality with the limit.
+    if (limit.low == 0 && limit.mid == 0) {
+        position = emit_frame_copy(position, bank, 3);
+        return emit_portal_less_constant(position, 3, 14, limit.high);
+    }
     position = emit_frame_copy(position, bank, 3);
     position = emit_portal_less_constant(position, 3, 14, limit.high);
     position = emit_frame_copy(position, bank, 13);
@@ -140,25 +146,28 @@ cell emit_wide_bank_digit(cell position, cell counter, WideValue stride, cell ki
 }
 cell emit_wide_portal_accessor(cell position, cell kind) {
     position = emit_loop_open(position, 9); compiler_output!('-');
-    // Normalize the page byte before applying the unaligned-base carry. The
-    // carry may cross a whole 64KiB bank, unlike the narrow page-256 path.
+    // Keep the caller's forward/reverse page digits. Only an unaligned-base
+    // slot carry needs byte normalization; the common path never repacks them.
     if (NIBBLE_BF_TRANSFER) {
+        position = emit_loop_open(position, 11); compiler_output!('-');
         position = emit_transfer(position, 12, 52, 0);
         position = emit_loop_open(position, 13); compiler_output!('-');
         position = emit_add_constant(position, 52, 16);
         position = emit_loop_close(position, 13);
         position = emit_clear(position, 14); position = emit_clear(position, 15);
-        position = emit_loop_open(position, 11); compiler_output!('-');
         position = emit_wide_mid_add(position, 52, WIDE_BANK_BYTE, 1);
+        position = emit_transfer(position, 52, 11, 0);
+        position = emit_constant(position, 10, 1); position = emit_portal_split_level(position, 0, 0);
+        // The split consumes 11 before the outer carry loop closes.
         position = emit_loop_close(position, 11);
     } else {
         position = emit_transfer(position, 11, 52, 0);
         position = emit_loop_open(position, 14); compiler_output!('-');
         position = emit_wide_mid_add(position, 52, WIDE_BANK_BYTE, 1);
         position = emit_loop_close(position, 14);
+        position = emit_transfer(position, 52, 11, 0);
+        position = emit_constant(position, 10, 1); position = emit_portal_split_level(position, 0, 0);
     }
-    position = emit_transfer(position, 52, 11, 0);
-    position = emit_constant(position, 10, 1); position = emit_portal_split_level(position, 0, 0);
     if (NIBBLE_BF_TRANSFER) { position = emit_portal_slot_split_level(position, 1, 1); }
     position = emit_constant(position, 10, 1); position = emit_wide_bank_split(position, 0);
     WideValue page; page.low = portal_header_cells(); page.mid = 1;
