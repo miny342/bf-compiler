@@ -51,6 +51,14 @@ const cell IR_ADD_CONSTANT = 35;
 // BF-only triple read/write. Public CIR keeps the scalar expansion.
 const cell IR_ARRAY_LOAD_THREE = 36;
 const cell IR_ARRAY_STORE_THREE = 37;
+const cell IR_WIDE_ARRAY_LOAD = 39;
+const cell IR_WIDE_ARRAY_STORE = 40;
+const cell IR_WIDE_ARRAY_ADD = 41;
+const cell IR_WIDE_ARRAY_SUBTRACT = 42;
+const cell IR_WIDE_OFFSET_SCALED = 43;
+const cell IR_WIDE_OFFSET_CONSTANT = 44;
+const cell IR_WIDE_ARRAY_LOAD_THREE = 45;
+const cell IR_WIDE_ARRAY_STORE_THREE = 46;
 cell lowering_batch_load;
 
 const cell VOID_RETURN_SLOT = 0xff;
@@ -337,7 +345,7 @@ cell lower_dynamic_offset_zero(NodeId expression, cell low, cell high) {
         append_ir_instruction(IR_SET, low, 0);
         append_ir_instruction(IR_SET, high, 0);
     }
-    cell projection_kind = arena_read(expression, FIELD_C_BANK);
+    cell projection_kind = arena_read(expression, FIELD_PROJECTION_KIND);
     WideValue amount = projection_amount(expression);
     if (projection_kind == DYNAMIC_PROJECTION_INDEX) {
         cell index = allocate_lowering_temp();
@@ -402,6 +410,10 @@ void lower_dynamic_aggregate(
     cell cells,
     cell raw_span
 ) {
+    if (wide_dynamic_access(expression)) {
+        lower_wide_access(IR_WIDE_ARRAY_LOAD, destination, expression, cells);
+        return;
+    }
     cell offset_low = allocate_lowering_temp();
     cell offset_high = allocate_lowering_temp();
     lower_dynamic_offset(expression, offset_low, offset_high);
@@ -554,6 +566,10 @@ void lower_ast_expression(NodeId expression, cell destination) {
     }
     if ((kind == NODE_INDEX_EXPRESSION || kind == NODE_FIELD_EXPRESSION)
         && expression_is_dynamic_place(expression)) {
+        if (wide_dynamic_access(expression)) {
+            lower_wide_access(IR_WIDE_ARRAY_LOAD, destination, expression, 1);
+            return;
+        }
         cell offset_low = allocate_lowering_temp();
         cell offset_high = allocate_lowering_temp();
         lower_dynamic_offset(expression, offset_low, offset_high);
@@ -911,6 +927,11 @@ void lower_ast_statement(NodeId statement) {
             cell index;
             while (index < cells) { append_ir_instruction(IR_COPY, snapshot + index, destination + index); index += 1; }
             if (expression_is_dynamic_place(remote)) {
+                if (wide_dynamic_access(remote)) {
+                    lower_wide_access(IR_WIDE_ARRAY_STORE, snapshot, remote, cells);
+                    release_lowering_temp(snapshot);
+                    return;
+                }
                 cell low = allocate_lowering_temp();
                 cell high = allocate_lowering_temp();
                 lower_dynamic_offset(remote, low, high);
@@ -1026,6 +1047,11 @@ void lower_ast_statement(NodeId statement) {
             lower_aggregate_expression(node_b(statement), snapshot, aggregate_cells);
             cell index;
             if (expression_is_dynamic_place(left)) {
+                if (wide_dynamic_access(left)) {
+                    lower_wide_access(IR_WIDE_ARRAY_STORE, snapshot, left, aggregate_cells);
+                    release_lowering_temp(snapshot);
+                    return;
+                }
                 cell offset_low = allocate_lowering_temp();
                 cell offset_high = allocate_lowering_temp();
                 lower_dynamic_offset(left, offset_low, offset_high);
@@ -1093,6 +1119,14 @@ void lower_ast_statement(NodeId statement) {
         cell storage = node_tag(left);
         if (storage == RESOLVED_LOCAL_DYNAMIC
             || storage == RESOLVED_GLOBAL_DYNAMIC) {
+            if (wide_dynamic_access(left)) {
+                cell instruction = IR_WIDE_ARRAY_STORE;
+                if (operator == AST_ASSIGNMENT_ADD) { instruction = IR_WIDE_ARRAY_ADD; }
+                else if (operator == AST_ASSIGNMENT_SUBTRACT) { instruction = IR_WIDE_ARRAY_SUBTRACT; }
+                lower_wide_access(instruction, source, left, 1);
+                release_lowering_temp(source);
+                return;
+            }
             cell offset_low = allocate_lowering_temp();
             cell offset_high = allocate_lowering_temp();
             lower_dynamic_offset(left, offset_low, offset_high);

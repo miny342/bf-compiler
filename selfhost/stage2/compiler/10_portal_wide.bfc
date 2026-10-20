@@ -1,0 +1,186 @@
+// Extra bank selectors also avoid the dispatch landing window 50..66. All pages use
+// the enlarged header only when at least one wide request exists.
+cell stage12_wide_portals;
+cell stage12_wide_max_bank;
+
+cell portal_base_kind(cell kind) {
+    if (kind == IR_WIDE_ARRAY_LOAD || kind == IR_WIDE_ARRAY_LOAD_THREE) { return IR_ARRAY_LOAD; }
+    if (kind == IR_WIDE_ARRAY_STORE || kind == IR_WIDE_ARRAY_STORE_THREE) { return IR_ARRAY_STORE; }
+    if (kind == IR_WIDE_ARRAY_ADD) { return IR_ARRAY_ADD; }
+    if (kind == IR_WIDE_ARRAY_SUBTRACT) { return IR_ARRAY_SUBTRACT; }
+    return kind;
+}
+
+cell emit_wide_validity(cell position, NodeId instruction) {
+    cell low = physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_LOW));
+    cell mid = physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_HIGH));
+    cell bank = physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_BANK));
+    NodeId length = node_c(instruction);
+    // NodeId's page/slot/bank view corresponds to size low/mid/high.
+    WideValue limit;
+    limit.low = length.page; limit.mid = length.slot; limit.high = length.bank;
+    if (portal_is_span(node_tag(instruction))) { limit = wide_subtract(limit, wide_from_cell(2)); }
+    position = emit_frame_copy(position, bank, 3);
+    position = emit_portal_less_constant(position, 3, 14, limit.high);
+    position = emit_frame_copy(position, bank, 13);
+    position = emit_add_constant(position, 13, 0 - limit.high); position = emit_frame_not(position, 13);
+    position = emit_loop_open(position, 13); compiler_output!('-');
+    position = emit_frame_copy(position, mid, 3);
+    position = emit_portal_less_constant(position, 3, 14, limit.mid);
+    position = emit_frame_copy(position, mid, 13);
+    position = emit_add_constant(position, 13, 0 - limit.mid); position = emit_frame_not(position, 13);
+    position = emit_loop_open(position, 13); compiler_output!('-');
+    position = emit_frame_copy(position, low, 3);
+    position = emit_portal_less_constant(position, 3, 14, limit.low);
+    position = emit_loop_close(position, 13);
+    return emit_loop_close(position, 13);
+}
+
+cell emit_wide_mid_add(cell position, cell mid, cell bank, cell amount) {
+    if (amount == 0) { return position; }
+    position = emit_add_constant(position, mid, amount);
+    position = emit_frame_copy(position, mid, 4);
+    position = emit_portal_less_constant(position, 4, 3, amount);
+    position = emit_loop_open(position, 3); compiler_output!('-');
+    position = emit_add_constant(position, bank, 1);
+    return emit_loop_close(position, 3);
+}
+cell emit_wide_offset_steps(cell position, cell low, cell mid, cell bank, WideValue amount) {
+    position = emit_add_constant(position, bank, amount.high);
+    position = emit_wide_mid_add(position, mid, bank, amount.mid);
+    if (amount.low != 0) {
+        position = emit_add_constant(position, low, amount.low);
+        position = emit_frame_copy(position, low, 4);
+        position = emit_portal_less_constant(position, 4, 3, amount.low);
+        position = emit_loop_open(position, 3); compiler_output!('-');
+        position = emit_wide_mid_add(position, mid, bank, 1);
+        position = emit_loop_close(position, 3);
+    }
+    return position;
+}
+cell emit_wide_offset_instruction(cell position, NodeId instruction) {
+    cell low = physical_frame_slot(node_value(instruction));
+    cell mid = physical_frame_slot(arena_read(instruction, FIELD_NAME_PAGE));
+    cell bank = physical_frame_slot(arena_read(instruction, FIELD_NAME_BANK));
+    WideValue amount;
+    amount.low = arena_read(instruction, FIELD_A_SLOT);
+    amount.mid = arena_read(instruction, FIELD_A_BANK);
+    amount.high = arena_read(instruction, FIELD_B_PAGE);
+    if (node_tag(instruction) == IR_WIDE_OFFSET_CONSTANT) { return emit_wide_offset_steps(position, low, mid, bank, amount); }
+    cell source = physical_frame_slot(arena_read(instruction, FIELD_A_PAGE));
+    position = emit_loop_open(position, source); compiler_output!('-');
+    position = emit_wide_offset_steps(position, low, mid, bank, amount);
+    return emit_loop_close(position, source);
+}
+
+cell emit_wide_bank_split(cell position, cell value) {
+    position = emit_loop_open(position, WIDE_BANK_BYTE);
+    if (value == stage12_wide_max_bank) {
+        position = emit_clear(position, WIDE_BANK_BYTE); position = emit_clear(position, 10);
+    } else {
+        compiler_output!('-'); position = emit_wide_bank_split(position, value + 1);
+    }
+    position = emit_loop_close(position, WIDE_BANK_BYTE);
+    position = emit_loop_open(position, 10); compiler_output!('-');
+    cell low = value; cell high;
+    while (low >= 16) { low -= 16; high += 1; }
+    position = emit_add_constant(position, WIDE_BANK_LOW, low);
+    position = emit_add_constant(position, WIDE_BANK_RETURN_LOW, low);
+    position = emit_add_constant(position, WIDE_BANK_HIGH, high);
+    position = emit_add_constant(position, WIDE_BANK_RETURN_HIGH, high);
+    return emit_loop_close(position, 10);
+}
+cell emit_wide_bank_case(cell position, cell counter, WideValue distance, cell kind, cell reverse) {
+    position = emit_loop_open(position, 10); compiler_output!('-');
+    if (!wide_is_zero(distance)) {
+        if (!reverse) {
+            if (counter == WIDE_BANK_HIGH) { position = emit_portal_move_field(position, WIDE_BANK_LOW, distance, 0); }
+            if (NIBBLE_BF_TRANSFER) {
+                position = emit_portal_move_field(position, 3, distance, 0);
+                position = emit_portal_move_field(position, 4, distance, 0);
+            } else { position = emit_portal_move_field(position, 8, distance, 0); }
+            cell field = 12;
+            while (field <= 15) { position = emit_portal_move_field(position, field, distance, 0); field += 1; }
+            position = emit_portal_move_field(position, WIDE_BANK_RETURN_LOW, distance, 0);
+            position = emit_portal_move_field(position, WIDE_BANK_RETURN_HIGH, distance, 0);
+            if (stage12_span_portals || !portal_is_load(kind)) { position = emit_portal_move_field(position, 7, distance, 0); }
+            if (stage12_span_portals && !portal_is_load(kind)) {
+                field = portal_buffer_base();
+                while (field < portal_header_cells()) { position = emit_portal_move_field(position, field, distance, 0); field += 1; }
+            }
+        } else {
+            if (counter == WIDE_BANK_RETURN_LOW) { position = emit_portal_move_field(position, WIDE_BANK_RETURN_HIGH, distance, 1); }
+            if (portal_is_load(kind)) {
+                if (stage12_span_portals) {
+                    cell field = portal_buffer_base();
+                    while (field < portal_header_cells()) { position = emit_portal_move_field(position, field, distance, 1); field += 1; }
+                } else { position = emit_portal_move_field(position, 7, distance, 1); }
+            }
+        }
+        position = emit_move_to(position, 0);
+        if (reverse) { emit_repeat_wide('<', distance); } else { emit_repeat_wide('>', distance); }
+        position = 0;
+    }
+    return emit_loop_close(position, 10);
+}
+cell emit_wide_bank_level(cell position, cell counter, WideValue stride, WideValue distance,
+    cell remaining, cell kind, cell reverse) {
+    position = emit_loop_open(position, counter);
+    if (remaining == 0) { position = emit_clear(position, counter); position = emit_clear(position, 10); }
+    else {
+        compiler_output!('-');
+        position = emit_wide_bank_level(position, counter, stride, wide_add(distance, stride), remaining - 1, kind, reverse);
+    }
+    position = emit_loop_close(position, counter);
+    return emit_wide_bank_case(position, counter, distance, kind, reverse);
+}
+cell emit_wide_bank_digit(cell position, cell counter, WideValue stride, cell kind, cell reverse, cell maximum) {
+    position = emit_constant(position, 10, 1); WideValue distance;
+    return emit_wide_bank_level(position, counter, stride, distance, maximum, kind, reverse);
+}
+cell emit_wide_portal_accessor(cell position, cell kind) {
+    position = emit_loop_open(position, 9); compiler_output!('-');
+    // Normalize the page byte before applying the unaligned-base carry. The
+    // carry may cross a whole 64KiB bank, unlike the narrow page-256 path.
+    if (NIBBLE_BF_TRANSFER) {
+        position = emit_transfer(position, 12, 52, 0);
+        position = emit_loop_open(position, 13); compiler_output!('-');
+        position = emit_add_constant(position, 52, 16);
+        position = emit_loop_close(position, 13);
+        position = emit_clear(position, 14); position = emit_clear(position, 15);
+        position = emit_loop_open(position, 11); compiler_output!('-');
+        position = emit_wide_mid_add(position, 52, WIDE_BANK_BYTE, 1);
+        position = emit_loop_close(position, 11);
+    } else {
+        position = emit_transfer(position, 11, 52, 0);
+        position = emit_loop_open(position, 14); compiler_output!('-');
+        position = emit_wide_mid_add(position, 52, WIDE_BANK_BYTE, 1);
+        position = emit_loop_close(position, 14);
+    }
+    position = emit_transfer(position, 52, 11, 0);
+    position = emit_constant(position, 10, 1); position = emit_portal_split_level(position, 0, 0);
+    if (NIBBLE_BF_TRANSFER) { position = emit_portal_slot_split_level(position, 1, 1); }
+    position = emit_constant(position, 10, 1); position = emit_wide_bank_split(position, 0);
+    WideValue page; page.low = portal_header_cells(); page.mid = 1;
+    WideValue bank; bank.mid = page.low; bank.high = page.mid;
+    WideValue sixteen_bank = bank; WideValue sixteen_page = page;
+    cell shifts = 4;
+    while (shifts) { sixteen_bank = wide_add(sixteen_bank, sixteen_bank); sixteen_page = wide_add(sixteen_page, sixteen_page); shifts -= 1; }
+    cell maximum_high = stage12_wide_max_bank;
+    cell high;
+    while (maximum_high >= 16) { maximum_high -= 16; high += 1; }
+    position = emit_wide_bank_digit(position, WIDE_BANK_HIGH, sixteen_bank, kind, 0, high);
+    position = emit_wide_bank_digit(position, WIDE_BANK_LOW, bank, kind, 0, 15);
+    position = emit_portal_page_digit(position, 13, sixteen_page, kind, 0);
+    position = emit_portal_page_digit(position, 12, page, kind, 0);
+    position = emit_constant(position, 10, 1);
+    if (NIBBLE_BF_TRANSFER) { position = emit_portal_payload_group(position, portal_base_kind(kind), 0); }
+    else { position = emit_portal_payload_level(position, portal_base_kind(kind), 0, 255, 8); }
+    position = emit_portal_page_digit(position, 14, page, kind, 1);
+    position = emit_portal_page_digit(position, 15, sixteen_page, kind, 1);
+    position = emit_wide_bank_digit(position, WIDE_BANK_RETURN_LOW, bank, kind, 1, 15);
+    position = emit_wide_bank_digit(position, WIDE_BANK_RETURN_HIGH, sixteen_bank, kind, 1, high);
+    position = emit_loop_close(position, 9);
+    position = emit_portal_return_pc(position);
+    return emit_move_to(position, 0);
+}

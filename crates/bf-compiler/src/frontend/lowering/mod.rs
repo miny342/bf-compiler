@@ -1428,6 +1428,62 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         // addressed AggregateRefs. Dynamic portals instead receive the flat
         // storage offset directly, while the original element index is known.
         let constant_offset = storage_offset;
+        if root_cells > 65536 && matches!(region, AggregateRegion::Global(_)) {
+            let lanes = [
+                self.temporary_cell(),
+                self.temporary_cell(),
+                self.temporary_cell(),
+            ];
+            let mut maximum = [0; 3];
+            for (n, &dst) in lanes.iter().enumerate() {
+                maximum[n] = (constant_offset >> (8 * n)) & 255;
+                self.emit(FrameInstruction::Set {
+                    dst,
+                    value: maximum[n] as u8,
+                });
+            }
+            for (index, length, stride) in dynamic {
+                let index = self.evaluate_scalar_temporary(index)?;
+                let digits = std::array::from_fn::<_, 3, _>(|n| (stride >> (8 * n)) & 255);
+                let next = std::array::from_fn::<_, 3, _>(|n| {
+                    maximum[n] + length.saturating_sub(1) * digits[n]
+                });
+                if next.iter().all(|&v| v <= 255) {
+                    self.emit(FrameInstruction::Transfer {
+                        src: index,
+                        targets: lanes
+                            .iter()
+                            .zip(digits)
+                            .filter(|(_, d)| *d != 0)
+                            .map(|(&dst, d)| FrameTransferTarget {
+                                dst,
+                                factor: d as u8,
+                            })
+                            .collect(),
+                    });
+                    maximum = next;
+                } else {
+                    let mut body = Vec::new();
+                    for (n, digit) in digits.into_iter().enumerate() {
+                        body.extend(self.add_wide_constant(&lanes[n..], digit as u8));
+                    }
+                    body.push(FrameInstruction::AddConst {
+                        dst: index,
+                        value: 255,
+                    });
+                    self.emit(FrameInstruction::Loop {
+                        condition: index,
+                        body,
+                    });
+                    maximum = [255; 3];
+                }
+            }
+            return Ok(ValueLocation::Dynamic {
+                region,
+                offset: LogicalOffset::wide(lanes[0], lanes[1], lanes[2]),
+                cells: result_cells,
+            });
+        }
         let low = self.temporary_cell();
         let high = self.temporary_cell();
         self.emit(FrameInstruction::Set {
@@ -1469,6 +1525,35 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
             offset: LogicalOffset::new(low, high),
             cells: result_cells,
         })
+    }
+
+    fn add_wide_constant(&mut self, lanes: &[Address], amount: u8) -> Vec<FrameInstruction> {
+        if amount == 0 || lanes.is_empty() {
+            return vec![];
+        }
+        let mut body = Vec::new();
+        if lanes.len() > 1 {
+            let left = self.temporary_cell();
+            let right = self.temporary_cell();
+            let restore = self.temporary_cell();
+            let carry = self.temporary_cell();
+            body.extend(copy_instructions(lanes[0], left, restore));
+            body.push(FrameInstruction::Set {
+                dst: right,
+                value: 0u8.wrapping_sub(amount),
+            });
+            body.extend(less_than_instructions(left, right, carry, 0, 1));
+            body.push(FrameInstruction::Branch {
+                condition: carry,
+                then_body: self.add_wide_constant(&lanes[1..], 1),
+                else_body: vec![],
+            });
+        }
+        body.push(FrameInstruction::AddConst {
+            dst: lanes[0],
+            value: amount,
+        });
+        body
     }
 
     fn add_scaled_offset(&mut self, counter: Address, stride: usize, low: Address, high: Address) {

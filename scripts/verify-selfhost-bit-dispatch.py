@@ -162,6 +162,21 @@ def main():
         check("portal16", bf, bytes((1,1,255,255,1,0,0,1,1,1,255,0,0)), bytes((255,1,0,81,82)))
         print("16-bit portal with live payload and both packet/zero windows passed", flush=True)
 
+        fixture = """cell[2][256][256] data;
+            void main(){cell b=input();cell p=input();cell s=input();
+                data[b][p][s]=127;output(data[b][p][s]);
+                data[b][p][s]+=1;output(data[b][p][s]);
+                data[b][p][s]-=1;output(data[b][p][s]);}"""
+        bf=build("wide-portal16", """parse_ast_program();expand_ast_macros();analyze_ast_program();
+            lower_ast_program();prepare_array_portals();
+            NodeId id=continuation_dispatch_id(last_continuation);
+            while(id.page<128){NodeId c=new_continuation();node_set_tag(c,TERM_HALT);
+                id=continuation_dispatch_id(c);}
+            configure_dispatch_layout();output_str("@BFCRLE2;@BFCDBG2;@ENDDBG;");
+            cell position=emit_continuation_program(0);""",fixture.encode())
+        check("wide-portal16",bf,bytes([1,255,255]),bytes([127,128,127]))
+        print("16-bit wide portal preserves bank across the dispatch landing window",flush=True)
+
         # A small PC leaves the old Restore offset inside future argument
         # storage. Duplicated live arguments catch that overlap immediately.
         program = """cell sum(cell a,cell b){return a+b;}

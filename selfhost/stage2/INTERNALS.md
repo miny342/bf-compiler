@@ -69,7 +69,7 @@ portal用に常設拡張せず、callerの先にある空きpacketを要求中�
 
 共有wireを使わない要求も`emit_portal_request`／`emit_portal_resume`に残る。
 fixed contextやscalar-only等の経路も含めて確認する。公開CIRはBF固有wireを公開せず、
-triple load/store等を既存のscalar命令へ展開する。
+従来のtriple load/storeをscalar命令へ展開する。wide globalはversion 3で3cell spanを保持する。
 
 headerのscratchはphaseによって役割が変わる。特に9はvalidityの消費後に復元用や
 aggregate markerへ使われる。単なる固定名への置換で寿命の違いを隠さないこと。
@@ -98,3 +98,16 @@ cursorの更新先はreset／allocate／releaseの三か所。新しいrewindや
 
 RLEはnative全最適化ONの論理counterでも比較できる。実RLE-onlyの小fixtureでcounterを
 照合し、大きい自己入力の実行時間とは区別する。
+
+
+## wide globalの追加契約
+
+`09_wide_offsets`はwhole-globalをrootとして3byte添字を構築する。定数prefixも同じrootへ
+寄せ、公開CIR側で同一配列が重複regionになるのを防ぐ。INDEX/FIELDのprojection amountは
+Cの3byte、projection kindは専用field20に置くため、これらのAST recordは21cell必要。
+
+`10_portal_wide`のbank制御はheader80..84へ置く。bit dispatcherの入口head33は
+閉じ括弧のunwindで50..66を0として読むため、この範囲へ非0の要求を置いてはいけない。
+Rustのwide helperは処理後にordinary contextへ戻ってからunwindする別規約であり、
+両backendのheader番号を見た目で揃えない。wide portalのpage stride変更時はbyte/bit双方の
+`physical_page_origin`、headerサイズ、pageとbankの往復を合わせて確認する。

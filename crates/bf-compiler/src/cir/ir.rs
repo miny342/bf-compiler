@@ -193,16 +193,40 @@ pub enum AggregateRegion {
 /// Version-0 compatibility name for an aggregate region.
 pub type ArrayRegion = AggregateRegion;
 
-/// A compiler-owned little-endian 16-bit logical payload offset.
+/// A compiler-owned little-endian payload offset, 16 bits or 24 bits for globals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct LogicalOffset {
     pub low: Address,
     pub high: Address,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank: Option<Address>,
 }
 
 impl LogicalOffset {
     pub const fn new(low: Address, high: Address) -> Self {
-        Self { low, high }
+        Self {
+            low,
+            high,
+            bank: None,
+        }
+    }
+
+    pub const fn wide(low: Address, high: Address, bank: Address) -> Self {
+        Self {
+            low,
+            high,
+            bank: Some(bank),
+        }
+    }
+
+    pub fn addresses(self) -> impl Iterator<Item = Address> {
+        [Some(self.low), Some(self.high), self.bank]
+            .into_iter()
+            .flatten()
+    }
+
+    pub fn contains(self, address: Address) -> bool {
+        self.addresses().any(|a| a == address)
     }
 }
 
@@ -466,6 +490,11 @@ impl FunctionDescriptor {
 
     pub(crate) fn with_frame_slots(mut self, frame_slots: usize) -> Self {
         self.frame_slots = frame_slots;
+        self
+    }
+
+    pub(crate) fn with_outbox_cells(mut self, cells: usize) -> Self {
+        self.outbox_cells = cells;
         self
     }
 
@@ -858,6 +887,9 @@ pub enum ContinuationIrError {
     InvalidAggregateSize {
         cells: usize,
     },
+    InvalidGlobalAggregateSize {
+        cells: usize,
+    },
     UnknownMainFunction {
         function: FunctionId,
     },
@@ -958,6 +990,9 @@ pub enum ContinuationIrError {
         expected_cells: usize,
         actual: ValueType,
     },
+    InvalidLogicalOffsetWidth {
+        continuation: ContinuationId,
+    },
     LogicalOffsetAliases {
         continuation: ContinuationId,
         address: Address,
@@ -1047,6 +1082,11 @@ impl fmt::Display for ContinuationIrError {
             Self::InvalidArrayLength { cells } => {
                 write!(f, "array length must be between 1 and 256, got {cells}")
             }
+            Self::InvalidGlobalAggregateSize { cells } => write!(
+                f,
+                "global aggregate payload must contain at most {} cells, got {cells}",
+                1usize << 24
+            ),
             Self::InvalidAggregateSize { cells } => write!(
                 f,
                 "aggregate payload must contain at most {} cells, got {cells}",
@@ -1228,6 +1268,11 @@ impl fmt::Display for ContinuationIrError {
                 "dynamic aggregate access in continuation {} moves {expected_cells} cells but its value has type {actual:?}",
                 continuation.get()
             ),
+            Self::InvalidLogicalOffsetWidth { continuation } => write!(
+                f,
+                "continuation {} needs 24-bit offsets for wide globals; frame storage uses 16-bit offsets",
+                continuation.get()
+            ),
             Self::LogicalOffsetAliases {
                 continuation,
                 address,
@@ -1390,7 +1435,14 @@ fn validate_program(
 ) -> Result<(), ContinuationIrError> {
     let mut globals_by_id = HashMap::with_capacity(globals.len());
     for global in globals {
-        validate_declared_type(global.value_type)?;
+        match global.value_type {
+            ValueType::Aggregate { cells } => {
+                if cells > 1 << 24 {
+                    return Err(ContinuationIrError::InvalidGlobalAggregateSize { cells });
+                }
+            }
+            other => validate_declared_type(other)?,
+        }
         if global.value_type == ValueType::Void {
             return Err(ContinuationIrError::InvalidGlobalType {
                 global: global.id,
@@ -1812,7 +1864,7 @@ fn validate_terminator(
             return_to,
         } => {
             validate_dynamic_aggregate_region(*source, *cells, continuation.id, function, globals)?;
-            validate_logical_offset(*offset, continuation.id, function, globals)?;
+            validate_logical_offset(*offset, *source, continuation.id, function, globals)?;
             validate_aggregate_access_operand(
                 *destination,
                 *cells,
@@ -1837,7 +1889,7 @@ fn validate_terminator(
                 function,
                 globals,
             )?;
-            validate_logical_offset(*offset, continuation.id, function, globals)?;
+            validate_logical_offset(*offset, *destination, continuation.id, function, globals)?;
             validate_aggregate_access_operand(*source, *cells, continuation.id, function, globals)?;
             validate_logical_offset_operand_alias(*offset, *source, continuation.id)?;
             validate_successor(continuation, *return_to, continuations)
@@ -1850,7 +1902,7 @@ fn validate_terminator(
             return_to,
         } => {
             validate_dynamic_aggregate_region(*region, 1, continuation.id, function, globals)?;
-            validate_logical_offset(*offset, continuation.id, function, globals)?;
+            validate_logical_offset(*offset, *region, continuation.id, function, globals)?;
             validate_address(*source, continuation.id, function, globals)?;
             validate_address(*destination, continuation.id, function, globals)?;
             validate_logical_offset_operand_alias(
@@ -2049,13 +2101,20 @@ fn value_types_match(left: ValueType, right: ValueType) -> bool {
 
 fn validate_logical_offset(
     offset: LogicalOffset,
+    region: AggregateRegion,
     continuation: ContinuationId,
     function: &FunctionDescriptor,
     globals: &HashMap<GlobalId, &GlobalDescriptor>,
 ) -> Result<(), ContinuationIrError> {
-    validate_address(offset.low, continuation, function, globals)?;
-    validate_address(offset.high, continuation, function, globals)?;
-    for address in [offset.low, offset.high] {
+    let wide_global = matches!(region, AggregateRegion::Global(_))
+        && aggregate_region_cells(region, continuation, function, globals)? > 65536;
+    if (offset.bank.is_some() && !matches!(region, AggregateRegion::Global(_)))
+        || (wide_global && offset.bank.is_none())
+    {
+        return Err(ContinuationIrError::InvalidLogicalOffsetWidth { continuation });
+    }
+    for address in offset.addresses() {
+        validate_address(address, continuation, function, globals)?;
         if !matches!(
             address,
             Address::Frame(_)
@@ -2070,7 +2129,11 @@ fn validate_logical_offset(
             });
         }
     }
-    if offset.low == offset.high {
+    if offset.low == offset.high
+        || offset
+            .bank
+            .is_some_and(|a| a == offset.low || a == offset.high)
+    {
         return Err(ContinuationIrError::LogicalOffsetAliases {
             continuation,
             address: offset.low,
@@ -2087,7 +2150,7 @@ fn validate_logical_offset_operand_alias(
     let ValueOperand::Cell(address) = operand else {
         return Ok(());
     };
-    if address == offset.low || address == offset.high {
+    if offset.contains(address) {
         return Err(ContinuationIrError::LogicalOffsetAliasesOperand {
             continuation,
             address,

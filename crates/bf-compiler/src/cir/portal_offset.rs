@@ -97,10 +97,12 @@ pub(crate) fn optimize(
                 {
                     break;
                 }
-                if dst == offset.low && src != offset.high {
+                if dst == offset.low && src != offset.high && Some(src) != offset.bank {
                     offset.low = src;
-                } else if dst == offset.high && src != offset.low {
+                } else if dst == offset.high && src != offset.low && Some(src) != offset.bank {
                     offset.high = src;
+                } else if Some(dst) == offset.bank && src != offset.low && src != offset.high {
+                    offset.bank = Some(src);
                 } else {
                     break;
                 }

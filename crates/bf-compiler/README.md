@@ -258,3 +258,14 @@ TMPDIR="$PWD/tmp" cargo test -p bf-compiler --lib backend::codegen::tests::regio
 詳細は [IR設計](../../IR.md)、[Rust ABI](../../ABI-rust.md)、
 [インライン化](../../CIR_INLINE.md)、[領域出力](../../CIR_REGION_EMISSION.md)、
 [スロット割り当て](../../FRAME_ALLOCATION.md) を参照。
+
+
+## 24-bit global配列の試作
+
+`LogicalOffset`は省略可能な`bank` laneを持つ。large globalは3byte offset、localは従来の
+2byte offsetを使う。Rust frontend/IR/backendでは`cell[256][256][256]`の末尾まで扱えるが、
+frameや関数引数/返値のaggregate上限は拡張しない。
+`codegen/wide_array.rs`がregion・操作・幅ごとのprivate helperを作り、bank/page/slotの選択を
+共有する。通常array portalとは別の実験経路で、巨大な距離のBF生成量は今後の評価対象。
+公開binary CIR version 3ではwide offsetとspan幅を保持し、version 1/2も引き続き読み込める。
+selfhost側のsize/物理位置は24bitなので、2^24 cellそのものの表現には対応していない。

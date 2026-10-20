@@ -26,11 +26,13 @@ Rust製backendとの共通点・違いと、CIR経由でどちらのABIになる
 - `compiler/07_macro_expansion.bfc`: block macroの検証、衛生的AST複製、nested展開
 - `compiler/08_semantic.bfc`: nominal型layout、function収集、名前解決、型検査
 - `compiler/09_continuation_ir.bfc`: typed ASTからContinuation IRへのlowering
+- `compiler/09_wide_offsets.bfc`: large global専用の3-byte offset構築
 - `compiler/09_ir_records.bfc`: IRレコードの用途別field名、dispatch ID・address・contextの読み書き
 - `compiler/09_bf_profile.bfc`: 軽量BFCDBG2の関数名・continuation・ABIマーカー
 - `compiler/10_abi_layout.bfc`: BFの抽象ABI slotと共有wire packetの配置・寿命
 - `compiler/10_abi_codegen.bfc`: static global、uniform frame、aggregate outbox ABI
 - `compiler/10_portal_codegen.bfc`: portal要求の分割、配列accessorとpage/payload操作
+- `compiler/10_portal_wide.bfc`: 24-bit global portalのbank選択・carry・帰路
 - `compiler/10_portal_wire.bfc`: 専用規約によるcaller⇄配列の共有搬送
 - `compiler/10_dispatch_bytes.bfc` / `10_dispatch_bits.bfc`: 連結時に選ぶPC配置とdispatcher
 - `compiler/main.bfc`: production標準入出力とentry point
@@ -242,13 +244,13 @@ production実装を変えずに次をBF上で検証できる。
 - ASCII空白、行コメント、blockコメント
 
 production経路には、identifier 64 byte、block nesting 16段、uniform
-frameのlocal/temporary/outbox合計239 cell、16-bit dynamic aggregate offset、packed AST/IR arena
-1,044,480 cell（先頭1 cellはnull用）という明示的な制限がある。型layout、struct field offset、static globalのbase/sizeは
+frameのlocal/temporary/outbox合計239 cell、localは16-bit・large globalは24-bit dynamic offset、packed AST/IR arena
+2,097,152 cell（先頭1 cellはnull用）という明示的な制限がある。型layout、struct field offset、static globalのbase/sizeは
 little-endian 24-bit値で保持し、配列長256と`cell[255][256]`のようなlarge globalを受理する。
 streaming parserは、function bodyの
 local宣言を開始するnominal型定義がそのfunctionより前に現れることを要求する。
 制限超過または後段階の構文を検出すると`BFC_STAGE12_ERROR`を出力して停止する。runtime演算は
-通常のBFCと同じくmod 256でwrapする。動的projectionはlow/high byteのlogical offsetを
+通常のBFCと同じくmod 256でwrapする。動的projectionは2 byte（large globalは3 byte）のlogical offsetを
 左から右へ各indexを1回ずつ評価して構築する。非placeのaggregate式への動的projectionは、
 frameへmaterializeできる239 cell以下の値だけに対応する。旧第4段階direct parserは内部回帰test用に
 残している。
@@ -291,7 +293,7 @@ BFでは16-bit continuation ID、CIRでは別途採番する16-bit関数IDへ変
 | BF frame | 管理領域16 cell + local/temporary/outbox。幅とslotが1 byteなので合計255 cellまで |
 | BF dispatch ID | 1〜65,535。0は予約し、overflowを拒否する |
 | global base・型サイズ・field offset | 24 bit。加算・乗算のoverflowを拒否する |
-| 動的projection | offsetとportalが16 bit。BF portalの領域サイズは1〜65,535 cell |
+| 動的projection | localは16 bit。globalは必要な場合だけ24 bit。global全体サイズ・物理配置も24 bitへ収まる必要がある |
 | local・引数・aggregate return | frameにmaterializeするためbyteサイズ。戻り値の上位byte切り捨てを禁止 |
 | lexer・scope・macro | identifier 64 byte、配列次元/semantic scope/macro展開16段、macro scope32段、展開中のmacro引数64個。固定長bufferに対応するチェックを維持 |
 
@@ -556,3 +558,20 @@ request packet搬送とdispatcher縮約が次のcode-size改善点である。
 
 計算されたaggregateのfield/indexを取り出す場合は、private base temporaryの選択cellをMoveで消費してから領域を解放する。静的user localの値は保存し、公開CIRは既存Set＋Addで表現する。`verify-selfhost-call-moves.py`は入れ子のprojectionとtemporary再利用も検証する。
 arena_read/writeはprivate NodeId parameterに直接field offsetを加算し、arena_advanceのcall／返値搬送を省く。3関数のcarry・overflow処理はplace macro `arena_advance_in_place!`で共通化する。offsetには更新先とaliasしない安定した値を渡す。`verify-selfhost-arena-advance.py`が3関数の全byte pairとread/write先・caller保存を照合し、bank選択とportal本体は共有する。
+
+
+## 24-bit global配列の試作
+
+`experiment/global-array-24bit`では`cell[2][256][256]`のようなlarge globalを動的に
+読み書きできる。添字のbank/page/slotは各1cellで、bank→page→slotのselectorを共有する。
+scalarのread/store/add/subtractと3cellのload/storeに対応する。通常local frameは増やさず、
+wide portalがあるprogramではpage headerを128cell（3cell buffer込み131cell）にする。
+
+arenaは`cell[32][256][256] arena_cells`一つにまとめ、bank別分岐を除いた。
+現時点では性能改善としての採用ではない。自己入力bit+nibbleのRLE増加を含む結果は
+[評価記録](../../optimize_logs/SELFHOST_WIDE_GLOBAL_ARRAY_EVALUATION_20261020.md)を参照。
+
+Rust backend/IRは最大`cell[256][256][256]`まで扱うが、selfhostのsize・物理位置は
+24-bitのままなので2^24 cellそのものは表せない。単なるrankの制限ではない。
+公開CIRはwide命令がある場合にversion 3を出し、従来の入力はversion 2のまま。
+version 3のoffsetは3byte、長さとbaseも3byteで、3cell load/storeを一要求として保持する。

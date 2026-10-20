@@ -118,19 +118,17 @@ void set_resolved_address(NodeId expression, WideValue address) {
 }
 
 WideValue projection_amount(NodeId expression) {
+    NodeId packed = node_c(expression);
     WideValue result;
-    result.low = arena_read(expression, FIELD_C_PAGE);
-    result.mid = arena_read(expression, FIELD_C_SLOT);
+    result.low = packed.page; result.mid = packed.slot; result.high = packed.bank;
     return result;
 }
 
 void set_projection(NodeId expression, WideValue amount, cell kind) {
-    if (amount.high != 0) {
-        fail('E', 'D');
-    }
-    arena_write(expression, FIELD_C_PAGE, amount.low);
-    arena_write(expression, FIELD_C_SLOT, amount.mid);
-    arena_write(expression, FIELD_C_BANK, kind);
+    NodeId packed;
+    packed.page = amount.low; packed.slot = amount.mid; packed.bank = amount.high;
+    node_set_c(expression, packed);
+    arena_write(expression, FIELD_PROJECTION_KIND, kind);
 }
 
 WideValue global_base(NodeId global) {
@@ -839,7 +837,9 @@ NodeId analyze_ast_expression(NodeId expression) {
                 set_resolved_address(expression, offset);
             }
         } else {
-            if (wide_is_zero(element_cells) || element_cells.high != 0) {
+            if (wide_is_zero(element_cells) || (element_cells.high != 0
+                && node_tag(base_expression) != RESOLVED_GLOBAL
+                && node_tag(base_expression) != RESOLVED_GLOBAL_DYNAMIC)) {
                 fail('F', 'R');
             }
             cell storage = node_tag(base_expression);

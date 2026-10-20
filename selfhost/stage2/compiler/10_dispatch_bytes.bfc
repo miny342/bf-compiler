@@ -124,7 +124,7 @@ cell emit_dispatch_countdown(cell position, NodeId first, NodeId last) {
 
 void configure_dispatch_layout() {}
 cell physical_frame_slot(cell slot) { return FRAME_DATA_BASE + slot; }
-cell portal_header_cells() { if (stage12_span_portals) { return 19; } return 16; }
+cell portal_header_cells() { if (stage12_wide_portals) { if (stage12_span_portals) { return 131; } return 128; } if (stage12_span_portals) { return 19; } return 16; }
 cell emit_next_pc(cell position, NodeId id, cell replace) {
     position = emit_constant(position, FRAME_NEXT_PC_LOW, id.slot);
     return emit_constant(position, FRAME_NEXT_PC_HIGH, id.page);
@@ -159,6 +159,7 @@ WideValue physical_page_origin(WideValue address) {
     overhead.low = address.mid;
     overhead.mid = address.high;
     cell shifts = 4;
+    if (stage12_wide_portals) { shifts = 7; }
     while (shifts != 0) {
         overhead = wide_add(overhead, overhead);
         shifts -= 1;

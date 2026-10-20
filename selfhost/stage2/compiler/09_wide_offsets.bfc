@@ -1,0 +1,83 @@
+// Wide global accesses use a third owned offset local only when required.
+// A whole-global root keeps constant prefixes and raw spans in one region.
+cell ir_is_wide_array(cell kind) {
+    return (kind >= IR_WIDE_ARRAY_LOAD && kind <= IR_WIDE_ARRAY_SUBTRACT)
+        || kind == IR_WIDE_ARRAY_LOAD_THREE || kind == IR_WIDE_ARRAY_STORE_THREE;
+}
+NodeId wide_access_root(NodeId expression) {
+    while (node_kind(expression) == NODE_INDEX_EXPRESSION
+        || node_kind(expression) == NODE_FIELD_EXPRESSION) { expression = node_a(expression); }
+    return expression;
+}
+cell wide_dynamic_access(NodeId expression) {
+    if (node_tag(expression) != RESOLVED_GLOBAL_DYNAMIC) { return 0; }
+    WideValue cells = type_cells(expression_type(wide_access_root(expression)));
+    return cells.high != 0;
+}
+void append_wide_offset(cell kind, cell low, cell mid, cell bank, cell source, WideValue amount) {
+    NodeId instruction = allocate_node(NODE_INSTRUCTION);
+    node_set_tag(instruction, kind); node_set_value(instruction, low);
+    arena_write(instruction, FIELD_NAME_PAGE, mid);
+    arena_write(instruction, FIELD_NAME_BANK, bank);
+    arena_write(instruction, FIELD_A_PAGE, source);
+    arena_write(instruction, FIELD_A_SLOT, amount.low);
+    arena_write(instruction, FIELD_A_BANK, amount.mid);
+    arena_write(instruction, FIELD_B_PAGE, amount.high);
+    if (node_is_null(lowering_instruction_tail)) { node_set_a(lowering_current_continuation, instruction); }
+    else { node_set_next(lowering_instruction_tail, instruction); }
+    lowering_instruction_tail = instruction;
+}
+// Number of trailing offset bytes still known zero. With 256-sized dimensions
+// bank/page/slot each becomes a single consuming add, without carry work.
+cell lower_wide_offset_zero(NodeId expression, cell low, cell mid, cell bank) {
+    NodeId base = node_a(expression);
+    cell zeros = 3;
+    if (expression_is_dynamic_place(base)) { zeros = lower_wide_offset_zero(base, low, mid, bank); }
+    else {
+        append_ir_instruction(IR_SET, low, 0); append_ir_instruction(IR_SET, mid, 0);
+        append_ir_instruction(IR_SET, bank, 0);
+    }
+    cell projection = arena_read(expression, FIELD_PROJECTION_KIND);
+    WideValue amount = projection_amount(expression);
+    if (projection == DYNAMIC_PROJECTION_INDEX) {
+        cell index = allocate_lowering_temp(); lower_ast_expression(node_b(expression), index);
+        if (zeros >= 1 && amount.low == 1 && amount.mid == 0 && amount.high == 0) {
+            append_ir_instruction(IR_ADD, low, index);
+        } else if (zeros >= 2 && amount.low == 0 && amount.mid == 1 && amount.high == 0) {
+            append_ir_instruction(IR_ADD, mid, index);
+        } else if (zeros == 3 && amount.low == 0 && amount.mid == 0 && amount.high == 1) {
+            append_ir_instruction(IR_ADD, bank, index);
+        } else { append_wide_offset(IR_WIDE_OFFSET_SCALED, low, mid, bank, index, amount); }
+        release_lowering_temp(index);
+    } else if (projection == DYNAMIC_PROJECTION_CONSTANT) {
+        append_wide_offset(IR_WIDE_OFFSET_CONSTANT, low, mid, bank, 0, amount);
+    } else { fail('W', 'A'); }
+    if (amount.low != 0) { zeros = 0; }
+    else if (amount.mid != 0 && zeros > 1) { zeros = 1; }
+    else if (amount.high != 0 && zeros > 2) { zeros = 2; }
+    return zeros;
+}
+void lower_wide_access(cell kind, cell data, NodeId expression, cell cells) {
+    cell low = allocate_lowering_temp(); cell mid = allocate_lowering_temp(); cell bank = allocate_lowering_temp();
+    cell zeros = lower_wide_offset_zero(expression, low, mid, bank);
+    NodeId root = wide_access_root(expression);
+    WideValue base = resolved_address(root); WideValue capacity = type_cells(expression_type(root));
+    WideValue constant = wide_subtract(resolved_address(expression), base);
+    if (!wide_is_zero(constant)) { append_wide_offset(IR_WIDE_OFFSET_CONSTANT, low, mid, bank, 0, constant); }
+    cell index;
+    while (index < cells) {
+        cell width = 1;
+        cell operation = kind;
+        if (cells == 3 && kind == IR_WIDE_ARRAY_LOAD) { operation = IR_WIDE_ARRAY_LOAD_THREE; width = 3; }
+        else if (cells == 3 && kind == IR_WIDE_ARRAY_STORE) { operation = IR_WIDE_ARRAY_STORE_THREE; width = 3; }
+        cell request_low = allocate_lowering_temp(); cell request_mid = allocate_lowering_temp(); cell request_bank = allocate_lowering_temp();
+        append_ir_instruction(IR_COPY, request_low, low); append_ir_instruction(IR_COPY, request_mid, mid);
+        append_ir_instruction(IR_COPY, request_bank, bank);
+        append_array_ir_instruction(operation, data + index, request_low, request_mid, base, capacity, RESOLVED_GLOBAL_DYNAMIC);
+        arena_write(lowering_instruction_tail, ARRAY_IR_FIELD_OFFSET_BANK, request_bank);
+        release_lowering_temp(request_low);
+        index += width;
+        if (index < cells) { append_wide_offset(IR_WIDE_OFFSET_CONSTANT, low, mid, bank, 0, wide_from_cell(1)); }
+    }
+    release_lowering_temp(low);
+}

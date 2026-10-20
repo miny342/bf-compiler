@@ -12,6 +12,7 @@ use std::fmt;
 
 const MAGIC: &[u8; 8] = b"BFCIR\0\x01\n";
 const MAGIC_V2: &[u8; 8] = b"BFCIR\0\x02\n";
+const MAGIC_V3: &[u8; 8] = b"BFCIR\0\x03\n";
 // Bound the nesting before building the recursive typed FrameInstruction IR.
 const MAX_LOCAL_LOOP_DEPTH: usize = 239;
 const RECORD_FUNCTION: u8 = 1;
@@ -128,6 +129,29 @@ pub enum SelfhostCirInstruction {
         cells: u32,
         storage: SelfhostCirStorage,
     },
+    WideArray {
+        op: SelfhostCirArrayOp,
+        data: u8,
+        offset_low: u8,
+        offset_high: u8,
+        offset_bank: u8,
+        width: u8,
+        base: u32,
+        cells: u32,
+    },
+    WideOffsetAddScaled {
+        low: u8,
+        high: u8,
+        bank: u8,
+        source: u8,
+        amount: u32,
+    },
+    WideOffsetAddConstant {
+        low: u8,
+        high: u8,
+        bank: u8,
+        amount: u32,
+    },
     CopyOutbox {
         destination: u8,
         index: u8,
@@ -240,7 +264,19 @@ impl SelfhostCirProgram {
                 )
             })
         });
-        output.extend_from_slice(if local_control || !self.fixed_functions.is_empty() {
+        let wide = self.continuations.iter().any(|c| {
+            c.instructions.iter().any(|i| {
+                matches!(
+                    i,
+                    SelfhostCirInstruction::WideArray { .. }
+                        | SelfhostCirInstruction::WideOffsetAddScaled { .. }
+                        | SelfhostCirInstruction::WideOffsetAddConstant { .. }
+                )
+            })
+        });
+        output.extend_from_slice(if wide {
+            MAGIC_V3
+        } else if local_control || !self.fixed_functions.is_empty() {
             MAGIC_V2
         } else {
             MAGIC
@@ -291,6 +327,7 @@ impl SelfhostCirProgram {
         let version = match input.take(MAGIC.len())? {
             bytes if bytes == MAGIC => 1,
             bytes if bytes == MAGIC_V2 => 2,
+            bytes if bytes == MAGIC_V3 => 3,
             _ => return Err(input.error("invalid CIR magic or version")),
         };
         let static_cells = input.u24()?;
@@ -334,7 +371,7 @@ impl SelfhostCirProgram {
                     });
                 }
                 RECORD_FIXED => {
-                    if version != 2 || current.is_some() {
+                    if version < 2 || current.is_some() {
                         return Err(
                             input.error("fixed attribute requires a version-2 declaration record")
                         );
@@ -480,7 +517,10 @@ impl SelfhostCirProgram {
                             ));
                         }
                     }
-                    SelfhostCirInstruction::Array { .. } if !local_conditions.is_empty() => {
+                    SelfhostCirInstruction::Array { .. }
+                    | SelfhostCirInstruction::WideArray { .. }
+                        if !local_conditions.is_empty() =>
+                    {
                         return Err(SelfhostCirError::Invalid(
                             "dynamic portal inside a local loop".into(),
                         ));
@@ -537,6 +577,17 @@ fn validate_instruction(
             )))
         }
     };
+    let wide_slots = |low: u8, high: u8, bank: u8| {
+        for s in [low, high, bank] {
+            slot(s)?;
+        }
+        if low == high || low == bank || high == bank {
+            return Err(SelfhostCirError::Invalid(
+                "wide offset bytes must use distinct locals".into(),
+            ));
+        }
+        Ok(())
+    };
     let global = |address: u32| {
         if address < static_cells {
             Ok(())
@@ -574,6 +625,71 @@ fn validate_instruction(
         SelfhostCirInstruction::Global { data, address, .. } => {
             slot(data)?;
             global(address)
+        }
+        SelfhostCirInstruction::WideArray {
+            op,
+            data,
+            offset_low,
+            offset_high,
+            offset_bank,
+            width,
+            base,
+            cells,
+        } => {
+            wide_slots(offset_low, offset_high, offset_bank)?;
+            if width == 0
+                || (width > 1
+                    && matches!(op, SelfhostCirArrayOp::Add | SelfhostCirArrayOp::Subtract))
+                || u16::from(data) + u16::from(width) > u16::from(frame_cells)
+                || cells == 0
+                || cells > MAX_U24
+                || u32::from(width) > cells
+            {
+                return Err(SelfhostCirError::Invalid(
+                    "invalid wide global access span".into(),
+                ));
+            }
+            if base.checked_add(cells).is_none_or(|end| end > static_cells) {
+                return Err(SelfhostCirError::Invalid(
+                    "wide global region exceeds static storage".into(),
+                ));
+            }
+            Ok(())
+        }
+        SelfhostCirInstruction::WideOffsetAddScaled {
+            low,
+            high,
+            bank,
+            source,
+            amount,
+        } => {
+            wide_slots(low, high, bank)?;
+            slot(source)?;
+            if [low, high, bank].contains(&source) {
+                return Err(SelfhostCirError::Invalid(
+                    "wide offset counter aliases its destination".into(),
+                ));
+            }
+            if amount > MAX_U24 {
+                return Err(SelfhostCirError::Invalid(
+                    "wide offset increment exceeds 24 bits".into(),
+                ));
+            }
+            Ok(())
+        }
+        SelfhostCirInstruction::WideOffsetAddConstant {
+            low,
+            high,
+            bank,
+            amount,
+        } => {
+            wide_slots(low, high, bank)?;
+            if amount > MAX_U24 {
+                return Err(SelfhostCirError::Invalid(
+                    "wide offset increment exceeds 24 bits".into(),
+                ));
+            }
+            Ok(())
         }
         SelfhostCirInstruction::Array {
             data,
@@ -775,6 +891,46 @@ fn encode_instruction(
             output.extend_from_slice(&[global_tag(*op), *data]);
             push_u24(output, *address)?;
         }
+        SelfhostCirInstruction::WideArray {
+            op,
+            data,
+            offset_low,
+            offset_high,
+            offset_bank,
+            width,
+            base,
+            cells,
+        } => {
+            output.extend_from_slice(&[
+                39 + array_tag(*op) - 22,
+                *data,
+                *offset_low,
+                *offset_high,
+                *offset_bank,
+                *width,
+            ]);
+            push_u24(output, *base)?;
+            push_u24(output, *cells)?;
+        }
+        SelfhostCirInstruction::WideOffsetAddScaled {
+            low,
+            high,
+            bank,
+            source,
+            amount,
+        } => {
+            output.extend_from_slice(&[43, *low, *high, *bank, *source]);
+            push_u24(output, *amount)?;
+        }
+        SelfhostCirInstruction::WideOffsetAddConstant {
+            low,
+            high,
+            bank,
+            amount,
+        } => {
+            output.extend_from_slice(&[44, *low, *high, *bank]);
+            push_u24(output, *amount)?;
+        }
         SelfhostCirInstruction::Array {
             op,
             data,
@@ -854,6 +1010,34 @@ fn decode_instruction(
             op: global_from_tag(kind).expect("matched global tag"),
             data: input.u8()?,
             address: input.u24()?,
+        },
+        39..=42 if version >= 3 => SelfhostCirInstruction::WideArray {
+            op: match kind {
+                39 => SelfhostCirArrayOp::Load,
+                40 => SelfhostCirArrayOp::Store,
+                41 => SelfhostCirArrayOp::Add,
+                _ => SelfhostCirArrayOp::Subtract,
+            },
+            data: input.u8()?,
+            offset_low: input.u8()?,
+            offset_high: input.u8()?,
+            offset_bank: input.u8()?,
+            width: input.u8()?,
+            base: input.u24()?,
+            cells: input.u24()?,
+        },
+        43 if version >= 3 => SelfhostCirInstruction::WideOffsetAddScaled {
+            low: input.u8()?,
+            high: input.u8()?,
+            bank: input.u8()?,
+            source: input.u8()?,
+            amount: input.u24()?,
+        },
+        44 if version >= 3 => SelfhostCirInstruction::WideOffsetAddConstant {
+            low: input.u8()?,
+            high: input.u8()?,
+            bank: input.u8()?,
+            amount: input.u24()?,
         },
         22..=25 => SelfhostCirInstruction::Array {
             op: array_from_tag(kind).expect("matched array tag"),
@@ -1176,6 +1360,74 @@ mod tests {
             }],
         )
         .unwrap()
+    }
+
+    fn wide_program() -> SelfhostCirProgram {
+        let mut p = sample_program();
+        p.static_cells = 131072;
+        p.continuations[0].instructions = vec![
+            SelfhostCirInstruction::WideOffsetAddConstant {
+                low: 0,
+                high: 1,
+                bank: 2,
+                amount: 65537,
+            },
+            SelfhostCirInstruction::WideOffsetAddScaled {
+                low: 0,
+                high: 1,
+                bank: 2,
+                source: 5,
+                amount: 65536,
+            },
+            SelfhostCirInstruction::WideArray {
+                op: SelfhostCirArrayOp::Load,
+                data: 3,
+                offset_low: 0,
+                offset_high: 1,
+                offset_bank: 2,
+                width: 3,
+                base: 0,
+                cells: 131072,
+            },
+        ];
+        p
+    }
+
+    #[test]
+    fn wide_v3_roundtrip_rejects_older_versions_truncation_and_bad_spans() {
+        let p = wide_program();
+        let bytes = p.encode().unwrap();
+        assert!(bytes.starts_with(MAGIC_V3));
+        assert_eq!(SelfhostCirProgram::decode(&bytes).unwrap(), p);
+        for n in 0..bytes.len() {
+            assert!(SelfhostCirProgram::decode(&bytes[..n]).is_err());
+        }
+        for v in [1, 2] {
+            let mut bad = bytes.clone();
+            bad[6] = v;
+            assert!(SelfhostCirProgram::decode(&bad).is_err());
+        }
+        for (data, bank, width, cells) in [
+            (3, 2, 0, 131072),
+            (4, 2, 3, 131072),
+            (3, 6, 3, 131072),
+            (3, 0, 3, 131072),
+            (3, 2, 3, 2),
+            (3, 2, 3, 131073),
+        ] {
+            let mut bad = p.clone();
+            bad.continuations[0].instructions = vec![SelfhostCirInstruction::WideArray {
+                op: SelfhostCirArrayOp::Load,
+                data,
+                offset_low: 0,
+                offset_high: 1,
+                offset_bank: bank,
+                width,
+                base: 0,
+                cells,
+            }];
+            assert!(bad.encode().is_err());
+        }
     }
 
     #[test]

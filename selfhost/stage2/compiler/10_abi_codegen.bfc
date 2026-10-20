@@ -854,6 +854,7 @@ cell emit_literal_string(cell position, NodeId expression) {
 
 cell emit_ir_instruction(cell position, NodeId instruction) {
     cell kind = node_tag(instruction);
+    if (kind == IR_WIDE_OFFSET_SCALED || kind == IR_WIDE_OFFSET_CONSTANT) { return emit_wide_offset_instruction(position, instruction); }
     if (kind == IR_WIRE_RESUME) { return emit_wire_resume(position, node_a(instruction)); }
     if (kind == IR_PORTAL_RESUME) {
         return emit_portal_resume(position, node_a(instruction));

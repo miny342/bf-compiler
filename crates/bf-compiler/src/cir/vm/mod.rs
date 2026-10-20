@@ -814,8 +814,12 @@ impl<'a, R: Read, W: Write> Machine<'a, R, W> {
     }
 
     fn read_logical_offset(&self, offset: LogicalOffset) -> Result<usize, ContinuationVmError> {
-        Ok(usize::from(self.read_address(offset.low)?)
-            | (usize::from(self.read_address(offset.high)?) << 8))
+        let mut value = usize::from(self.read_address(offset.low)?)
+            | (usize::from(self.read_address(offset.high)?) << 8);
+        if let Some(bank) = offset.bank {
+            value |= usize::from(self.read_address(bank)?) << 16;
+        }
+        Ok(value)
     }
 
     fn advance_logical_offset(
@@ -823,9 +827,18 @@ impl<'a, R: Read, W: Write> Machine<'a, R, W> {
         offset: LogicalOffset,
         amount: usize,
     ) -> Result<(), ContinuationVmError> {
-        let advanced = (self.read_logical_offset(offset)? + amount) & 0xffff;
+        let mask = if offset.bank.is_some() {
+            0xffffff
+        } else {
+            0xffff
+        };
+        let advanced = (self.read_logical_offset(offset)? + amount) & mask;
         self.write_address(offset.low, advanced as u8)?;
-        self.write_address(offset.high, (advanced >> 8) as u8)
+        self.write_address(offset.high, (advanced >> 8) as u8)?;
+        if let Some(bank) = offset.bank {
+            self.write_address(bank, (advanced >> 16) as u8)?;
+        }
+        Ok(())
     }
 
     fn function(&self, id: FunctionId) -> Result<&'a FunctionDescriptor, ContinuationVmError> {

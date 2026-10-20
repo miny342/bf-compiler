@@ -41,12 +41,12 @@ fn arena_advance_covers_all_byte_pairs_and_page_bank_boundaries() {
     let bf = bfc::compile_continuations(&program).unwrap();
     let mut input = Vec::new();
     let mut expected = Vec::new();
-    for (bank, page) in [(7, 237), (14, 254)] {
+    for (bank, page) in [(7, 237), (30, 255)] {
         for slot in 0..=255u8 {
             for amount in 0..=255u8 {
                 let sum = u16::from(slot) + u16::from(amount);
                 let carry = u8::from(sum >= 256);
-                let bank_carry = u8::from(page == 254) * carry;
+                let bank_carry = u8::from(page == 255) * carry;
                 input.extend([1, bank, page, slot, amount]);
                 expected.extend([
                     bank + bank_carry,
@@ -67,15 +67,15 @@ fn arena_advance_covers_all_byte_pairs_and_page_bank_boundaries() {
     check(
         &program,
         bf.as_bytes(),
-        &[1, 15, 254, 0, 255, 1, 15, 254, 255, 0, 0],
-        &[15, 254, 255, 15, 254, 0, 255, 15, 254, 255, 15, 254, 255, 0],
+        &[1, 31, 255, 0, 255, 1, 31, 255, 255, 0, 0],
+        &[31, 255, 255, 31, 255, 0, 255, 31, 255, 255, 31, 255, 255, 0],
     );
     // Crossing beyond the last bank retains the production failure code.
     for (slot, amount) in [(255, 1), (1, 255), (255, 255)] {
         check(
             &program,
             bf.as_bytes(),
-            &[1, 15, 254, slot, amount, 0],
+            &[1, 31, 255, slot, amount, 0],
             b"BP",
         );
     }
@@ -85,7 +85,7 @@ fn arena_advance_covers_all_byte_pairs_and_page_bank_boundaries() {
 fn node_next_loads_a_span_across_pages_and_banks_without_mutating_its_caller() {
     let source = include_str!("../../../../selfhost/stage2/compiler/06_arena.bfc");
     let declarations = source.split_once("WideValue wide_from_cell(").unwrap().0;
-    let globals_start = source.find("cell[255][256] arena_cells_0;").unwrap();
+    let globals_start = source.find("cell[32][256][256] arena_cells;").unwrap();
     let globals_end = source[globals_start..].find("NodeId arena_next;").unwrap() + globals_start;
     let advance_start = source.find("macro arena_advance_in_place(").unwrap();
     let advance_end = source[advance_start..].find("\ncell arena_read(").unwrap() + advance_start;
@@ -125,14 +125,15 @@ fn node_next_loads_a_span_across_pages_and_banks_without_mutating_its_caller() {
             ..Default::default()
         },
     )
-    .unwrap()
-    .to_source();
+    .unwrap();
+    let mut bf_source = Vec::new();
+    bf.write_compressed_source(&mut bf_source).unwrap();
     let mut input = Vec::new();
     let mut expected = Vec::new();
-    for bank in 0..16u8 {
-        for page in [0, 254u8] {
+    for bank in 0..32u8 {
+        for page in [0, 255u8] {
             for slot in [0, 1, 15, 16, 252, 253, 254, 255u8] {
-                if bank == 15 && page == 254 && slot > 252 {
+                if bank == 31 && page == 255 && slot > 252 {
                     continue;
                 }
                 input.extend([1, bank, page, slot]);
@@ -141,9 +142,9 @@ fn node_next_loads_a_span_across_pages_and_banks_without_mutating_its_caller() {
         }
     }
     input.push(0);
-    check(&program, bf.as_bytes(), &input, &expected);
+    check(&program, &bf_source, &input, &expected);
     for slot in [253, 254, 255u8] {
-        check(&program, bf.as_bytes(), &[2, 15, 254, slot, 0], b"BP");
+        check(&program, &bf_source, &[2, 31, 255, slot, 0], b"BP");
     }
 }
 
@@ -151,7 +152,7 @@ fn node_next_loads_a_span_across_pages_and_banks_without_mutating_its_caller() {
 fn node_set_next_stores_a_span_preserving_its_caller_and_source() {
     let source = include_str!("../../../../selfhost/stage2/compiler/06_arena.bfc");
     let declarations = source.split_once("WideValue wide_from_cell(").unwrap().0;
-    let globals_start = source.find("cell[255][256] arena_cells_0;").unwrap();
+    let globals_start = source.find("cell[32][256][256] arena_cells;").unwrap();
     let globals_end = source[globals_start..].find("NodeId arena_next;").unwrap() + globals_start;
     let advance_start = source.find("macro arena_advance_in_place(").unwrap();
     let advance_end = source[advance_start..].find("\ncell arena_read(").unwrap() + advance_start;
@@ -192,14 +193,15 @@ fn node_set_next_stores_a_span_preserving_its_caller_and_source() {
             ..Default::default()
         },
     )
-    .unwrap()
-    .to_source();
+    .unwrap();
+    let mut bf_source = Vec::new();
+    bf.write_compressed_source(&mut bf_source).unwrap();
     let mut input = Vec::new();
     let mut expected = Vec::new();
-    for bank in 0..16u8 {
-        for page in [0, 254u8] {
+    for bank in 0..32u8 {
+        for page in [0, 255u8] {
             for slot in [0, 1, 15, 16, 252, 253, 254, 255u8] {
-                if bank == 15 && page == 254 && slot > 252 {
+                if bank == 31 && page == 255 && slot > 252 {
                     continue;
                 }
                 input.extend([1, bank, page, slot]);
@@ -208,8 +210,8 @@ fn node_set_next_stores_a_span_preserving_its_caller_and_source() {
         }
     }
     input.push(0);
-    check(&program, bf.as_bytes(), &input, &expected);
+    check(&program, &bf_source, &input, &expected);
     for slot in [253, 254, 255u8] {
-        check(&program, bf.as_bytes(), &[2, 15, 254, slot, 0], b"BP");
+        check(&program, &bf_source, &[2, 31, 255, slot, 0], b"BP");
     }
 }

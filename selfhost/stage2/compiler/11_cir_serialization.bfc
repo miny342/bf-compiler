@@ -96,6 +96,31 @@ void emit_cir_function(NodeId function) {
 
 void emit_cir_instruction(NodeId instruction) {
     cell kind = node_tag(instruction);
+    if (ir_is_wide_array(kind)) {
+        cell width = 1;
+        if (kind == IR_WIDE_ARRAY_LOAD_THREE) { kind = IR_WIDE_ARRAY_LOAD; width = 3; }
+        else if (kind == IR_WIDE_ARRAY_STORE_THREE) { kind = IR_WIDE_ARRAY_STORE; width = 3; }
+        compiler_output!(CIR_RECORD_INSTRUCTION); compiler_output!(kind);
+        compiler_output!(node_value(instruction));
+        compiler_output!(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_LOW));
+        compiler_output!(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_HIGH));
+        compiler_output!(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_BANK));
+        compiler_output!(width);
+        emit_cir_wide(instruction_address(instruction));
+        NodeId packed = node_c(instruction); WideValue cells;
+        cells.low = packed.page; cells.mid = packed.slot; cells.high = packed.bank;
+        emit_cir_wide(cells); return;
+    }
+    if (kind == IR_WIDE_OFFSET_SCALED || kind == IR_WIDE_OFFSET_CONSTANT) {
+        compiler_output!(CIR_RECORD_INSTRUCTION); compiler_output!(kind);
+        compiler_output!(node_value(instruction));
+        compiler_output!(arena_read(instruction, FIELD_NAME_PAGE));
+        compiler_output!(arena_read(instruction, FIELD_NAME_BANK));
+        if (kind == IR_WIDE_OFFSET_SCALED) { compiler_output!(arena_read(instruction, FIELD_A_PAGE)); }
+        compiler_output!(arena_read(instruction, FIELD_A_SLOT));
+        compiler_output!(arena_read(instruction, FIELD_A_BANK));
+        compiler_output!(arena_read(instruction, FIELD_B_PAGE)); return;
+    }
     if (kind == IR_OUTPUT_STRING) {
         // The public format remains scalar Set/Output, including the slot ID.
         NodeId expression = node_a(instruction);
@@ -320,10 +345,24 @@ void emit_cir_continuation(NodeId continuation, NodeId function) {
     emit_cir_terminator(continuation);
 }
 
+cell cir_offset_version() {
+    NodeId continuation = first_continuation;
+    while (!node_is_null(continuation)) {
+        NodeId instruction = node_a(continuation);
+        while (!node_is_null(instruction)) {
+            cell kind = node_tag(instruction);
+            if (ir_is_wide_array(kind) || kind == IR_WIDE_OFFSET_SCALED || kind == IR_WIDE_OFFSET_CONSTANT) { return 3; }
+            instruction = node_next(instruction);
+        }
+        continuation = node_next(continuation);
+    }
+    return 2;
+}
+
 void emit_cir_program() {
     compiler_output_str!("BFCIR");
     compiler_output!(0);
-    compiler_output!(2);
+    compiler_output!(cir_offset_version());
     compiler_output!('\n');
     emit_cir_wide(stage7_static_cells);
     NodeId main_id = cir_function_id(main_function);

@@ -178,6 +178,7 @@ cell dispatch_frame_cells(cell cells) { return stage8_data_base + cells; }
 // Portal control packets stay on the base page; only its first 16 protocol
 // cells travel between pages. They never enlarge an ordinary activation.
 cell portal_header_cells() {
+    if (stage12_wide_portals) { if (stage12_span_portals) { return 131; } return 128; }
     cell cells = 64;
     if (stage8_pc_bits > 13) { cells = 128; }
     if (stage12_span_portals) { cells += 3; }
@@ -254,7 +255,7 @@ WideValue physical_page_origin(WideValue address) {
     overhead.low = address.mid;
     overhead.mid = address.high;
     cell shifts = 6;
-    if (stage8_pc_bits > 13) { shifts = 7; }
+    if (stage8_pc_bits > 13 || stage12_wide_portals) { shifts = 7; }
     while (shifts != 0) {
         overhead = wide_add(overhead, overhead);
         shifts -= 1;

@@ -28,6 +28,7 @@ mod bit_pc;
 mod bit_portal;
 mod control;
 mod direct_regions;
+mod wide_array;
 use direct_regions::{DirectCallSetup, DirectRegionState};
 mod dispatch;
 mod instructions;
@@ -293,6 +294,8 @@ fn lower_continuations_annotated_with_plans(
             && std::env::var("BFC_EVAL_FRONTIER_ABI").as_deref() != Ok("0")
             && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"),
     );
+    let wide_array = wide_array::Plan::new(program)?;
+    let program = &wide_array.program;
     // The default follows the selected ABI. A legacy byte/context ablation
     // must stay usable without requiring callers to override two options.
     let array_portal = (options.array_portal && config.frontier())
@@ -302,7 +305,8 @@ fn lower_continuations_annotated_with_plans(
     let config = config.with_array_portal(
         array_portal
             .as_ref()
-            .is_some_and(|p| !p.accessors.is_empty()),
+            .is_some_and(|p| !p.accessors.is_empty())
+            || !wide_array.accessors.is_empty(),
     );
     let config = config.with_array_portal_buffer(
         array_portal
@@ -325,7 +329,8 @@ fn lower_continuations_annotated_with_plans(
                         }
                     })
             })
-            .unwrap_or(0),
+            .unwrap_or(0)
+            .max(wide_array.buffer_cells()),
     );
     let config = config.with_array_portal_root_buffer(
         array_portal
@@ -346,6 +351,12 @@ fn lower_continuations_annotated_with_plans(
         for accessor in &plan.accessors {
             regions.entries.insert(accessor.resume);
             regions.regions.remove(&accessor.entry);
+        }
+    }
+    if let Some(regions) = &mut regions {
+        for a in &wide_array.accessors {
+            regions.entries.insert(a.entry);
+            regions.regions.remove(&a.entry);
         }
     }
     let static_layout = if array_portal
@@ -415,11 +426,15 @@ fn lower_continuations_annotated_with_plans(
                     .terminator()
                     .callee()
                     .is_some_and(|callee| fixed_functions.contains(&callee))
-        }) || array_portal.as_ref().is_some_and(|plan| {
-            plan.accessors
-                .iter()
-                .any(|a| a.owner.is_none() && !fixed_functions.contains(&a.function))
-        }));
+        }) || wide_array
+            .accessors
+            .iter()
+            .any(|a| !fixed_functions.contains(&a.function))
+            || array_portal.as_ref().is_some_and(|plan| {
+                plan.accessors
+                    .iter()
+                    .any(|a| a.owner.is_none() && !fixed_functions.contains(&a.function))
+            }));
     let return_buffers = (options.bit_pc
         && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"))
     .then(|| {
@@ -635,6 +650,7 @@ fn lower_continuations_annotated_with_plans(
     );
     emitter.return_buffers = return_buffers;
     emitter.array_portal = array_portal.as_ref();
+    emitter.wide_array = Some(&wide_array);
     if let Some(plan) = &array_portal {
         let indices = plan
             .shifted_indices
@@ -825,6 +841,7 @@ struct AbiEmitter<'a> {
     static_layout: &'a StaticLayout,
     portal: &'a PortalPlan,
     array_portal: Option<&'a array_portal::Plan>,
+    wide_array: Option<&'a wide_array::Plan>,
     shared_array_requests: HashMap<FunctionId, Option<Vec<array_portal::SharedRequest>>>,
     regions: Option<&'a RegionPlan>,
     fixed: Option<&'a StaticFramePlan>,
@@ -903,6 +920,7 @@ impl<'a> AbiEmitter<'a> {
             static_layout,
             portal,
             array_portal: None,
+            wide_array: None,
             shared_array_requests: HashMap::new(),
             regions: None,
             fixed: None,

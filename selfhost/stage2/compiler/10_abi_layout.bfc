@@ -44,3 +44,14 @@ const cell WIRE_DATA = 48;
 const cell WIRE_RETURN_PC = 66;
 const cell WIRE_DIGIT_HIGH_OFFSET = 4;
 const cell WIRE_SPLIT_CARRY = 15;
+
+// Wide requests append a bank byte lane after the saved resume packet.
+const cell WIRE_INDEX_BANK = 84;
+
+// Global portal bank control must avoid resume17..32, next33..49 and
+// the request dispatch landing/zero window50..66 (including 16-bit PCs).
+const cell WIDE_BANK_BYTE = 80;
+const cell WIDE_BANK_LOW = 81;
+const cell WIDE_BANK_HIGH = 82;
+const cell WIDE_BANK_RETURN_LOW = 83;
+const cell WIDE_BANK_RETURN_HIGH = 84;

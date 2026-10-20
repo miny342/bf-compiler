@@ -122,6 +122,9 @@ pub(crate) fn map_terminator(terminator: &mut Terminator, map: &mut impl FnMut(&
         } => {
             map(&mut offset.low);
             map(&mut offset.high);
+            if let Some(bank) = &mut offset.bank {
+                map(bank);
+            }
             map_region(source, map);
             map_operand(destination, map);
         }
@@ -133,6 +136,9 @@ pub(crate) fn map_terminator(terminator: &mut Terminator, map: &mut impl FnMut(&
         } => {
             map(&mut offset.low);
             map(&mut offset.high);
+            if let Some(bank) = &mut offset.bank {
+                map(bank);
+            }
             map_region(destination, map);
             map_operand(source, map);
         }
@@ -145,6 +151,9 @@ pub(crate) fn map_terminator(terminator: &mut Terminator, map: &mut impl FnMut(&
         } => {
             map(&mut offset.low);
             map(&mut offset.high);
+            if let Some(bank) = &mut offset.bank {
+                map(bank);
+            }
             map_region(region, map);
             map(source);
             map(destination);

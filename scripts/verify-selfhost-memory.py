@@ -50,7 +50,7 @@ def main():
                     count = lambda log: int(re.search(rb'(?m)^executed_rle_instructions=(\d+)$', log)[1])
                     assert count(native.stderr) == count(plain.stderr), (name, 'RLE counter')
             print(name + ': native/RLE output and counters matched', flush=True)
-            if args.public_cir and name in ['page', 'store-only', 'order', 'static']:
+            if args.public_cir and name in ['page', 'store-only', 'order', 'static', 'wide-cell', 'wide-stride', 'wide-prefix']:
                 driver = work / 'cir-driver.bfc'
                 driver.write_bytes(run([str(ROOT / 'scripts/concat-stage2-compiler.sh'), 'cir']).stdout)
                 wire = work / (name + '.cir')
@@ -90,6 +90,38 @@ def main():
           load(b,g[page()][slot()]);output(b[0]);output(b[1]);output(b[2]);output(count);}''', [bytes([0,255,0,255])])
         check('small', '''cell[12] g;void main(){cell[5] b;b[0]=1;b[1]=2;b[2]=3;b[3]=4;b[4]=5;
           cell i=input();store(g[i],b);load(b,g[i]);output(b[0]);output(b[4]);}''', [b'\x03'])
+        # Wide global offsets: bank/page/slot select one shared 24-bit region.
+        check('wide-cell', '''cell[2][256][256] g;
+        void main(){while(input()){cell b=input();cell p=input();cell s=input();cell v=input();
+          g[b][p][s]=v;output(g[b][p][s]);g[b][p][s]+=1;output(g[b][p][s]);
+          g[b][p][s]-=1;output(g[b][p][s]);output(b);output(p);output(s);}}''',
+              [b''.join(bytes([1,b,p,s,v]) for b in [0,1] for p in [0,1,255]
+                        for s in [0,254,255] for v in [0,1,127,255])+b'\0'])
+        wide_rows = [(b,p,s,v) for b in [0,1] for p in [0,254,255]
+                     for s in [0,253,254,255] for v in [0,1,127,255]]
+        wide_data = b''.join(bytes([1,b,p,s,v,(v+1)%256,(v+2)%256]) for b,p,s,v in wide_rows)+b'\0'
+        wide_expected = b''.join(bytes([v,(v+1)%256,(v+2)%256]) +
+                                (bytes([v,(v+1)%256,(v+2)%256]) if b*65536+p*256+s+3<=131072 else bytes(3))
+                                for b,p,s,v in wide_rows)
+        check('wide-span', '''cell[2][256][256] g;
+        void main(){while(input()){cell b=input();cell p=input();cell s=input();cell[3] a;
+          a[0]=input();a[1]=input();a[2]=input();store(g[b][p][s],a);
+          output(a[0]);output(a[1]);output(a[2]);a[0]=7;a[1]=7;a[2]=7;
+          load(a,g[b][p][s]);output(a[0]);output(a[1]);output(a[2]);}}''',
+              [wide_data], expected_outputs=[wide_expected])
+        check('wide-stride', '''cell[3][200][200] g;cell[3][256] small;
+        void main(){cell b=input();cell p=input();cell s=input();g[b][p][s]=255;
+          small[1][255]=17;output(g[b][p][s]);g[b][p][s]+=2;output(g[b][p][s]);
+          output(small[1][255]);output(b);output(p);output(s);}''',
+              [bytes([b,p,s]) for b in [0,1,2] for p in [0,199] for s in [0,199]])
+        check('wide-prefix', '''struct S{cell prefix;cell[2][256][256] g;cell suffix;}S object;
+        cell bank(){output('b');return input();}cell page(){output('p');return input();}
+        cell slot(){output('s');return input();}
+        void main(){object.prefix=81;object.suffix=82;
+          object.g[bank()][page()][slot()]=127;
+          cell b=input();cell p=input();cell s=input();output(object.g[b][p][s]);
+          output(object.prefix);output(object.suffix);}''',
+              [bytes([b,p,s,b,p,s]) for b in [0,1] for p in [0,255] for s in [0,255]])
         check('aggregate', '''struct S{cell a;cell b;cell c;}S[100] g;
         void main(){cell i=input();S v;v.a=255;v.b=0;v.c=127;g[i]=v;
           S r=g[i];output(r.a);output(r.b);output(r.c);S q=g[i];output(q.a);output(q.c);}''', [bytes([i]) for i in [0,84,85,99]])
@@ -127,13 +159,13 @@ def main():
           output(g[p][s]);output(before);output(after);}}''',
               [data], expected_outputs=[bytes(expected)])
         # Exercise the production arena helper through the actual BF compiler,
-        # including all banks, page boundaries and the scalar bank-end fallback.
+        # including all banks, bank-crossing spans and the absolute arena end.
         arena = (ROOT / 'selfhost/stage2/compiler/06_arena.bfc').read_text()
         def section(first, after):
             start = arena.index(first)
             return arena[start:arena.index(after, start)]
         minimal = section('// AST', 'WideValue wide_from_cell(')
-        minimal += section('cell[255][256] arena_cells_0;', 'NodeId arena_next;')
+        minimal += section('cell[32][256][256] arena_cells;', 'NodeId arena_next;')
         minimal += "void fail(cell a,cell b){output(a);output(b);abort();}"
         minimal += section('macro arena_advance_in_place(', 'cell arena_read(')
         minimal += section('cell arena_cell_read(', 'void reset_ast_arena(')
@@ -144,9 +176,11 @@ def main():
             NodeId r=arena_node_read(id,0);output(r.page);output(r.slot);output(r.bank);
             output(id.bank);output(id.page);output(id.slot);
             output(value.page);output(value.slot);output(value.bank);mode=input();}}"""
-        data = b''.join(bytes([1,b,p,s]) for b in range(16) for p in [0,254]
-                        for s in [0,15,16,253,254,255] if b<15 or p<254 or s<=253) + b'\0'
-        check('arena-banks', minimal, [data, bytes([2,15,254,254,0])])
+        last_bank=int(re.search(r'ARENA_LAST_BANK = (\d+)',arena)[1])
+        last_page=int(re.search(r'ARENA_LAST_PAGE = (\d+)',arena)[1])
+        data = b''.join(bytes([1,b,p,s]) for b in range(last_bank+1) for p in [0,last_page]
+                        for s in [0,15,16,253,254,255] if b<last_bank or p<last_page or s<=253) + b'\0'
+        check('arena-banks', minimal, [data, bytes([2,last_bank,last_page,254,0])])
         for body in ['load(b,g[0],0);', 'load(b,g[0],4);', 'load(b,g[7]);',
                      'load(g,g[0]);', 'load(b,b[0]);', 'load(b,input());',
                      'load(b,g);', 'load(b,g[0],n);', 'store(g[0],b,0);']:

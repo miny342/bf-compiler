@@ -210,7 +210,8 @@ impl GlobalPlan {
                         cells,
                         storage: SelfhostCirStorage::Global,
                         ..
-                    } => {
+                    }
+                    | SelfhostCirInstruction::WideArray { base, cells, .. } => {
                         ranges.insert((base, cells));
                     }
                     SelfhostCirInstruction::Global { address, .. } => {
@@ -371,37 +372,61 @@ fn lower_continuation(
             }
             _ => {}
         }
-        let SelfhostCirInstruction::Array {
-            op,
-            data,
-            offset_low,
-            offset_high,
-            base,
-            cells,
-            storage,
-        } = *instruction
-        else {
-            lower_plain_instruction(instruction, globals, &scratch, &mut body)?;
-            continue;
-        };
-
-        let region = match storage {
-            SelfhostCirStorage::Frame => {
-                add_u16_constant(
+        let (op, data, offset, base, cells, storage, width) = match *instruction {
+            SelfhostCirInstruction::Array {
+                op,
+                data,
+                offset_low,
+                offset_high,
+                base,
+                cells,
+                storage,
+            } => (
+                op,
+                data,
+                LogicalOffset::new(
                     frame(usize::from(offset_low)),
                     frame(usize::from(offset_high)),
-                    scratch[0],
-                    base as u16,
-                    &mut body,
-                );
+                ),
+                base,
+                cells,
+                storage,
+                1,
+            ),
+            SelfhostCirInstruction::WideArray {
+                op,
+                data,
+                offset_low,
+                offset_high,
+                offset_bank,
+                base,
+                cells,
+                width,
+            } => (
+                op,
+                data,
+                LogicalOffset::wide(
+                    frame(usize::from(offset_low)),
+                    frame(usize::from(offset_high)),
+                    frame(usize::from(offset_bank)),
+                ),
+                base,
+                cells,
+                SelfhostCirStorage::Global,
+                usize::from(width),
+            ),
+            _ => {
+                lower_plain_instruction(instruction, globals, &scratch, &mut body)?;
+                continue;
+            }
+        };
+        let region = match storage {
+            SelfhostCirStorage::Frame => {
+                add_u16_constant(offset.low, offset.high, scratch[0], base as u16, &mut body);
                 AggregateRegion::Frame(FLAT_FRAME)
             }
             SelfhostCirStorage::Global => globals.region(base, cells)?,
         };
-        let offset = LogicalOffset::new(
-            frame(usize::from(offset_low)),
-            frame(usize::from(offset_high)),
-        );
         let data_address = frame(usize::from(data));
 
         match op {
@@ -414,8 +439,16 @@ fn lower_continuation(
                     Terminator::AggregateLoad {
                         source: region,
                         offset,
-                        destination: ValueOperand::Cell(data_address),
-                        cells: 1,
+                        destination: if width == 1 {
+                            ValueOperand::Cell(data_address)
+                        } else {
+                            ValueOperand::Aggregate {
+                                region: AggregateRegion::Frame(FLAT_FRAME),
+                                offset: usize::from(data),
+                                cells: width,
+                            }
+                        },
+                        cells: width,
                         return_to: resume,
                     },
                 ));
@@ -431,17 +464,27 @@ fn lower_continuation(
                     Terminator::AggregateStore {
                         destination: region,
                         offset,
-                        source: ValueOperand::Cell(data_address),
-                        cells: 1,
+                        source: if width == 1 {
+                            ValueOperand::Cell(data_address)
+                        } else {
+                            ValueOperand::Aggregate {
+                                region: AggregateRegion::Frame(FLAT_FRAME),
+                                offset: usize::from(data),
+                                cells: width,
+                            }
+                        },
+                        cells: width,
                         return_to: resume,
                     },
                 ));
                 current_id = resume;
                 body = clear_offsets(offset);
-                body.push(FrameInstruction::Set {
-                    dst: data_address,
-                    value: 0,
-                });
+                for i in 0..width {
+                    body.push(FrameInstruction::Set {
+                        dst: frame(usize::from(data) + i),
+                        value: 0,
+                    });
+                }
             }
             SelfhostCirArrayOp::Add | SelfhostCirArrayOp::Subtract => {
                 let arithmetic = ids.allocate()?;
@@ -500,16 +543,10 @@ fn lower_continuation(
 }
 
 fn clear_offsets(offset: LogicalOffset) -> Vec<FrameInstruction> {
-    vec![
-        FrameInstruction::Set {
-            dst: offset.low,
-            value: 0,
-        },
-        FrameInstruction::Set {
-            dst: offset.high,
-            value: 0,
-        },
-    ]
+    offset
+        .addresses()
+        .map(|dst| FrameInstruction::Set { dst, value: 0 })
+        .collect()
 }
 
 fn lower_plain_instruction(
@@ -621,7 +658,51 @@ fn lower_plain_instruction(
             amount,
             body,
         ),
-        SelfhostCirInstruction::Array { .. } => unreachable!("array instructions split blocks"),
+        SelfhostCirInstruction::WideOffsetAddConstant {
+            low,
+            high,
+            bank,
+            amount,
+        } => add_u24_constant(
+            [
+                frame(usize::from(low)),
+                frame(usize::from(high)),
+                frame(usize::from(bank)),
+            ],
+            scratch[0],
+            amount,
+            body,
+        ),
+        SelfhostCirInstruction::WideOffsetAddScaled {
+            low,
+            high,
+            bank,
+            source,
+            amount,
+        } => {
+            let source = frame(usize::from(source));
+            let mut inner = vec![FrameInstruction::AddConst {
+                dst: source,
+                value: 255,
+            }];
+            add_u24_constant(
+                [
+                    frame(usize::from(low)),
+                    frame(usize::from(high)),
+                    frame(usize::from(bank)),
+                ],
+                scratch[0],
+                amount,
+                &mut inner,
+            );
+            body.push(FrameInstruction::Loop {
+                condition: source,
+                body: inner,
+            });
+        }
+        SelfhostCirInstruction::Array { .. } | SelfhostCirInstruction::WideArray { .. } => {
+            unreachable!("array instructions split blocks")
+        }
         SelfhostCirInstruction::LocalOpen { .. } | SelfhostCirInstruction::LocalClose { .. } => {
             unreachable!("local loops are assembled by lower_continuation")
         }
@@ -753,6 +834,36 @@ fn add_u16_constant(
                 dst: high,
                 value: 1,
             }],
+        });
+    }
+}
+
+fn add_u24_constant(
+    lanes: [Address; 3],
+    test: Address,
+    amount: u32,
+    body: &mut Vec<FrameInstruction>,
+) {
+    body.push(FrameInstruction::AddConst {
+        dst: lanes[2],
+        value: (amount >> 16) as u8,
+    });
+    add_u16_constant(lanes[1], lanes[2], test, ((amount >> 8) & 255) as u16, body);
+    for _ in 0..(amount & 255) {
+        body.push(FrameInstruction::AddConst {
+            dst: lanes[0],
+            value: 1,
+        });
+        body.push(FrameInstruction::Copy {
+            src: lanes[0],
+            dst: test,
+        });
+        let mut carry = Vec::new();
+        add_u16_constant(lanes[1], lanes[2], test, 1, &mut carry);
+        body.push(FrameInstruction::Branch {
+            condition: test,
+            then_body: vec![],
+            else_body: carry,
         });
     }
 }

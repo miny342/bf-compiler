@@ -8,6 +8,7 @@ NodeId first_portal_wire;
 NodeId find_portal_wire(NodeId instruction) {
     cell kind = IR_ARRAY_STORE;
     if (portal_is_load(node_tag(instruction))) { kind = IR_ARRAY_LOAD; }
+    if (ir_is_wide_array(node_tag(instruction))) { kind += IR_WIDE_ARRAY_LOAD - IR_ARRAY_LOAD; }
     cell width = 1;
     if (portal_is_span(node_tag(instruction))) { width = 3; }
     WideValue address = instruction_address(instruction);
@@ -50,7 +51,7 @@ void prepare_portal_wires() {
         if (node_tag(continuation) == TERM_PORTAL) {
             NodeId instruction = node_c(continuation);
             cell kind = node_tag(instruction);
-            if (portal_is_load(kind) || kind == IR_ARRAY_STORE || kind == IR_ARRAY_STORE_THREE) {
+            if (portal_is_load(kind) || kind == IR_ARRAY_STORE || kind == IR_ARRAY_STORE_THREE || kind == IR_WIDE_ARRAY_STORE || kind == IR_WIDE_ARRAY_STORE_THREE) {
                 node_set_next(instruction, find_portal_wire(instruction));
                 node_set_tag(node_a(node_b(continuation)), IR_WIRE_RESUME);
             }
@@ -148,8 +149,12 @@ cell emit_wire_request(cell position, NodeId continuation) {
             index += 1;
         }
     }
+    if (ir_is_wide_array(kind)) {
+        position = emit_wire_argument_byte(position,
+            physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_BANK)), WIRE_INDEX_BANK, 1);
+    }
     cell pages = arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID);
-    cell split = pages > 16 || (pages == 16 && arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW) != 0);
+    cell split = ir_is_wide_array(kind) || pages > 16 || (pages == 16 && arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW) != 0);
     position = emit_wire_argument_byte(position, high, WIRE_INDEX_HIGH, split);
     position = emit_wire_argument_byte(position, low, WIRE_INDEX_LOW, 1);
     position = emit_clear(position, 3); position = emit_clear(position, 4);
@@ -197,7 +202,8 @@ cell emit_wire_body(cell position, NodeId continuation) {
     WideValue distance = portal_origin_distance(prototype);
     cell kind = node_value(continuation);
     NodeId accessor = first_portal_accessor;
-    if (kind == IR_ARRAY_STORE) { accessor = node_next(accessor); }
+    if (ir_is_wide_array(kind)) { cell skip = 4; while (skip) { accessor = node_next(accessor); skip -= 1; } }
+    if (!portal_is_load(kind)) { accessor = node_next(accessor); }
     position = emit_wire_enter(position);
     position = emit_wire_packet_to_global(position, distance);
     position = emit_add_constant(position, 0, 1);
@@ -206,7 +212,7 @@ cell emit_wire_body(cell position, NodeId continuation) {
     position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
     position = emit_wire_stage_digit(position, WIRE_WIDTH, 7, distance, 1);
     position = emit_wire_stage_digit(position, WIRE_VALID, 9, distance, 1);
-    if (kind == IR_ARRAY_STORE) {
+    if (!portal_is_load(kind)) {
         cell index;
         cell width = arena_read(continuation, WIRE_FIELD_WIDTH);
         while (index < width) {
@@ -215,6 +221,7 @@ cell emit_wire_body(cell position, NodeId continuation) {
             index += 1;
         }
     }
+    if (ir_is_wide_array(kind)) { position = emit_wire_stage_byte(position, WIRE_INDEX_BANK, WIDE_BANK_BYTE, distance); }
     cell target = 11;
     if (NIBBLE_BF_TRANSFER) {
         position = emit_wire_stage_digit(position, WIRE_INDEX_HIGH + WIRE_DIGIT_HIGH_OFFSET, 13, distance, 1);
@@ -230,7 +237,7 @@ cell emit_wire_body(cell position, NodeId continuation) {
 
 cell emit_wire_return(cell position, NodeId continuation) {
     WideValue distance = portal_origin_distance(node_c(continuation));
-    if (node_value(continuation) == IR_ARRAY_LOAD) {
+    if (portal_is_load(node_value(continuation))) {
         cell index;
         cell width = arena_read(continuation, WIRE_FIELD_WIDTH);
         while (index < width) {
@@ -257,7 +264,7 @@ cell emit_wire_return(cell position, NodeId continuation) {
             index += 1;
         }
     }
-    position = emit_portal_cleanup(position, node_value(continuation) == IR_ARRAY_STORE);
+    position = emit_portal_cleanup(position, !portal_is_load(node_value(continuation)));
     position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
     position = emit_wire_restore_pc(position);
     return emit_wire_leave(position);

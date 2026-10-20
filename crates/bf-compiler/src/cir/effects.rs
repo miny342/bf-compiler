@@ -153,15 +153,17 @@ pub(crate) fn terminator(terminal: &Terminator, mut visit: impl FnMut(Effect)) {
             cells,
             ..
         } => {
-            visit(Read(c(offset.low)));
-            visit(Read(c(offset.high)));
+            for a in offset.addresses() {
+                visit(Read(c(a)));
+            }
             visit(Read(V::Array(*source)));
             visit(Write(prefix(*destination, *cells)));
             // A multi-cell portal updates the logical offset as it transports
             // the payload. These writes also interfere with the destination.
             if *cells > 1 {
-                visit(Write(c(offset.low)));
-                visit(Write(c(offset.high)));
+                for a in offset.addresses() {
+                    visit(Write(c(a)));
+                }
             }
         }
         Terminator::AggregateStore {
@@ -171,13 +173,15 @@ pub(crate) fn terminator(terminal: &Terminator, mut visit: impl FnMut(Effect)) {
             cells,
             ..
         } => {
-            visit(Read(c(offset.low)));
-            visit(Read(c(offset.high)));
+            for a in offset.addresses() {
+                visit(Read(c(a)));
+            }
             visit(Read(prefix(*source, *cells)));
             visit(MayWrite(*destination));
             if *cells > 1 {
-                visit(Write(c(offset.low)));
-                visit(Write(c(offset.high)));
+                for a in offset.addresses() {
+                    visit(Write(c(a)));
+                }
             }
         }
         Terminator::AggregateExchange {
@@ -187,8 +191,9 @@ pub(crate) fn terminator(terminal: &Terminator, mut visit: impl FnMut(Effect)) {
             destination,
             ..
         } => {
-            visit(Read(c(offset.low)));
-            visit(Read(c(offset.high)));
+            for a in offset.addresses() {
+                visit(Read(c(a)));
+            }
             visit(Read(c(*source)));
             visit(Read(V::Array(*region)));
             visit(MayWrite(*region));

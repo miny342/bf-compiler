@@ -407,7 +407,7 @@ mainのreturn/末尾は`TERM_HALT`、任意activationの`abort()`は`TERM_ABORT`
 | local / parameter / aggregate return | frameへmaterializeするため1-byteサイズ。上記の合計制限も満たす必要がある |
 | BF dispatch ID | 1〜65,535。portal accessorと追加resumeもこの空間を使う |
 | global base / 型サイズ / field offset | 24-bitの`WideValue`。加算・乗算のoverflowを拒否 |
-| BF動的access region | 長さ1〜65,535 cell、offsetは16 bit。65,536-cell regionは受理しない |
+| BF動的access region | localは16bit。globalはlarge region用の24-bit offsetに対応する試作。size/物理配置は24bit上限を維持 |
 
 このBF backend自体は、static領域とroot frameを合わせた30,000-cellへの収容判定を行わない。
 実行時には生成BFを動かすinterpreterのテープ容量を満たす必要がある。`--unlimited-tape`で
@@ -417,3 +417,21 @@ lexerやarena等のコンパイラ自身の制限は[stage2 README](selfhost/sta
 配置とaccessの既存回帰は[scripts/verify-selfhost-portals.py](scripts/verify-selfhost-portals.py)、
 幅の境界は[scripts/verify-stage2-limits.py](scripts/verify-stage2-limits.py)、
 call/return・aggregate・再帰を含むbootstrap全体は[scripts/verify-stage2-selfhost.sh](scripts/verify-stage2-selfhost.sh)で検証する。
+
+
+## 24-bit global portal試作
+
+large globalは添字のbankを追加し、bank→page→payloadを順に選ぶ。whole-global rootへ
+添字を相対化し、unaligned base加算はslot→page→bankへcarryする。3cell spanは全体が
+region内の場合だけ処理する。page/bank境界をまたぐときも通常のspanを使う。
+
+wideを含むprogramのpage headerは128cell、3cell bufferが必要なら131cell。
+0..15とPC packetは従来用途を維持し、bank byte80・往路digit81/82・復路digit83/84を追加する。
+entry packetのzero window50..66は保持する。shared wireはindex bankを84、high digitを88に
+置く（wireとpage headerは別座標）。通常activationの予約は増やさない。
+byte/bit dispatcherとnibble OFF/ONを同じ契約で扱う。小さいglobal/localのoffset幅は変えない。
+
+公開CIR version 3のwide array recordはopcode39..42、data/low/high/bank/width各1byte、
+baseとcells各3byte。scaled offsetとconstant offsetは43/44。width>1はload/store専用。
+従来version 1/2のrecordは維持し、wide命令がない場合はversion 2のまま出力する。
+Rust typed CIRの`LogicalOffset.bank`は省略可能で、globalだけに許す。

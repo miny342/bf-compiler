@@ -1,0 +1,687 @@
+//! Global-only 24-bit portal prototype. One helper per region/operation/width
+//! shares bank/page/slot selection; ordinary calls retain their own return PC.
+//! The inline helper returns to its caller context before dispatch unwinds.
+use super::*;
+
+const LOW: isize = 51;
+const MID: isize = 52;
+const BANK: isize = 53;
+const PAGE_LOW: isize = 54;
+const PAGE_HIGH: isize = 55;
+const BANK_LOW: isize = 56;
+const BANK_HIGH: isize = 57;
+const RETURN_PAGE_LOW: isize = 58;
+const RETURN_PAGE_HIGH: isize = 59;
+const RETURN_BANK_LOW: isize = 60;
+const RETURN_BANK_HIGH: isize = 61;
+const FLAG: isize = 62;
+const VALID: isize = 63;
+const TEST: isize = 64;
+const RESTORE: isize = 65;
+const BITS: isize = 66;
+const BIT_ZERO: isize = 74;
+const DATA: isize = 85;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Load,
+    Store,
+    Exchange,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Accessor {
+    pub entry: ContinuationId,
+    pub function: FunctionId,
+    region: GlobalId,
+    operation: Operation,
+    cells: usize,
+    width: usize,
+}
+
+pub(super) struct Plan {
+    pub program: ContinuationProgram,
+    pub accessors: Vec<Accessor>,
+}
+
+impl Plan {
+    pub fn new(original: &ContinuationProgram) -> Result<Self, AbiCodegenError> {
+        let mut functions = original.functions().to_vec();
+        let lifetime = lifetime::Plan::new(original);
+        let mut nodes = Vec::new();
+        let mut helpers = Vec::<Continuation>::new();
+        let mut accessors = Vec::<Accessor>::new();
+        let mut used = original
+            .continuations()
+            .iter()
+            .map(|c| c.id().get())
+            .collect::<HashSet<_>>();
+        let mut next_function = functions.iter().map(|f| f.id().index()).max().unwrap_or(0) + 1;
+        for c in original.continuations() {
+            let (region, offset, operation, width, input, output, return_to) = match *c.terminator()
+            {
+                Terminator::AggregateLoad {
+                    source: AggregateRegion::Global(g),
+                    offset,
+                    destination,
+                    cells,
+                    return_to,
+                } if offset.bank.is_some() => (
+                    g,
+                    offset,
+                    Operation::Load,
+                    cells,
+                    None,
+                    Some(destination),
+                    return_to,
+                ),
+                Terminator::AggregateStore {
+                    destination: AggregateRegion::Global(g),
+                    offset,
+                    source,
+                    cells,
+                    return_to,
+                } if offset.bank.is_some() => (
+                    g,
+                    offset,
+                    Operation::Store,
+                    cells,
+                    Some(source),
+                    None,
+                    return_to,
+                ),
+                Terminator::AggregateExchange {
+                    region: AggregateRegion::Global(g),
+                    offset,
+                    source,
+                    destination,
+                    return_to,
+                } if offset.bank.is_some() => (
+                    g,
+                    offset,
+                    Operation::Exchange,
+                    1,
+                    Some(ValueOperand::Cell(source)),
+                    Some(ValueOperand::Cell(destination)),
+                    return_to,
+                ),
+                _ => {
+                    nodes.push(c.clone());
+                    continue;
+                }
+            };
+            let cells = match original.global(region).unwrap().value_type() {
+                ValueType::Aggregate { cells } => cells,
+                _ => unreachable!(),
+            };
+            let a = if let Some(&a) = accessors
+                .iter()
+                .find(|a| a.region == region && a.operation == operation && a.width == width)
+            {
+                a
+            } else {
+                let entry = allocate_hidden_id(&mut used)?;
+                let function = FunctionId::new(next_function);
+                next_function += 1;
+                let has_input = input.is_some();
+                let has_output = output.is_some();
+                let aggregates = if width > 1 {
+                    vec![crate::FrameAggregateDescriptor::new(
+                        crate::FrameAggregateId::new(0),
+                        width,
+                    )]
+                } else {
+                    vec![]
+                };
+                let mut parameters = (0..3)
+                    .map(|n| ParameterLocation::Cell(FrameSlot::new(n)))
+                    .collect::<Vec<_>>();
+                if has_input {
+                    parameters.push(if width == 1 {
+                        ParameterLocation::Cell(FrameSlot::new(3))
+                    } else {
+                        ParameterLocation::Aggregate(crate::FrameAggregateId::new(0))
+                    });
+                }
+                let result = if !has_output {
+                    ValueType::Void
+                } else if width == 1 {
+                    ValueType::Cell
+                } else {
+                    ValueType::Aggregate { cells: width }
+                };
+                functions.push(
+                    FunctionDescriptor::new_aggregates(
+                        function, parameters, 4, aggregates, 0, result, entry,
+                    )
+                    .with_name(format!(
+                        "wide_portal_{}_{}_{}",
+                        region.index(),
+                        match operation {
+                            Operation::Load => "read",
+                            Operation::Store => "write",
+                            Operation::Exchange => "exchange",
+                        },
+                        width
+                    )),
+                );
+                let value = if !has_output {
+                    None
+                } else if width == 1 {
+                    Some(ValueOperand::Cell(Address::AbiValue))
+                } else {
+                    Some(ValueOperand::aggregate(
+                        AggregateRegion::Frame(crate::FrameAggregateId::new(0)),
+                        width,
+                    ))
+                };
+                // Expose the global edge to the static-context planner. Native
+                // emission replaces this private helper; the original IR VM
+                // executes the original wide terminator instead.
+                helpers.push(Continuation::new(
+                    entry,
+                    function,
+                    vec![FrameInstruction::Copy {
+                        src: Address::ArrayElement {
+                            array: AggregateRegion::Global(region),
+                            index: 0,
+                        },
+                        dst: Address::AbiValue,
+                    }],
+                    Terminator::Return { value },
+                ));
+                let a = Accessor {
+                    entry,
+                    function,
+                    region,
+                    operation,
+                    cells,
+                    width,
+                };
+                accessors.push(a);
+                a
+            };
+            let resume = allocate_hidden_id(&mut used)?;
+            let mut arguments = offset
+                .addresses()
+                .map(ValueOperand::Cell)
+                .collect::<Vec<_>>();
+            if let Some(source) = input {
+                arguments.push(source);
+            }
+            let mut call_body = c.body().to_vec();
+            let mut restored = Vec::new();
+            let f = functions
+                .iter_mut()
+                .find(|f| f.id() == c.function())
+                .unwrap();
+            let mut slots = f.frame_slots();
+            let mut save = |address: Address| {
+                let scratch = Address::Frame(FrameSlot::new(slots));
+                slots += 1;
+                call_body.push(FrameInstruction::Copy {
+                    src: address,
+                    dst: scratch,
+                });
+                restored.push(FrameInstruction::Copy {
+                    src: scratch,
+                    dst: address,
+                });
+            };
+            if output != Some(ValueOperand::Cell(Address::AbiValue))
+                && !lifetime.terminal_dead(c.id(), Address::AbiValue)
+            {
+                save(Address::AbiValue);
+            }
+            if width > 1 && output.is_some() {
+                for i in 0..f.outbox_cells() {
+                    let address = Address::ArrayElement {
+                        array: AggregateRegion::Outbox,
+                        index: i,
+                    };
+                    let overwritten = match output {
+                        Some(ValueOperand::Array(AggregateRegion::Outbox)) => i < width,
+                        Some(ValueOperand::Aggregate {
+                            region: AggregateRegion::Outbox,
+                            offset,
+                            ..
+                        }) => (offset..offset + width).contains(&i),
+                        _ => false,
+                    };
+                    if !overwritten && !lifetime.terminal_dead(c.id(), address) {
+                        save(address);
+                    }
+                }
+                *f = f.clone().with_outbox_cells(f.outbox_cells().max(width));
+            }
+            let offset_test = slots;
+            if width > 1 {
+                slots += 1;
+            }
+            let result_scratch = slots;
+            if width > 1 && output.is_some() {
+                slots += width;
+            }
+            *f = f.clone().with_frame_slots(slots);
+            let source_spans = vec![None; call_body.len()];
+            nodes.push(
+                Continuation::new(
+                    c.id(),
+                    c.function(),
+                    call_body,
+                    Terminator::Call {
+                        callee: a.function,
+                        arguments,
+                        return_to: resume,
+                    },
+                )
+                .with_source_spans(source_spans, c.terminator_source()),
+            );
+            let mut body = Vec::new();
+            if width > 1 && output.is_some() {
+                for i in 0..width {
+                    body.push(FrameInstruction::Copy {
+                        src: Address::ArrayElement {
+                            array: AggregateRegion::Outbox,
+                            index: i,
+                        },
+                        dst: Address::Frame(FrameSlot::new(result_scratch + i)),
+                    });
+                }
+            }
+            if width > 1 {
+                body.extend(restored.clone());
+            }
+            if let Some(destination) = output {
+                for i in 0..width {
+                    let dst = match destination {
+                        ValueOperand::Cell(a) => a,
+                        ValueOperand::Array(array) => Address::ArrayElement { array, index: i },
+                        ValueOperand::Aggregate { region, offset, .. } => Address::ArrayElement {
+                            array: region,
+                            index: offset + i,
+                        },
+                    };
+                    let src = if width == 1 {
+                        Address::AbiValue
+                    } else {
+                        Address::Frame(FrameSlot::new(result_scratch + i))
+                    };
+                    body.push(FrameInstruction::Copy { src, dst });
+                }
+            }
+            if width == 1 {
+                body.extend(restored);
+            }
+            if width > 1 {
+                let test = Address::Frame(FrameSlot::new(offset_test));
+                for _ in 1..width {
+                    let bank = offset.bank.unwrap();
+                    body.push(FrameInstruction::AddConst {
+                        dst: offset.low,
+                        value: 1,
+                    });
+                    body.push(FrameInstruction::Copy {
+                        src: offset.low,
+                        dst: test,
+                    });
+                    body.push(FrameInstruction::Branch {
+                        condition: test,
+                        then_body: vec![],
+                        else_body: vec![
+                            FrameInstruction::AddConst {
+                                dst: offset.high,
+                                value: 1,
+                            },
+                            FrameInstruction::Copy {
+                                src: offset.high,
+                                dst: test,
+                            },
+                            FrameInstruction::Branch {
+                                condition: test,
+                                then_body: vec![],
+                                else_body: vec![FrameInstruction::AddConst {
+                                    dst: bank,
+                                    value: 1,
+                                }],
+                            },
+                        ],
+                    });
+                }
+            }
+            nodes.push(Continuation::new(
+                resume,
+                c.function(),
+                body,
+                Terminator::Goto { target: return_to },
+            ));
+        }
+        nodes.extend(helpers);
+        let program = ContinuationProgram::new_with_globals(
+            original.main(),
+            original.globals().to_vec(),
+            functions,
+            nodes,
+        )
+        .expect("private wide portal calls must be valid")
+        .with_source_files(original.source_files().to_vec());
+        Ok(Self { program, accessors })
+    }
+    pub fn buffer_cells(&self) -> usize {
+        self.accessors
+            .iter()
+            .map(|a| 34 + 2 * a.width)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+impl AbiEmitter<'_> {
+    pub(super) fn emit_wide_array(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
+        self.fixed_context = self
+            .fixed
+            .and_then(|p| p.contexts.get(&a.function))
+            .copied();
+        self.frontier_origin = true;
+        let root = self.static_layout.aggregate_base_head(a.region)?;
+        for (n, target) in [LOW, MID, BANK].into_iter().enumerate() {
+            let source = self
+                .layout(a.function)?
+                .frame
+                .frame_offset(FrameSlot::new(n));
+            if self.nibble_transfer && self.fixed_context.is_none() {
+                self.relative_to_global_nibbles(
+                    source,
+                    root + target as usize,
+                    false,
+                    "abi.portal.wide.index",
+                )?;
+            } else {
+                self.move_location_to_zero(
+                    Location::Relative(source),
+                    Location::Global(root + target as usize),
+                );
+            }
+        }
+        if a.operation != Operation::Load {
+            for i in 0..a.width {
+                let source = if a.width == 1 {
+                    ValueOperand::Cell(Address::Frame(FrameSlot::new(3)))
+                } else {
+                    ValueOperand::aggregate(
+                        AggregateRegion::Frame(crate::FrameAggregateId::new(0)),
+                        a.width,
+                    )
+                };
+                let source = self.value_operand_element_location(source, i, a.function)?;
+                let target = Location::Global(root + DATA as usize + i);
+                if self.nibble_transfer
+                    && self.fixed_context.is_none()
+                    && let Location::Relative(src) = source
+                {
+                    self.relative_to_global_nibbles(
+                        src,
+                        root + DATA as usize + i,
+                        false,
+                        "abi.portal.wide.input",
+                    )?;
+                } else {
+                    self.move_location_to_zero(source, target);
+                }
+            }
+        }
+        self.emit_context_to_global(root, self.navigation_context_chunks());
+        self.fixed_context = None;
+        self.frontier_origin = true;
+        self.wide_validate(a.cells.saturating_sub(a.width))?;
+        self.emit_consuming_case(VALID, |e| e.wide_resolve(a))?;
+        // Invalid requests leave input lanes; valid ones have drained them.
+        for field in LOW..DATA {
+            self.clear(field);
+        }
+        if a.operation != Operation::Load {
+            for i in 0..a.width {
+                self.clear(DATA + i as isize);
+            }
+        }
+        self.move_to(0);
+        self.fixed_context = self
+            .fixed
+            .and_then(|p| p.contexts.get(&a.function))
+            .copied();
+        self.emit_global_to_context(root, self.navigation_context_chunks());
+        let value = if a.operation == Operation::Store {
+            None
+        } else if a.width == 1 {
+            Some(ValueOperand::Cell(Address::AbiValue))
+        } else {
+            Some(ValueOperand::aggregate(
+                AggregateRegion::Frame(crate::FrameAggregateId::new(0)),
+                a.width,
+            ))
+        };
+        if let Some(value) = value {
+            for i in 0..a.width {
+                let destination = self.value_operand_element_location(value, i, a.function)?;
+                let src = root + DATA as usize + a.width + i;
+                if self.nibble_transfer
+                    && self.fixed_context.is_none()
+                    && let Location::Relative(dst) = destination
+                {
+                    self.move_global_to_relative_nibbles(src, dst, None);
+                } else {
+                    self.move_location_to_zero(Location::Global(src), destination);
+                }
+            }
+        }
+        self.move_to(0);
+        self.emit_return(a.function, value)
+    }
+
+    fn wide_validate(&mut self, maximum: usize) -> Result<(), AbiCodegenError> {
+        self.set(VALID, 1);
+        for (n, source) in [LOW, MID, BANK].into_iter().enumerate() {
+            self.copy_locations_to_zeroed_destination(
+                Location::Relative(source),
+                Location::Relative(TEST),
+                Location::Relative(RESTORE),
+            );
+            let bound = ((maximum >> (8 * n)) & 255) as u8;
+            self.set(FLAG, 1);
+            self.emit_consuming_countdown(
+                TEST,
+                bound,
+                0,
+                &mut |e| {
+                    e.emit_consuming_case(TEST, |e| {
+                        e.clear(TEST);
+                        e.clear(FLAG);
+                        e.clear(VALID);
+                        Ok(())
+                    })
+                },
+                &mut |e, v| {
+                    e.emit_consuming_case(FLAG, |e| {
+                        if v < bound {
+                            e.set(VALID, 1);
+                        }
+                        Ok(())
+                    })
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn wide_split(
+        &mut self,
+        source: isize,
+        lo: isize,
+        hi: isize,
+        back_lo: isize,
+        back_hi: isize,
+    ) -> Result<(), AbiCodegenError> {
+        self.set(FLAG, 1);
+        self.emit_consuming_countdown(
+            source,
+            255,
+            0,
+            &mut |e| {
+                e.reject_countdown_remainder(source, FLAG);
+                Ok(())
+            },
+            &mut |e, v| {
+                e.emit_consuming_case(FLAG, |e| {
+                    for (dst, value) in [
+                        (lo, v % 16),
+                        (hi, v / 16),
+                        (back_lo, v % 16),
+                        (back_hi, v / 16),
+                    ] {
+                        if value != 0 {
+                            e.move_to(dst);
+                            e.adjust(value);
+                        }
+                    }
+                    Ok(())
+                })
+            },
+        )
+    }
+
+    fn wide_jump(
+        &mut self,
+        counter: isize,
+        maximum: u8,
+        stride: isize,
+        carried: &[isize],
+    ) -> Result<(), AbiCodegenError> {
+        self.set(FLAG, 1);
+        self.emit_consuming_countdown(
+            counter,
+            maximum,
+            0,
+            &mut |e| {
+                e.reject_countdown_remainder(counter, FLAG);
+                Ok(())
+            },
+            &mut |e, v| {
+                e.emit_consuming_case(FLAG, |e| {
+                    let delta = isize::from(v) * stride;
+                    if delta != 0 {
+                        for &field in carried {
+                            e.move_static_value(field, field + delta, 1);
+                        }
+                        e.migrate_context(delta);
+                    }
+                    Ok(())
+                })
+            },
+        )
+    }
+
+    fn wide_resolve(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
+        self.wide_split(BANK, BANK_LOW, BANK_HIGH, RETURN_BANK_LOW, RETURN_BANK_HIGH)?;
+        self.wide_split(MID, PAGE_LOW, PAGE_HIGH, RETURN_PAGE_LOW, RETURN_PAGE_HIGH)?;
+        let page = aggregate_page_portal_offset(1, self.config)? as isize;
+        let bank = page * 256;
+        let mut fields = vec![
+            LOW,
+            PAGE_LOW,
+            PAGE_HIGH,
+            RETURN_PAGE_LOW,
+            RETURN_PAGE_HIGH,
+            RETURN_BANK_LOW,
+            RETURN_BANK_HIGH,
+        ];
+        if a.operation != Operation::Load {
+            fields.extend((0..a.width).map(|i| DATA + i as isize));
+        }
+        let mut high_fields = fields.clone();
+        high_fields.push(BANK_LOW);
+        self.wide_jump(
+            BANK_HIGH,
+            ((a.cells - 1) / 1048576) as u8,
+            16 * bank,
+            &high_fields,
+        )?;
+        self.wide_jump(
+            BANK_LOW,
+            ((a.cells - 1) / 65536).min(15) as u8,
+            bank,
+            &fields,
+        )?;
+        fields.retain(|&v| v != PAGE_HIGH);
+        self.wide_jump(PAGE_HIGH, 15, 16 * page, &fields)?;
+        fields.retain(|&v| v != PAGE_LOW);
+        self.wide_jump(PAGE_LOW, 15, page, &fields)?;
+        if self.nibble_transfer {
+            self.decompose_unrolled_bits(LOW, BITS, BIT_ZERO, 8, 6);
+            let entries = (0..256u16).map(|n| (n, n)).collect::<Vec<_>>();
+            self.emit_consuming_bit_tree(
+                &entries,
+                8,
+                BITS,
+                selection::BitTreeFlag {
+                    offset: FLAG,
+                    live: false,
+                },
+                selection::EmptyBitBranches::PreserveDepth,
+                &mut |e, entry, _| {
+                    if let Some((_, slot)) = entry {
+                        e.wide_payload(a, usize::from(slot))?;
+                    }
+                    Ok(())
+                },
+            )?;
+        } else {
+            self.set(FLAG, 1);
+            self.emit_consuming_countdown(
+                LOW,
+                255,
+                0,
+                &mut |e| {
+                    e.reject_countdown_remainder(LOW, FLAG);
+                    Ok(())
+                },
+                &mut |e, v| e.emit_consuming_case(FLAG, |e| e.wide_payload(a, usize::from(v))),
+            )?;
+        }
+        let result = (0..a.width)
+            .map(|i| DATA + a.width as isize + i as isize)
+            .collect::<Vec<_>>();
+        let mut back = result.clone();
+        back.extend([RETURN_PAGE_HIGH, RETURN_BANK_LOW, RETURN_BANK_HIGH]);
+        self.wide_jump(RETURN_PAGE_LOW, 15, -page, &back)?;
+        back.retain(|&v| v != RETURN_PAGE_HIGH);
+        self.wide_jump(RETURN_PAGE_HIGH, 15, -16 * page, &back)?;
+        let mut back = result.clone();
+        back.push(RETURN_BANK_HIGH);
+        self.wide_jump(RETURN_BANK_LOW, 15, -bank, &back)?;
+        self.wide_jump(RETURN_BANK_HIGH, 15, -16 * bank, &result)?;
+        self.move_to(0);
+        Ok(())
+    }
+
+    fn wide_payload(&mut self, a: Accessor, slot: usize) -> Result<(), AbiCodegenError> {
+        for i in 0..a.width {
+            let target = aggregate_element_physical_offset(slot + i, self.config)? as isize;
+            let input = DATA + i as isize;
+            let output = DATA + a.width as isize + i as isize;
+            match a.operation {
+                Operation::Load => self.copy_locations_to_zeroed_destination(
+                    Location::Relative(target),
+                    Location::Relative(output),
+                    Location::Relative(RESTORE),
+                ),
+                Operation::Store => self.clear(target),
+                Operation::Exchange => self.move_static_value(target, output, 1),
+            }
+            if a.operation != Operation::Load {
+                self.move_static_value(input, target, 1);
+            }
+        }
+        self.move_to(0);
+        Ok(())
+    }
+}

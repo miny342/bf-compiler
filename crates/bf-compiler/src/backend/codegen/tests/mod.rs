@@ -18,3 +18,4 @@ mod portal_transport;
 mod portals;
 mod regions;
 mod support;
+mod wide_array;
