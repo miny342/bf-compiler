@@ -68,45 +68,6 @@ cell lowering_temp_next;
 cell lowering_temp_max;
 cell lowering_local_region;
 
-NodeId continuation_dispatch_id(NodeId continuation) {
-    NodeId result;
-    result.slot = arena_read(continuation, FIELD_DISPATCH_LOW);
-    result.page = arena_read(continuation, FIELD_DISPATCH_HIGH);
-    return result;
-}
-
-void set_continuation_dispatch_id(NodeId continuation, NodeId id) {
-    arena_write(continuation, FIELD_DISPATCH_LOW, id.slot);
-    arena_write(continuation, FIELD_DISPATCH_HIGH, id.page);
-}
-
-NodeId next_continuation_dispatch_id(NodeId previous) {
-    NodeId result = previous;
-    if (result.slot == 0xff) {
-        result.slot = 0;
-        result.page += 1;
-        if (result.page == 0) {
-            // Zero is reserved; never wrap a dispatch ID back to it.
-            fail('I', 'C');
-        }
-    } else {
-        result.slot += 1;
-    }
-    return result;
-}
-
-cell continuation_cells() {
-    if (parser_has_fixed) { return 27; }
-    return CONTINUATION_CELLS;
-}
-
-NodeId read_context(NodeId id, cell field) {
-    return arena_node_read(id, field);
-}
-void write_context(NodeId id, cell field, NodeId value) {
-    arena_node_write(id, field, value);
-}
-
 NodeId new_continuation() {
     NodeId result = allocate_cells(continuation_cells());
     if (parser_has_fixed) {
@@ -150,23 +111,6 @@ void append_ir_instruction(cell kind, cell destination, cell source) {
     lowering_instruction_tail = instruction;
 }
 
-WideValue instruction_address(NodeId instruction) {
-    NodeId packed = node_a(instruction);
-    WideValue result;
-    result.low = packed.page;
-    result.mid = packed.slot;
-    result.high = packed.bank;
-    return result;
-}
-
-void set_instruction_address(NodeId instruction, WideValue address) {
-    NodeId packed;
-    packed.page = address.low;
-    packed.slot = address.mid;
-    packed.bank = address.high;
-    node_set_a(instruction, packed);
-}
-
 void append_global_ir_instruction(
     cell kind,
     cell data,
@@ -184,10 +128,6 @@ void append_global_ir_instruction(
     lowering_instruction_tail = instruction;
 }
 
-cell instruction_source(NodeId instruction) {
-    return arena_read(instruction, FIELD_NAME_PAGE);
-}
-
 void append_array_ir_instruction(
     cell kind,
     cell data,
@@ -200,13 +140,13 @@ void append_array_ir_instruction(
     NodeId instruction = allocate_node(NODE_INSTRUCTION);
     node_set_tag(instruction, kind);
     node_set_value(instruction, data);
-    arena_write(instruction, FIELD_NAME_PAGE, offset_low);
-    arena_write(instruction, FIELD_NAME_SLOT, offset_high);
+    arena_write(instruction, ARRAY_IR_FIELD_OFFSET_LOW, offset_low);
+    arena_write(instruction, ARRAY_IR_FIELD_OFFSET_HIGH, offset_high);
     set_instruction_address(instruction, base);
-    arena_write(instruction, FIELD_B_PAGE, storage);
-    arena_write(instruction, FIELD_C_PAGE, cells.low);
-    arena_write(instruction, FIELD_C_SLOT, cells.mid);
-    arena_write(instruction, FIELD_C_BANK, cells.high);
+    arena_write(instruction, ARRAY_IR_FIELD_STORAGE, storage);
+    arena_write(instruction, ARRAY_IR_FIELD_CELLS_LOW, cells.low);
+    arena_write(instruction, ARRAY_IR_FIELD_CELLS_MID, cells.mid);
+    arena_write(instruction, ARRAY_IR_FIELD_CELLS_HIGH, cells.high);
     if (node_is_null(lowering_instruction_tail)) {
         node_set_a(lowering_current_continuation, instruction);
     } else {

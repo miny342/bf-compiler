@@ -4,24 +4,6 @@
 // byte版は16-cell header、bit版はsaved resume＋zeroだけを常設する。
 // PC／配置／選択はconcatが10_dispatch_bytes/bitsの一方だけを組み込む。
 
-const cell FRAME_ACTIVE = 0;
-const cell FRAME_PC_LOW = 1;
-const cell FRAME_PC_HIGH = 2;
-const cell FRAME_NEXT_PC_LOW = 3;
-const cell FRAME_NEXT_PC_HIGH = 4;
-const cell FRAME_RETURN_PC_LOW = 5;
-const cell FRAME_RETURN_PC_HIGH = 6;
-const cell FRAME_VALUE = 7;
-const cell FRAME_CONDITION = 8;
-const cell FRAME_RESTORE = 9;
-const cell FRAME_BRANCH = 10;
-const cell FRAME_SCRATCH_0 = 11;
-const cell FRAME_SCRATCH_1 = 12;
-const cell FRAME_SCRATCH_2 = 13;
-const cell FRAME_SCRATCH_3 = 14;
-const cell FRAME_DATA_BASE = 16;
-const cell NIBBLE_STATIC_CELLS = 7;
-
 cell stage8_frame_cells;
 cell stage8_outbox_base;
 cell stage8_outbox_cells;

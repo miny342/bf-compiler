@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-20: selfhost保守性の整理を採用。IRレコード操作・用途別field、BF slot／wire packet配置・寿命を独立moduleへ集約し、raw移動本文をmacro共有してconcatの関数名置換を廃止。4構成の同一旧入力生成BFがbyte一致、自己入力RLEはbit+nibble -0.064%／byte +0.530%で小幅差を許容。CIR・16bit PC／座標・内部test・両固定点・fmt/clippy確認。評価: optimize_logs/SELFHOST_RECORD_LAYOUT_REFACTOR_20261020.md。
+
 2026-10-20: selfhost新品arenaの確保時clear省略・cursor一括advance、連続field搬送・dispatcher kind cacheを既定採用。解放時の0保証とreset後のclearを維持。a074870比の自己入力bit+nibble RLE−21.033%／native op−26.656%、byte RLE−21.464%、圧縮BFほぼ同じ、非圧縮RLE−1.552%。4構成・全byte cursor／容量末尾／解放再利用・内部test・CIR・固定点・fmt/clippy確認。評価: optimize_logs/SELFHOST_ARENA_COLD_ALLOCATION_EVALUATION_20261020.md。
 
 2026-10-18: selfhostのvoid CALL_STATEMENTを直接lower_ast_callへ落とし、discarded temporaryと不要なscalar ABI受信を削除。自己入力bit+nibble RLE−1.597%／native op−1.787%、byte RLE−0.380%／native op＋3.850%、BFは両mode減。固定点・全byte・CIR/zero-local・再帰・portal・実RLE端点確認。評価: optimize_logs/SELFHOST_CALL_LIFETIME_EVALUATION_20261018.md。

@@ -1,12 +1,18 @@
 // target Brainfuckのdata pointer位置を追跡しながらprimitiveを出力する。
 
-cell emit_move_to(cell position, cell destination) {
+// The macro is shared by the byte coordinate adapter and raw portal moves.
+// Keeping it here avoids a runtime wrapper call in either implementation.
+macro emit_linear_move(position, destination) {
     cell tmp = position;
     if (tmp < destination) {
         emit_repeat_character('>', destination - tmp);
     } else if (tmp > destination) {
         emit_repeat_character('<', tmp - destination);
     }
+}
+
+cell emit_raw_move(cell position, cell destination) {
+    emit_linear_move!(position, destination);
     return destination;
 }
 

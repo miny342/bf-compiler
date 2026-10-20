@@ -271,15 +271,15 @@ WideValue physical_page_origin(WideValue address) {
 }
 
 // These routines operate only in the raw portal packet coordinate context.
-cell emit_wire_save_pc(cell position, NodeId id) { return emit_pc_bits(position, 66, id); }
+cell emit_wire_save_pc(cell position, NodeId id) { return emit_pc_bits(position, WIRE_RETURN_PC, id); }
 cell emit_wire_restore_pc(cell position) {
     position = emit_packet_one(position, 0);
     cell bit;
     while (bit < stage8_pc_bits) {
-        position = emit_raw_move(position, 66 + bit);
+        position = emit_raw_move(position, WIRE_RETURN_PC + bit);
         compiler_output!('['); compiler_output!('-');
         position = emit_raw_move(position, 1 + bit); compiler_output!('+');
-        position = emit_raw_move(position, 66 + bit); compiler_output!(']');
+        position = emit_raw_move(position, WIRE_RETURN_PC + bit); compiler_output!(']');
         bit += 1;
     }
     return position;

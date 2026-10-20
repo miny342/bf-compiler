@@ -22,8 +22,8 @@ NodeId first_portal_accessor;
 cell needs_array_portal(NodeId instruction) {
     cell kind = node_tag(instruction);
     return ((kind >= IR_ARRAY_LOAD && kind <= IR_ARRAY_SUBTRACT) || portal_is_span(kind))
-        && arena_read(instruction, FIELD_B_PAGE) == RESOLVED_GLOBAL_DYNAMIC
-        && arena_read(instruction, FIELD_C_SLOT) != 0;
+        && arena_read(instruction, ARRAY_IR_FIELD_STORAGE) == RESOLVED_GLOBAL_DYNAMIC
+        && arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID) != 0;
 }
 
 // Allocate a resume immediately after its request, preserving function ranges.
@@ -69,7 +69,7 @@ void prepare_array_portals() {
         NodeId previous;
         while (!node_is_null(instruction)) {
             if (needs_array_portal(instruction)) {
-                if (arena_read(instruction, FIELD_C_BANK) != 0) {
+                if (arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) != 0) {
                     fail('H', 'Q');
                 }
                 if (portal_is_span(node_tag(instruction))) {
@@ -243,10 +243,10 @@ cell emit_portal_less_constant(cell position, cell source, cell result, cell lim
 // Preserve the old bounded-access contract: invalid loads return zero and
 // invalid writes do nothing. Temporaries 3/4 are not live PCs until cycle end.
 cell emit_portal_validity(cell position, NodeId instruction) {
-    cell low = physical_frame_slot(arena_read(instruction, FIELD_NAME_PAGE));
-    cell high = physical_frame_slot(arena_read(instruction, FIELD_NAME_SLOT));
-    cell length_low = arena_read(instruction, FIELD_C_PAGE);
-    cell length_high = arena_read(instruction, FIELD_C_SLOT);
+    cell low = physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_LOW));
+    cell high = physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_HIGH));
+    cell length_low = arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW);
+    cell length_high = arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID);
     if (portal_is_span(node_tag(instruction))) {
         if (length_low < 2) { length_high -= 1; }
         length_low -= 2;
@@ -306,15 +306,15 @@ cell emit_portal_request(cell position, NodeId continuation) {
         if (stage12_span_portals && kind == IR_ARRAY_STORE) { target = portal_buffer_base(); }
         position = emit_portal_stage(position, physical_frame_slot(node_value(instruction)), target, distance);
     }
-    cell low = physical_frame_slot(arena_read(instruction, FIELD_NAME_PAGE));
-    cell high = physical_frame_slot(arena_read(instruction, FIELD_NAME_SLOT));
+    cell low = physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_LOW));
+    cell high = physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_HIGH));
     cell split_high;
     if (NIBBLE_BF_TRANSFER) {
-        cell pages = arena_read(instruction, FIELD_C_SLOT);
+        cell pages = arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID);
         // With at most 16 pages a valid high byte fits in one digit, so
         // splitting cannot reduce long-distance iterations. Keep it unary.
         split_high = pages > 16 || (pages == 16
-            && arena_read(instruction, FIELD_C_PAGE) != 0);
+            && arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW) != 0);
     }
     if (split_high) {
         position = emit_portal_stage(position, high, 11, distance);

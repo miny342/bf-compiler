@@ -1,0 +1,82 @@
+// IR record views over the packed arena. These names describe meanings,
+// not physical BF cells. The same arena field can belong to different views.
+//
+// instruction: TAG=opcode, VALUE=data/destination, NEXT=next instruction.
+// global/array ADDRESS: A_PAGE..A_BANK store low/mid/high (not a NodeId).
+// array: NAME_PAGE/SLOT=offset locals, B_PAGE=storage kind,
+//        C_PAGE/SLOT/BANK=region size low/mid/high.
+// continuation: A=body, B/C=terminator operands, NAME=terminator-specific.
+// wire continuation: C=prototype instruction, B=paired return,
+//                    NAME_PAGE=maximum width. The paired return's NEXT links
+//                    to the next wire during registration.
+const cell IR_FIELD_SOURCE = FIELD_NAME_PAGE;
+const cell ARRAY_IR_FIELD_OFFSET_LOW = FIELD_NAME_PAGE;
+const cell ARRAY_IR_FIELD_OFFSET_HIGH = FIELD_NAME_SLOT;
+const cell ARRAY_IR_FIELD_STORAGE = FIELD_B_PAGE;
+const cell ARRAY_IR_FIELD_CELLS_LOW = FIELD_C_PAGE;
+const cell ARRAY_IR_FIELD_CELLS_MID = FIELD_C_SLOT;
+const cell ARRAY_IR_FIELD_CELLS_HIGH = FIELD_C_BANK;
+const cell WIRE_FIELD_WIDTH = FIELD_NAME_PAGE;
+
+// Keep multi-byte reads/writes together. NodeId's memory field order differs
+// from the low/mid/high byte order of the WideValue stored in A.
+NodeId continuation_dispatch_id(NodeId continuation) {
+    NodeId result;
+    result.slot = arena_read(continuation, FIELD_DISPATCH_LOW);
+    result.page = arena_read(continuation, FIELD_DISPATCH_HIGH);
+    return result;
+}
+
+void set_continuation_dispatch_id(NodeId continuation, NodeId id) {
+    arena_write(continuation, FIELD_DISPATCH_LOW, id.slot);
+    arena_write(continuation, FIELD_DISPATCH_HIGH, id.page);
+}
+
+NodeId next_continuation_dispatch_id(NodeId previous) {
+    NodeId result = previous;
+    if (result.slot == 0xff) {
+        result.slot = 0;
+        result.page += 1;
+        if (result.page == 0) {
+            // Zero is reserved; never wrap a dispatch ID back to it.
+            fail('I', 'C');
+        }
+    } else {
+        result.slot += 1;
+    }
+    return result;
+}
+
+cell continuation_cells() {
+    if (parser_has_fixed) { return 27; }
+    return CONTINUATION_CELLS;
+}
+
+NodeId read_context(NodeId id, cell field) {
+    return arena_node_read(id, field);
+}
+
+void write_context(NodeId id, cell field, NodeId value) {
+    arena_node_write(id, field, value);
+}
+
+WideValue instruction_address(NodeId instruction) {
+    NodeId packed = node_a(instruction);
+    WideValue result;
+    result.low = packed.page;
+    result.mid = packed.slot;
+    result.high = packed.bank;
+    return result;
+}
+
+void set_instruction_address(NodeId instruction, WideValue address) {
+    NodeId packed;
+    packed.page = address.low;
+    packed.slot = address.mid;
+    packed.bank = address.high;
+    node_set_a(instruction, packed);
+}
+
+cell instruction_source(NodeId instruction) {
+    return arena_read(instruction, IR_FIELD_SOURCE);
+}

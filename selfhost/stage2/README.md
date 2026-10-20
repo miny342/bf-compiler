@@ -6,6 +6,7 @@
 
 生成BFの物理配置・call/return・portal規約は[ABI-selfhost.md](../../ABI-selfhost.md)に定義する。
 Rust製backendとの共通点・違いと、CIR経由でどちらのABIになるかは[ABI.md](../../ABI.md)を参照。
+実装を変更する際の座標・レコード・portalの寿命と読み順は[INTERNALS.md](INTERNALS.md)を参照。
 
 ## ファイル構成
 
@@ -25,8 +26,12 @@ Rust製backendとの共通点・違いと、CIR経由でどちらのABIになる
 - `compiler/07_macro_expansion.bfc`: block macroの検証、衛生的AST複製、nested展開
 - `compiler/08_semantic.bfc`: nominal型layout、function収集、名前解決、型検査
 - `compiler/09_continuation_ir.bfc`: typed ASTからContinuation IRへのlowering
+- `compiler/09_ir_records.bfc`: IRレコードの用途別field名、dispatch ID・address・contextの読み書き
 - `compiler/09_bf_profile.bfc`: 軽量BFCDBG2の関数名・continuation・ABIマーカー
-- `compiler/10_abi_codegen.bfc`: static global、array portal、uniform frame、aggregate outbox ABI
+- `compiler/10_abi_layout.bfc`: BFの抽象ABI slotと共有wire packetの配置・寿命
+- `compiler/10_abi_codegen.bfc`: static global、uniform frame、aggregate outbox ABI
+- `compiler/10_portal_codegen.bfc`: portal要求の分割、配列accessorとpage/payload操作
+- `compiler/10_portal_wire.bfc`: 専用規約によるcaller⇄配列の共有搬送
 - `compiler/10_dispatch_bytes.bfc` / `10_dispatch_bits.bfc`: 連結時に選ぶPC配置とdispatcher
 - `compiler/main.bfc`: production標準入出力とentry point
 

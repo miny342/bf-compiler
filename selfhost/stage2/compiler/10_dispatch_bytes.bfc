@@ -203,23 +203,26 @@ cell emit_dispatch_program(cell position) {
 }
 
 cell dispatch_persistent_offset(cell slot) { return slot; }
-cell emit_raw_move(cell position, cell destination) { return emit_move_to(position, destination); }
+cell emit_move_to(cell position, cell destination) {
+    emit_linear_move!(position, destination);
+    return destination;
+}
 cell emit_packet_one(cell position, cell destination) { return emit_add_constant(position, destination, 1); }
 cell emit_pc_bits(cell position, cell base, NodeId id) { return emit_initial_pc(position, id); }
 
 cell emit_wire_save_pc(cell position, NodeId id) {
-    position = emit_add_constant(position, 66, id.slot);
-    return emit_add_constant(position, 67, id.page);
+    position = emit_add_constant(position, WIRE_RETURN_PC, id.slot);
+    return emit_add_constant(position, WIRE_RETURN_PC + 1, id.page);
 }
 cell emit_wire_restore_pc(cell position) {
     cell index;
     while (index != 2) {
-        position = emit_raw_move(position, 66 + index);
+        position = emit_raw_move(position, WIRE_RETURN_PC + index);
         compiler_output!('['); compiler_output!('-');
         position = emit_raw_move(position, 0); emit_repeat_character('<', stage8_frame_cells);
         position = emit_raw_move(0, FRAME_NEXT_PC_LOW + index); compiler_output!('+');
         position = emit_raw_move(position, 0); emit_repeat_character('>', stage8_frame_cells);
-        position = emit_raw_move(0, 66 + index); compiler_output!(']');
+        position = emit_raw_move(0, WIRE_RETURN_PC + index); compiler_output!(']');
         index += 1;
     }
     return position;

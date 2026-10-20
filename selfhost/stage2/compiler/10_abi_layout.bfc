@@ -1,0 +1,46 @@
+// BF coordinate vocabulary, shared by ordinary calls and portal emitters.
+// FRAME_* are abstract slots in ordinary bit mode, physical slots in byte
+// mode and raw portal contexts. emit_move_to is the selected adapter;
+// emit_raw_move always uses physical coordinates, with no context mapping.
+const cell FRAME_ACTIVE = 0;
+const cell FRAME_PC_LOW = 1;
+const cell FRAME_PC_HIGH = 2;
+const cell FRAME_NEXT_PC_LOW = 3;
+const cell FRAME_NEXT_PC_HIGH = 4;
+const cell FRAME_RETURN_PC_LOW = 5;
+const cell FRAME_RETURN_PC_HIGH = 6;
+const cell FRAME_VALUE = 7;
+const cell FRAME_CONDITION = 8;
+const cell FRAME_RESTORE = 9;
+const cell FRAME_BRANCH = 10;
+const cell FRAME_SCRATCH_0 = 11;
+const cell FRAME_SCRATCH_1 = 12;
+const cell FRAME_SCRATCH_2 = 13;
+const cell FRAME_SCRATCH_3 = 14;
+const cell FRAME_DATA_BASE = 16;
+const cell NIBBLE_STATIC_CELLS = 7;
+
+
+// Shared wire owns a transient packet immediately beyond the active caller.
+// No persistent local frame space is reserved for these cells.
+//
+// Phase           Live cells                     Exit guarantee
+// request         index/carry/valid/width/data,PC  caller stays live
+// wire body       request lanes -> page header    lanes drained; PC retained
+// page accessor   page header/index/payload       result in page buffer
+// wire return     page buffer -> WIRE_DATA        header clean; PC consumed
+// caller resume   WIRE_DATA -> result local       result lanes drained
+//
+// Index/data bytes use a six-cell lane: guard at base-1, low digit at base,
+// high digit at base+4. Guards and conversion carry are zero between bytes.
+// WIRE_DATA is reused as contiguous result bytes after store lanes are dead.
+// Saved PC has room for both byte-PC (2 cells) and bit-PC (up to16 cells).
+const cell WIRE_INDEX_LOW = 34;
+const cell WIRE_INDEX_HIGH = 40;
+const cell WIRE_INDEX_CARRY = 45;
+const cell WIRE_VALID = 46;
+const cell WIRE_WIDTH = 47;
+const cell WIRE_DATA = 48;
+const cell WIRE_RETURN_PC = 66;
+const cell WIRE_DIGIT_HIGH_OFFSET = 4;
+const cell WIRE_SPLIT_CARRY = 15;
