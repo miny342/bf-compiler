@@ -117,3 +117,10 @@ wide loweringのoffset3byteはowned temporaryである。最後の要求ではpo
 後続要素が残るときだけsnapshotを作る。span3も一要求なので元offsetを直接消費できる。
 nibble要求のpage往路/復路digitはportal入口でも保持し、unaligned baseのslot carryがある場合だけ
 byteへ戻して補正する。bank境界で終わるscalar領域のvalidityはbank一つの比較で足りる。
+
+
+byte-aligned wide projectionでlaneがまだ0と証明できる場合、index式をlow/mid/bankへ直接lowerする。
+別temporary＋IR_ADDは作らず、一般strideや重複加算では従来のscaled命令を使う。
+wide bit-PC+nibbleではslot digitもcallerからheader3/4へ保持する。carry補正は53/54を
+accessor内だけで借りて消費し、dispatcherがunwindするときには必ず0へ戻す。
+byte-PCの3/4はNextPcなので、同じ最適化を適用せずheader8のbyte経路を使う。

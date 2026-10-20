@@ -231,7 +231,10 @@ cell emit_wire_body(cell position, NodeId continuation) {
     target = 14;
     if (NIBBLE_BF_TRANSFER) { target = 11; }
     position = emit_wire_stage_digit(position, WIRE_INDEX_CARRY, target, distance, 1);
-    position = emit_wire_stage_byte(position, WIRE_INDEX_LOW, 8, distance);
+    if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && ir_is_wide_array(kind)) {
+        position = emit_wire_stage_digit(position, WIRE_INDEX_LOW, 3, distance, 1);
+        position = emit_wire_stage_digit(position, WIRE_INDEX_LOW + WIRE_DIGIT_HIGH_OFFSET, 4, distance, 1);
+    } else { position = emit_wire_stage_byte(position, WIRE_INDEX_LOW, 8, distance); }
     return emit_wire_packet_to_global(position, distance);
 }
 

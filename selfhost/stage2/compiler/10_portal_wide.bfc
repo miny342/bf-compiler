@@ -155,7 +155,14 @@ cell emit_wide_portal_accessor(cell position, cell kind) {
         position = emit_add_constant(position, 52, 16);
         position = emit_loop_close(position, 13);
         position = emit_clear(position, 14); position = emit_clear(position, 15);
-        position = emit_wide_mid_add(position, 52, WIDE_BANK_BYTE, 1);
+        // Bit-PC requests already carry slot digits in 3/4. Borrow zero
+        // landing-window cells only inside this accessor, draining them here.
+        position = emit_add_constant(position, 52, 1);
+        position = emit_frame_copy(position, 52, 53);
+        position = emit_portal_less_constant(position, 53, 54, 1);
+        position = emit_loop_open(position, 54); compiler_output!('-');
+        position = emit_add_constant(position, WIDE_BANK_BYTE, 1);
+        position = emit_loop_close(position, 54);
         position = emit_transfer(position, 52, 11, 0);
         position = emit_constant(position, 10, 1); position = emit_portal_split_level(position, 0, 0);
         // The split consumes 11 before the outer carry loop closes.
@@ -168,7 +175,7 @@ cell emit_wide_portal_accessor(cell position, cell kind) {
         position = emit_transfer(position, 52, 11, 0);
         position = emit_constant(position, 10, 1); position = emit_portal_split_level(position, 0, 0);
     }
-    if (NIBBLE_BF_TRANSFER) { position = emit_portal_slot_split_level(position, 1, 1); }
+    if (NIBBLE_BF_TRANSFER && !BIT_PC_DISPATCH) { position = emit_portal_slot_split_level(position, 1, 1); }
     position = emit_constant(position, 10, 1); position = emit_wide_bank_split(position, 0);
     WideValue page; page.low = portal_header_cells(); page.mid = 1;
     WideValue bank; bank.mid = page.low; bank.high = page.mid;

@@ -435,3 +435,9 @@ byte/bit dispatcherとnibble OFF/ONを同じ契約で扱う。小さいglobal/lo
 baseとcells各3byte。scaled offsetとconstant offsetは43/44。width>1はload/store専用。
 従来version 1/2のrecordは維持し、wide命令がない場合はversion 2のまま出力する。
 Rust typed CIRの`LogicalOffset.bank`は省略可能で、globalだけに許す。
+
+
+wideのbit-PC＋nibble要求はslotのlow/high digitをheader3/4へ直接渡し、header8でbyteへ戻さない。
+page digitと同様、accessorでの再分解を省く。unaligned baseのcarry補正では52..54をaccessor内部の
+一時値に使うが、dispatch入口とexitでは0にする。bank/page移動は3/4を搬送し、payload selectorが消費する。
+byte-PCは3/4のNextPcを維持し、slotは従来のheader8で渡す。予約幅と公開CIRは変えない。

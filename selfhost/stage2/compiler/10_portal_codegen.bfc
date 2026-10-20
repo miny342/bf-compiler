@@ -345,7 +345,11 @@ cell emit_portal_request(cell position, NodeId continuation) {
         if (NIBBLE_BF_TRANSFER) { target = 11; }
         position = emit_portal_stage_digit(position, 3, target, distance, 1);
     }
-    position = emit_portal_stage(position, low, 8, distance);
+    if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && ir_is_wide_array(kind)) {
+        position = emit_nibble_split(position, low, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+        position = emit_portal_stage_digit(position, FRAME_SCRATCH_0, 3, distance, 1);
+        position = emit_portal_stage_digit(position, 15, 4, distance, 1);
+    } else { position = emit_portal_stage(position, low, 8, distance); }
     position = emit_clear(position, 3);
     position = emit_clear(position, 4);
     return emit_current_to_global_distance(position, distance, stage8_frame_cells);

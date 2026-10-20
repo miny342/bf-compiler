@@ -669,3 +669,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-20: 実験ブランチのみ、global動的offsetを24bit化しarenaを一本のcell[32][256][256]へ統合。Rustは256³末尾まで、selfhostは2MiB・CIR v3・span・4設定・固定点を確認。自己入力bit+nibble RLE1070.85億→1202.19億（＋12.266%）、展開BF0.95→2.56GBのためmain未採用。容量倍増・PC13→14bitも含む。評価: optimize_logs/SELFHOST_WIDE_GLOBAL_ARRAY_EVALUATION_20261020.md。
 
 2026-10-20: 24bit global実験内で、最後の要求のowned添字3byteを直接消費し、page digit再合成/再分解をcarry時だけに限定、bank境界の重複validity比較を除去。小fixture RLE−21.047%／native時間中央値−8.87%、自己入力RLE1202.19億→1107.13億（−7.907%）、固定旧sourceでも−7.825%。4設定・5cell span・無効bank・16bit PC・公開CIR・固定点・clippy確認。mainは未統合。評価: optimize_logs/SELFHOST_WIDE_GLOBAL_ARRAY_TUNING_20261020.md。
+
+2026-10-21: 24bit global実験内でbyte-aligned添字を最終laneへ直接lowerし、wide slotのnibbleをbit-PC header3/4へ直接搬送。自己入力RLE1107.13億→1074.57億（−2.941%、旧main比＋0.347%）、固定旧source−3.216%、native op−4.803%。小fixture RLE−9.598%／native中央値約−10.62%。4設定・全slot/direct/shared・wide fixed・16bit carry/zero unwind・CIR・固定点・clippy確認。main未統合。評価: optimize_logs/SELFHOST_WIDE_GLOBAL_ARRAY_TUNING_20261021.md。

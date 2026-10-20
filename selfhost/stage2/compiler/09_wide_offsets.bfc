@@ -40,15 +40,19 @@ cell lower_wide_offset_zero(NodeId expression, cell low, cell mid, cell bank) {
     cell projection = arena_read(expression, FIELD_PROJECTION_KIND);
     WideValue amount = projection_amount(expression);
     if (projection == DYNAMIC_PROJECTION_INDEX) {
-        cell index = allocate_lowering_temp(); lower_ast_expression(node_b(expression), index);
+        // Each byte-aligned projection owns a still-zero lane. Lower directly
+        // there instead of creating an index temporary and transferring it.
         if (zeros >= 1 && amount.low == 1 && amount.mid == 0 && amount.high == 0) {
-            append_ir_instruction(IR_ADD, low, index);
+            lower_ast_expression(node_b(expression), low);
         } else if (zeros >= 2 && amount.low == 0 && amount.mid == 1 && amount.high == 0) {
-            append_ir_instruction(IR_ADD, mid, index);
+            lower_ast_expression(node_b(expression), mid);
         } else if (zeros == 3 && amount.low == 0 && amount.mid == 0 && amount.high == 1) {
-            append_ir_instruction(IR_ADD, bank, index);
-        } else { append_wide_offset(IR_WIDE_OFFSET_SCALED, low, mid, bank, index, amount); }
-        release_lowering_temp(index);
+            lower_ast_expression(node_b(expression), bank);
+        } else {
+            cell index = allocate_lowering_temp(); lower_ast_expression(node_b(expression), index);
+            append_wide_offset(IR_WIDE_OFFSET_SCALED, low, mid, bank, index, amount);
+            release_lowering_temp(index);
+        }
     } else if (projection == DYNAMIC_PROJECTION_CONSTANT) {
         append_wide_offset(IR_WIDE_OFFSET_CONSTANT, low, mid, bank, 0, amount);
     } else { fail('W', 'A'); }

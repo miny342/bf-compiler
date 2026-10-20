@@ -97,6 +97,24 @@ def main():
           g[b][p][s]-=1;output(g[b][p][s]);output(b);output(p);output(s);}}''',
               [b''.join(bytes([1,b,p,s,v]) for b in [0,1] for p in [0,1,255]
                         for s in [0,254,255] for v in [0,1,127,255])+b'\0'])
+        # Exercise every slot digit, including slot/page/bank carry with a
+        # one-cell field prefix. Run both direct and shared-wire requests.
+        for shared in [False, True]:
+            setup = 'cell[3] probe;cell z;load(probe,trigger[z][z]);' if shared else ''
+            trigger = 'cell[3][256] trigger;' if shared else ''
+            check('wide-slot-digits-' + str(int(shared)),
+                  '''struct S{cell prefix;cell[2][256][256] g;cell suffix;}S object;''' + trigger + '''
+                  void main(){object.prefix=81;object.suffix=82;''' + setup + '''
+                    while(input()){cell b=input();cell s=input();cell v=input();
+                      object.g[b][255][s]=v;output(object.g[b][255][s]);
+                      output(b);output(s);output(object.prefix);output(object.suffix);}}''',
+                  [b''.join(bytes([1,b,s,(s+127)%256]) for b in [0,1]
+                            for s in range(256))+b'\0'])
+        check('wide-fixed', '''cell before;cell[2][256][256] g;cell after;
+        attribute(fixed) cell get(cell b,cell p,cell s){return g[b][p][s];}
+        attribute(fixed) void put(cell b,cell p,cell s,cell v){g[b][p][s]=v;}
+        cell rec(cell n){if(n){put(1,255,255,n);cell v=get(1,255,255);return v+rec(n-1);}return 0;}
+        void main(){before=81;after=82;output(rec(5));output(before);output(after);}''', [b''])
         check('wide-general-span', '''cell[2][256][256] g;
         void main(){cell b=input();cell p=input();cell s=input();cell[5] a;
           a[0]=1;a[1]=255;a[2]=0;a[3]=127;a[4]=254;store(g[b][p][s],a);
