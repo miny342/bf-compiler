@@ -854,7 +854,10 @@ cell emit_literal_string(cell position, NodeId expression) {
 }
 
 cell emit_ir_instruction(cell position, NodeId instruction) {
-    cell kind = node_tag(instruction);
+    // Every instruction has cells 7..9. For the scalar view, read opcode,
+    // destination and source in one portal request. Other views ignore source.
+    NodeId operands = arena_node_read(instruction, FIELD_TAG);
+    cell kind = operands.page;
     if (kind == IR_WIDE_OFFSET_SCALED || kind == IR_WIDE_OFFSET_CONSTANT) { return emit_wide_offset_instruction(position, instruction); }
     if (kind == IR_WIRE_RESUME) { return emit_wire_resume(position, node_a(instruction)); }
     if (kind == IR_PORTAL_RESUME) {
@@ -865,10 +868,9 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
             emit_profile_category!(2);
         }
     }
-    cell destination = physical_frame_slot(node_value(instruction));
-    // Decode the logical operand once. Immediate operands are not local slots;
-    // map to a physical cell only in the branches that actually read a local.
-    cell source = instruction_source(instruction);
+    cell destination = physical_frame_slot(operands.slot);
+    // Immediate operands are not local slots; map only actual local operands.
+    cell source = operands.bank;
     if (kind == IR_SET) {
         position = emit_constant(position, destination, source);
     } else if (kind == IR_COPY) {

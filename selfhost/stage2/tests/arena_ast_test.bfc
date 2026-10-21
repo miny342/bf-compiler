@@ -34,7 +34,8 @@ void test_compact_node_sizes() {
     expect_test(node_cell_count(NODE_LITERAL_EXPRESSION) == 5
         && node_cell_count(NODE_LEN_EXPRESSION) == 9, '5');
     expect_test(node_cell_count(NODE_BINARY_EXPRESSION) == 12
-        && node_cell_count(NODE_INSTRUCTION) == 18, '6');
+        && node_cell_count(NODE_INSTRUCTION) == 18
+        && node_cell_count(NODE_SCALAR_INSTRUCTION) == 10, '6');
     expect_test(node_cell_count(NODE_NAME_EXPRESSION) == 20
         && node_cell_count(NODE_GLOBAL) == 20, '7');
     // Function attributes reserve one cell beyond the original 18-cell record.
@@ -67,6 +68,24 @@ void test_compact_node_sizes() {
     NodeId binary = make_binary(AST_BINARY_ADD, dynamic, right);
     expect_test(node_equals(node_a(binary), dynamic)
         && binary_has_immediate(binary) && binary_immediate(binary) == 7, '<');
+
+    // Scalar operands end at cell 9. Generic release must use that record's
+    // size, and its batched write must not touch the following record.
+    NodeId compact = allocate_node(NODE_SCALAR_INSTRUCTION);
+    NodeId operands;
+    operands.page = IR_SET; operands.slot = 17; operands.bank = 255;
+    arena_node_write(compact, FIELD_TAG, operands);
+    expect_test(node_equals(arena_next, arena_advance(compact, 10))
+        && instruction_source(compact) == 255, '<');
+    expect_test(release_last_node(compact), '<');
+    NodeId reused = allocate_node(NODE_SCALAR_INSTRUCTION);
+    expect_test(node_equals(reused, compact) && instruction_source(reused) == 0, '<');
+    NodeId neighbor = allocate_node(NODE_EMPTY_STATEMENT);
+    arena_node_write(reused, FIELD_TAG, operands);
+    expect_test(node_equals(neighbor, arena_advance(reused, 10))
+        && node_kind(neighbor) == NODE_EMPTY_STATEMENT
+        && node_tag(reused) == IR_SET && node_value(reused) == 17
+        && instruction_source(reused) == 255, '<');
 }
 
 void test_arena_cold_and_reused() {
@@ -225,6 +244,30 @@ void test_name_interning() {
         && node_equals(wrapped_collision, intern_token_name()), 'y');
     token_text[MAX_NAME - 1] = 255;
     expect_test(node_equals(wrapped, intern_token_name()), 'z');
+
+    // Three colliding spellings exercise tail/middle/head hits, unlinking
+    // and reinsertion without losing another canonical handle or cycling.
+    reset_ast_arena();
+    token_length = 3;
+    token_text[0] = 'a'; token_text[2] = 'a'; token_text[1] = 'b';
+    NodeId collision_a = intern_token_name();
+    token_text[1] = 'c'; NodeId collision_b = intern_token_name();
+    token_text[1] = 'd'; NodeId collision_c = intern_token_name();
+    token_text[1] = 'b';
+    expect_test(node_equals(collision_a, intern_token_name())
+        && node_equals(node_next(collision_a), collision_c)
+        && node_equals(node_next(collision_c), collision_b)
+        && node_is_null(node_next(collision_b)), 'z');
+    token_text[1] = 'd';
+    expect_test(node_equals(collision_c, intern_token_name())
+        && node_equals(node_next(collision_c), collision_a)
+        && node_equals(node_next(collision_a), collision_b), 'z');
+    token_text[1] = 'c';
+    expect_test(node_equals(collision_b, intern_token_name())
+        && node_equals(collision_b, intern_token_name())
+        && node_equals(node_next(collision_b), collision_c)
+        && node_equals(node_next(collision_c), collision_a)
+        && node_is_null(node_next(collision_a)), 'z');
 
     // Matching the final spelling byte must not advance past the arena end.
     reset_ast_arena();

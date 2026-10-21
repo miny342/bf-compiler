@@ -35,6 +35,17 @@ page/slot/bankとして読み書きする。`WideValue`はlow/mid/high。
 命令addressの変換は`instruction_address`／`set_instruction_address`を使い、
 同じ3byteだからという理由でstruct全体を代入しない。
 
+通常のscalar IRは`NODE_SCALAR_INSTRUCTION`の10cellレコードを使い、7/8/9へ
+opcode・destination・sourceを連続配置する。`append_ir_instruction`とBF emitterは
+この3byteを一括で書く／読む。sourceは`instruction_source`を使い、array命令の
+offsetを表すNAME fieldと混同しない。array/global/offset命令は従来の18cell viewを使う。
+literal string用のAや公開CIR用のA_SLOTも10cell内に収まる。
+
+名前のintern bucketはparse中だけNEXTを所有する。同じ名前を再発見したらそのhandleを
+先頭へ付け替えるが、spelling・canonical identity・arena確保順は変えない。
+semanticの宣言索引は後で同じNEXTを別用途へ再利用するため、internのchain順を
+宣言順や長期間有効な走査位置として保存しない。
+
 ## BFの移動primitive
 
 - `emit_raw_move`は常に物理座標間の移動。pointer位置は戻り値として返す。

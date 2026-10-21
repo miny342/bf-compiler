@@ -107,10 +107,10 @@ void select_new_continuation(NodeId continuation) {
 }
 
 void append_ir_instruction(cell kind, cell destination, cell source) {
-    NodeId instruction = allocate_node(NODE_INSTRUCTION);
-    node_set_tag(instruction, kind);
-    node_set_value(instruction, destination);
-    arena_write(instruction, FIELD_NAME_PAGE, source);
+    NodeId instruction = allocate_node(NODE_SCALAR_INSTRUCTION);
+    NodeId operands;
+    operands.page = kind; operands.slot = destination; operands.bank = source;
+    arena_node_write(instruction, FIELD_TAG, operands);
     if (node_is_null(lowering_instruction_tail)) {
         node_set_a(lowering_current_continuation, instruction);
     } else {

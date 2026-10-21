@@ -165,6 +165,8 @@ const cell NODE_MACRO_INVOCATION = 36;
 const cell NODE_OUTPUT_STRING_STATEMENT = 37;
 const cell NODE_LOAD_STATEMENT = 38;
 const cell NODE_STORE_STATEMENT = 39;
+// Scalar IR uses NEXT, A, TAG, VALUE and one source byte, but no B/C handle.
+const cell NODE_SCALAR_INSTRUCTION = 40;
 
 const cell TYPE_UNRESOLVED = 0;
 const cell TYPE_CELL = 1;
@@ -181,7 +183,7 @@ cell arena_exhausted;
 // zeroed before rewinding; reset switches to clearing reused allocations.
 cell arena_reused;
 // Parsing owns name next links for interning; semantics later reuses them.
-// Mix length with the last spelling byte so numbered names do not share a chain.
+// Mix length and both endpoints; frequent hits move to the bucket's front.
 // MAX_NAME is 64. Separate byte arrays keep dynamic accesses at stride one.
 cell[128] name_bucket_bank;
 cell[128] name_bucket_page;
@@ -369,6 +371,7 @@ cell node_cell_count(cell kind) {
     if (kind == NODE_INSTRUCTION) {
         return 18;
     }
+    if (kind == NODE_SCALAR_INSTRUCTION) { return 10; }
     if (kind == NODE_CALL_EXPRESSION
         || kind == NODE_FUNCTION_DESCRIPTOR || kind == NODE_ENUM_VARIANT
         || kind == NODE_STRUCT_FIELD || kind == NODE_ENUM_EXPRESSION
@@ -541,7 +544,7 @@ cell token_matches_name(NodeId name) {
 
 NodeId intern_token_name() {
     // Names are nonempty. Byte wrapping preserves modulo 128 bucket identity.
-    cell bucket = token_length + token_text[token_length - 1];
+    cell bucket = token_length + token_text[token_length - 1] + token_text[0];
     while (bucket >= 128) {
         bucket -= 128;
     }
@@ -550,10 +553,21 @@ NodeId intern_token_name() {
     probe.page = name_bucket_page[bucket];
     probe.slot = name_bucket_slot[bucket];
     NodeId first = probe;
+    NodeId previous;
     while (!node_is_null(probe)) {
         if (token_matches_name(probe)) {
+            // Parsing owns NEXT until declaration indexing begins. Relink
+            // handles only: canonical identity and allocation order stay put.
+            if (!node_is_null(previous)) {
+                node_set_next(previous, node_next(probe));
+                node_set_next(probe, first);
+                name_bucket_bank[bucket] = probe.bank;
+                name_bucket_page[bucket] = probe.page;
+                name_bucket_slot[bucket] = probe.slot;
+            }
             return probe;
         }
+        previous = probe;
         probe = node_next(probe);
     }
 

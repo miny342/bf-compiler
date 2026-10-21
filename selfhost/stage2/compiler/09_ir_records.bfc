@@ -2,6 +2,8 @@
 // not physical BF cells. The same arena field can belong to different views.
 //
 // instruction: TAG=opcode, VALUE=data/destination, NEXT=next instruction.
+// scalar instruction: TAG/VALUE/B_PAGE are a contiguous 3-byte operand view.
+// Its allocation kind reserves 10 cells; wider instructions retain 18 cells.
 // global/array ADDRESS: A_PAGE..A_BANK store low/mid/high (not a NodeId).
 // array: NAME_PAGE/SLOT=offset locals, B_PAGE=storage kind,
 //        C_PAGE/SLOT/BANK=region size low/mid/high.
@@ -9,7 +11,7 @@
 // wire continuation: C=prototype instruction, B=paired return,
 //                    NAME_PAGE=maximum width. The paired return's NEXT links
 //                    to the next wire during registration.
-const cell IR_FIELD_SOURCE = FIELD_NAME_PAGE;
+const cell IR_FIELD_SOURCE = FIELD_B_PAGE;
 const cell ARRAY_IR_FIELD_OFFSET_LOW = FIELD_NAME_PAGE;
 const cell ARRAY_IR_FIELD_OFFSET_HIGH = FIELD_NAME_SLOT;
 const cell ARRAY_IR_FIELD_OFFSET_BANK = FIELD_NAME_BANK;
