@@ -232,6 +232,8 @@ pointer = callee base
 ```
 
 引数転送は隣のframeへの定数距離copyであり、この途中にuser functionやglobal scanを挟まない。
+各cell間はframe先頭へ迂回せず直接移動する。byte-sizedのoffset同士でもframeをまたぐ距離は
+255を超え得るため、生成器では同方向の二つの移動として出力する。
 所有temporaryはmoveし、live localはcalleeとcallerのRESTOREへ同時転送してから元セルへ復元する。
 local→temporary→calleeの中継は作らない。重複引数もそれぞれ元値を保持する。
 ただし直接の`return f(...)`では、全引数評価後に最後のlocal引数だけを消費moveする。

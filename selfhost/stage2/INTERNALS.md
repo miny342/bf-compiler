@@ -30,8 +30,9 @@
 例えば`ARRAY_IR_FIELD_OFFSET_LOW`は「添字lowを置くlocalの番号」を格納するarena field。
 `WIRE_INDEX_LOW`は生成BF上でその値を搬送するpacketの位置であり、別の座標である。
 
-`NodeId`の値はbank/page/slotだが、`arena_node_read/write`はarena上の連続3byteを
-page/slot/bankとして読み書きする。`WideValue`はlow/mid/high。
+`NodeId`の識別情報はbank/page/slotで、struct内ではarenaと同じpage/slot/bankの順に置く。
+`arena_node_read/write`はこのstructへ直接load/storeし、別の3byte配列を経由しない。
+`WideValue`はlow/mid/high。
 命令addressの変換は`instruction_address`／`set_instruction_address`を使い、
 同じ3byteだからという理由でstruct全体を代入しない。
 
@@ -57,6 +58,17 @@ semanticの宣言索引は後で同じNEXTを別用途へ再利用するため�
 
 ordinary slotのまま`emit_raw_move`へ渡したり、packet位置にordinary変換をかけたりしない。
 contextを切り替える関数では、戻り値のpositionがどちらの座標かも追う。
+
+通常call/returnの搬送helperはpersistentなlocal/outboxだけを受け取り、
+`dispatch_persistent_offset`で位置を確定してframe境界を直接またぐ。
+移動量は`W-source`と`destination`等の同方向の二項に分け、合計が255を超えても
+cell演算でwrapさせない。helperはsource側frame内の実際のpositionを返し、0へ戻さない。
+bit版の保存copyはfuture calleeのsaved PC先頭を復元用に借り、PC設置前に0へ戻す。
+
+storeの直後が`return;`なら、bufferを再利用する命令がないのでsnapshotを省略できる。
+現在の添字評価はcaller localを書き換えず、要求の全addressを計算してからbufferを消費する。
+暗黙returnや一般の後続命令へこの判定を広げてはいない。caller localを変更できる式を
+追加する際は、callのborrow判定とこのstore判定の前提を更新する。
 
 ## portalの要求から復帰まで
 

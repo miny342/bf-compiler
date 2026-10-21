@@ -492,7 +492,17 @@ cell emit_transfer_to_global(
     return position;
 }
 
-// Owned call temporaries are released at resume and can be consumed.
+// Both endpoints lie in persistent data, and frame width is known. Keep
+// each cross-frame jump in one direction instead of visiting both heads.
+macro emit_forward_frame_move(source, destination, width) {
+    emit_repeat_character('>', width - source);
+    emit_repeat_character('>', destination);
+}
+macro emit_backward_frame_move(source, destination, width) {
+    emit_repeat_character('<', source);
+    emit_repeat_character('<', width - destination);
+}
+
 cell emit_transfer_to_next_context(
     cell position,
     cell source,
@@ -500,31 +510,34 @@ cell emit_transfer_to_next_context(
     cell frame_cells,
     cell preserve
 ) {
-    cell restore = FRAME_RESTORE;
-    if (BIT_PC_DISPATCH) { restore = FRAME_PC_LOW; }
-    // Argument copies also drain restore before preparing the next argument.
-    // In bit mode the borrowed PC bit is zero after dispatch consumption.
+    cell from = dispatch_persistent_offset(source);
+    cell to = dispatch_persistent_offset(destination);
     position = emit_move_to(position, source);
     compiler_output!('[');
     compiler_output!('-');
-    position = emit_move_to(position, 0);
-    emit_repeat_character('>', frame_cells);
-    position = 0;
-    position = emit_move_to(position, destination);
+    emit_forward_frame_move!(from, to, frame_cells);
     compiler_output!('+');
-    position = emit_move_to(position, 0);
-    emit_repeat_character('<', frame_cells);
-    position = 0;
+    cell restore = FRAME_RESTORE;
     if (preserve) {
-        position = emit_move_to(position, restore);
-        compiler_output!('+');
+        if (BIT_PC_DISPATCH) {
+            // The future callee's saved PC is still zero before call setup.
+            restore = FRAME_PC_LOW;
+            position = emit_raw_move(to, restore);
+            compiler_output!('+');
+            emit_backward_frame_move!(restore, from, frame_cells);
+        } else {
+            emit_backward_frame_move!(to, restore, frame_cells);
+            compiler_output!('+');
+            position = emit_raw_move(restore, from);
+        }
+    } else {
+        emit_backward_frame_move!(to, from, frame_cells);
     }
-    position = emit_move_to(position, source);
+    position = source;
     compiler_output!(']');
     if (preserve) {
         position = emit_transfer(position, restore, source, 0);
     }
-    position = emit_move_to(position, 0);
     return position;
 }
 
@@ -534,20 +547,16 @@ cell emit_transfer_to_previous_context(
     cell destination,
     cell frame_cells
 ) {
+    cell from = dispatch_persistent_offset(source);
+    cell to = dispatch_persistent_offset(destination);
     position = emit_move_to(position, source);
     compiler_output!('[');
     compiler_output!('-');
-    position = emit_move_to(position, 0);
-    emit_repeat_character('<', frame_cells);
-    position = 0;
-    position = emit_move_to(position, destination);
+    emit_backward_frame_move!(from, to, frame_cells);
     compiler_output!('+');
-    position = emit_move_to(position, 0);
-    emit_repeat_character('>', frame_cells);
-    position = 0;
-    position = emit_move_to(position, source);
+    emit_forward_frame_move!(to, from, frame_cells);
+    position = source;
     compiler_output!(']');
-    position = emit_move_to(position, 0);
     return position;
 }
 

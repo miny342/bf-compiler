@@ -127,13 +127,44 @@ def main():
         check("wide-coordinates", bf, b"", bytes((173, 81, 91)) + bytes([1] * 17 + [0]) + bytes(19))
         print("255-cell frame, scratch beyond 255, saved PC/zero/outbox separation passed", flush=True)
 
+        # First/last persistent cells -> opposite callee local -> outbox.
+        # Displacements can exceed 255; bit-mode Restore is at W+1.
+        for preserve, caller, callee in ((p, s, d) for p in (0, 1)
+                                        for s, d in ((236, 0), (0, 236))):
+            bf = build("frame255-transport", """output_str("@BFCRLE2;");
+                stage8_pc_bits=16;stage8_data_base=18;stage8_frame_cells=255;
+                stage8_outbox_base=235;stage8_outbox_cells=2;
+                cell position=emit_packet_one(0,0);cell bit=1;
+                while(bit<=16){position=emit_packet_one(position,bit);bit+=1;}
+                position=emit_raw_move(position,0);set_dispatch_context!(1);
+                cell source=physical_frame_slot(""" + str(caller) + """);
+                cell target=physical_frame_slot(""" + str(callee) + """);
+                position=emit_input(position,source);
+                position=emit_transfer_to_next_context(position,source,target,255,""" + str(preserve) + """);
+                position=emit_move_to(position,source);compiler_output!('.');
+                position=emit_next_context(position,255);
+                position=emit_move_to(position,target);compiler_output!('.');
+                position=emit_transfer_to_previous_context(position,target,FRAME_VALUE,255);
+                position=emit_move_to(position,target);compiler_output!('.');
+                position=emit_previous_context(position,255);
+                position=emit_move_to(position,FRAME_VALUE);compiler_output!('.');
+                position=emit_move_to(position,0);set_dispatch_context!(0);
+                bit=0;while(bit<18){position=emit_raw_move(position,bit);compiler_output!('.');bit+=1;}
+                position=emit_raw_move(position,0);emit_repeat_character('>',255);position=0;
+                bit=0;while(bit<18){position=emit_raw_move(position,bit);compiler_output!('.');bit+=1;}""")
+            for value in (0, 1, 127, 255):
+                check("frame255-transport", bf, bytes([value]),
+                      bytes([value if preserve else 0, value, 0, value])
+                      + bytes([1] * 17 + [0]) + bytes(18))
+        print("255-cell frame cross-call/return, preserve/consume, 16-bit saved PCs and counters passed", flush=True)
+
         bf = build("tree16", """reset_ast_arena();first_continuation=null_node();
             last_continuation=null_node();cell high;cell low;
             while(high<128){NodeId c=new_continuation();node_set_tag(c,TERM_HALT);
                 low+=1;if(low==0){high+=1;}}
-            NodeId instruction=allocate_node(NODE_INSTRUCTION);
+            NodeId instruction=allocate_node(NODE_SCALAR_INSTRUCTION);
             node_set_tag(instruction,IR_OUTPUT_CONSTANT);
-            arena_write(instruction,FIELD_NAME_PAGE,88);node_set_a(last_continuation,instruction);
+            arena_write(instruction,IR_FIELD_SOURCE,88);node_set_a(last_continuation,instruction);
             configure_dispatch_layout();calculate_stage8_frame_size();
             output_str("@BFCRLE2;@BFCDBG2;@ENDDBG;");
             cell position=emit_packet_one(0,0);position=emit_raw_move(position,0);
@@ -162,8 +193,8 @@ def main():
             node_set_tag(first_continuation,TERM_CALL);node_set_name(first_continuation,callee);
             node_set_b(first_continuation,last_continuation);
             node_set_tag(entry,TERM_RETURN);node_set_value(entry,VOID_RETURN_SLOT);node_set_b(entry,callee);
-            NodeId instruction=allocate_node(NODE_INSTRUCTION);node_set_tag(instruction,IR_OUTPUT_CONSTANT);
-            arena_write(instruction,FIELD_NAME_PAGE,82);node_set_a(last_continuation,instruction);
+            NodeId instruction=allocate_node(NODE_SCALAR_INSTRUCTION);node_set_tag(instruction,IR_OUTPUT_CONSTANT);
+            arena_write(instruction,IR_FIELD_SOURCE,82);node_set_a(last_continuation,instruction);
             configure_dispatch_layout();calculate_stage8_frame_size();
             output_str("@BFCRLE2;@BFCDBG2;@ENDDBG;");
             cell position=emit_dispatch_program(0);""")

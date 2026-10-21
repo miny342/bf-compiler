@@ -824,9 +824,11 @@ void main() {
 
 `load(buffer, start[, count]);`はglobal cell配列の連続領域をlocal bufferへコピーする。
 `store(start, buffer[, count]);`は逆方向へコピーし、元のbufferを保持する。
-bufferは静的な位置を持つlocalの`cell[N]`とし、struct fieldや定数添字で選ぶsubarrayも使える。
+bufferは静的な位置を持つlocalの`cell[N]`またはstructとし、fieldや定数添字で選ぶ部分値も使える。
+structは宣言順のcell列として読み書きし、入れ子のstruct/配列fieldも格納順に含める。
+各cellの表現をそのままコピーし、fieldごとの値変換は行わない。
 startはglobalの多次元cell配列を最終cellまで添字指定したplaceとする。
-省略時のcountはbuffer長。指定する場合は正の整数literalで、buffer長以下でなければならない。
+省略時のcountはbufferの総セル数。指定する場合は正の整数literalで、総セル数以下でなければならない。
 操作対象以外のbuffer/global cellは保持する。
 
 連続領域はglobal配列全体の格納順で定義し、内側の行境界を越えてよい。

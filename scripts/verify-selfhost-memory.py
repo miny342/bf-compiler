@@ -50,7 +50,7 @@ def main():
                     count = lambda log: int(re.search(rb'(?m)^executed_rle_instructions=(\d+)$', log)[1])
                     assert count(native.stderr) == count(plain.stderr), (name, 'RLE counter')
             print(name + ': native/RLE output and counters matched', flush=True)
-            if args.public_cir and name in ['page', 'store-only', 'order', 'static', 'wide-cell', 'wide-stride', 'wide-prefix']:
+            if args.public_cir and name in ['page', 'store-only', 'order', 'static', 'wide-cell', 'wide-stride', 'wide-prefix', 'struct-buffer']:
                 driver = work / 'cir-driver.bfc'
                 driver.write_bytes(run([str(ROOT / 'scripts/concat-stage2-compiler.sh'), 'cir']).stdout)
                 wire = work / (name + '.cir')
@@ -58,6 +58,27 @@ def main():
                 for data in datasets[:1]:
                     assert run([compiler, '--cir-input', str(wire), '--run-ir'], data).stdout == run([compiler, '--run-ir', str(src)], data).stdout
 
+        check('struct-buffer', '''struct Record{cell page;cell slot;cell value;}
+        struct Wrapped{cell head;Record body;cell tail;}
+        cell[3][256] g;
+        void tail_store(Record r){store(g[r.page][r.slot],r);return;}
+        void keep_store(Record r){store(g[r.page][r.slot],r);output(r.page);output(r.slot);output(r.value);}
+        Record return_store(Record r){store(g[r.page][r.slot],r);return r;}
+        void nested_store(Record r){{store(g[r.page][r.slot],r);}output(r.value);}
+        void constant_store(Record r){store(g[0][8],r,2);return;}
+        void main(){while(input()){
+          Wrapped w;w.head=81;w.tail=82;
+          w.body.page=input();w.body.slot=input();w.body.value=input();
+          Record saved=w.body;tail_store(w.body);
+          load(w.body,g[w.body.page][w.body.slot]);
+          output(w.body.page);output(w.body.slot);output(w.body.value);
+          keep_store(saved);Record got=return_store(saved);
+          output(got.page);output(got.slot);output(got.value);nested_store(saved);
+          constant_store(saved);load(got,g[0][8],2);output(got.page);output(got.slot);output(got.value);
+          load(w.body,g[saved.page][saved.slot],2);output(w.body.value);
+          output(saved.page);output(saved.slot);output(saved.value);output(w.head);output(w.tail);
+        }}''', [b''.join(bytes([1,p,s,v]) for p in [0,1] for s in [0,254,255]
+                           for v in [0,1,127,255])+b'\0'])
         check('page', '''cell head;cell[3][256] g;cell tail;
         void main(){head=77;tail=88;while(input()){cell p=input();cell s=input();
           cell[4] b;b[0]=input();b[1]=input();b[2]=input();b[3]=99;

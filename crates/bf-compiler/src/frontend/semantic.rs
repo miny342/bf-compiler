@@ -1352,14 +1352,17 @@ impl<'a> FunctionAnalyzer<'a> {
         cells: Option<usize>,
         offset: usize,
     ) -> Result<usize, FrontendError> {
-        let TypeKind::Array { element, length } = *self.context.types.kind(buffer.ty) else {
-            return Err(FrontendError::at(
-                offset,
-                "load/store buffer must be a local cell[N] array",
-            ));
+        let length = match *self.context.types.kind(buffer.ty) {
+            TypeKind::Array { element, length } if element == TypeId::CELL => length,
+            TypeKind::Struct { .. } => self.context.types.cells(buffer.ty),
+            _ => {
+                return Err(FrontendError::at(
+                    offset,
+                    "load/store buffer must be a local cell[N] array or struct",
+                ));
+            }
         };
-        if element != TypeId::CELL
-            || !matches!(buffer.root, VariableRef::Local(_))
+        if !matches!(buffer.root, VariableRef::Local(_))
             || buffer.projections.iter().any(|p| {
                 matches!(
                     p,
@@ -1372,7 +1375,7 @@ impl<'a> FunctionAnalyzer<'a> {
         {
             return Err(FrontendError::at(
                 offset,
-                "load/store buffer must be a statically located local cell[N] array",
+                "load/store buffer must be a statically located local cell[N] array or struct",
             ));
         }
         let cells = cells.unwrap_or(length);

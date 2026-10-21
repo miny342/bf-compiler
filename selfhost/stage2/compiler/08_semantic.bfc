@@ -982,10 +982,17 @@ cell analyze_ast_statement(NodeId statement) {
         if (kind == NODE_STORE_STATEMENT) { buffer = node_b(statement); remote = node_a(statement); }
         NodeId buffer_type = analyze_ast_expression(buffer);
         NodeId remote_type = analyze_ast_expression(remote);
-        if (node_tag(buffer) != RESOLVED_LOCAL || node_tag(buffer_type) != TYPE_ARRAY
-            || !node_equals(node_a(buffer_type), cell_type)
-            || arena_read(buffer_type, FIELD_C_SLOT) != 0) { fail('K', 'B'); }
-        cell length = arena_read(buffer_type, FIELD_C_PAGE);
+        if (node_tag(buffer) != RESOLVED_LOCAL) { fail('K', 'B'); }
+        cell length;
+        if (node_tag(buffer_type) == TYPE_STRUCT) {
+            // Local type widths have already passed add_semantic_local.
+            length = node_value(buffer_type);
+        } else {
+            if (node_tag(buffer_type) != TYPE_ARRAY
+                || !node_equals(node_a(buffer_type), cell_type)
+                || arena_read(buffer_type, FIELD_C_SLOT) != 0) { fail('K', 'B'); }
+            length = arena_read(buffer_type, FIELD_C_PAGE);
+        }
         cell cells = node_value(statement);
         if (cells == 0) { cells = length; }
         if (cells == 0 || cells > length || !node_equals(remote_type, cell_type)

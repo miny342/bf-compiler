@@ -21,8 +21,8 @@ const cell ARRAY_IR_FIELD_CELLS_MID = FIELD_C_SLOT;
 const cell ARRAY_IR_FIELD_CELLS_HIGH = FIELD_C_BANK;
 const cell WIRE_FIELD_WIDTH = FIELD_NAME_PAGE;
 
-// Keep multi-byte reads/writes together. NodeId's memory field order differs
-// from the low/mid/high byte order of the WideValue stored in A.
+// Keep multi-byte reads/writes together. NodeId calls its bytes page/slot/bank;
+// WideValue calls the same byte order low/mid/high when stored in A.
 NodeId continuation_dispatch_id(NodeId continuation) {
     NodeId result;
     result.slot = arena_read(continuation, FIELD_DISPATCH_LOW);

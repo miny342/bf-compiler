@@ -79,6 +79,101 @@ fn memory_intrinsics_lower_three_cells_and_cross_page_without_loading_the_start(
 }
 
 #[test]
+fn memory_intrinsics_transfer_struct_fields_in_declared_order_and_preserve_neighbours() {
+    check(
+        r#"
+        enum Tag { Empty, Full }
+        struct Inner { cell value; Tag tag; }
+        struct Record { cell first; Inner rest; }
+        struct Wrapped { cell before; Record record; cell after; }
+        cell[2][256] arena;
+        void main() {
+            Wrapped w;
+            w.before = 81; w.after = 82;
+            w.record.first = input(); w.record.rest.value = input();
+            w.record.rest.tag = Tag::Full;
+            cell p = input(); cell s = input();
+            store(arena[p][s], w.record);
+            output(w.record.first); output(w.record.rest.value);
+            output(w.record.rest.tag == Tag::Full);
+            w.record.first = 9; w.record.rest.value = 9;
+            w.record.rest.tag = Tag::Empty;
+            load(w.record, arena[p][s]);
+            output(w.record.first); output(w.record.rest.value);
+            output(w.record.rest.tag == Tag::Full);
+            output(w.before); output(w.after); output(p); output(s);
+        }
+        "#,
+        &[0, 255, 0, 255],
+        &[0, 255, 1, 0, 255, 1, 81, 82, 0, 255],
+    );
+}
+
+#[test]
+fn memory_intrinsics_struct_prefix_reads_indices_before_overwriting_the_buffer() {
+    check(
+        r#"
+        struct Record { cell page; cell slot; cell tail; }
+        cell[2][256] arena;
+        void main() {
+            Record[2] records;
+            records[0].tail = 77;
+            records[1].page = input(); records[1].slot = input();
+            records[1].tail = 99;
+            arena[0][255] = 42; arena[1][0] = 43;
+            load(records[1], arena[records[1].page][records[1].slot], 2);
+            output(records[1].page); output(records[1].slot);
+            output(records[1].tail); output(records[0].tail);
+            store(arena[0][8], records[1], 2);
+            output(arena[0][8]); output(arena[0][9]); output(arena[0][10]);
+        }
+        "#,
+        &[0, 255],
+        &[42, 43, 99, 77, 42, 43, 0],
+    );
+}
+
+#[test]
+fn memory_intrinsics_struct_buffer_must_be_static_local_and_fit_the_count() {
+    for body in [
+        "load(global, arena[0]);",
+        "load(records[input()], arena[0]);",
+        "store(arena[0], records[input()]);",
+        "load(local, arena[0], 4);",
+        "store(arena[0], local, 0);",
+        "load(records, arena[0]);",
+    ] {
+        let source = format!(
+            "struct R{{cell a;cell b;cell c;}} R global;cell[8] arena; \
+             void main(){{R local;R[2] records;{body}}}"
+        );
+        assert!(lower_source(&source).is_err(), "must reject {body}");
+    }
+}
+
+#[test]
+fn memory_intrinsics_struct_buffer_crosses_local_chunks_and_global_pages() {
+    check(
+        r#"
+        struct Large { cell first; cell[17] bytes; cell last; }
+        cell[2][256] arena;
+        void main() {
+            Large value;
+            value.first=71;value.bytes[0]=81;value.bytes[14]=82;
+            value.bytes[15]=83;value.bytes[16]=84;value.last=85;
+            cell p=input();cell s=input();store(arena[p][s],value);
+            Large result;load(result,arena[p][s]);
+            output(result.first);output(result.bytes[0]);output(result.bytes[14]);
+            output(result.bytes[15]);output(result.bytes[16]);output(result.last);
+            output(value.bytes[15]);output(value.last);
+        }
+        "#,
+        &[0, 250],
+        &[71, 81, 82, 83, 84, 85, 83, 85],
+    );
+}
+
+#[test]
 fn memory_intrinsics_explicit_length_preserves_buffer_tail_and_neighbour_cells() {
     check(
         r#"

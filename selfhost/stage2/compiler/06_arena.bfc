@@ -35,9 +35,9 @@ const cell FIELD_FIXED_SOURCE = 23;
 const cell FIELD_FIXED_CELLS = 26;
 
 struct NodeId {
-    cell bank;
     cell page;
     cell slot;
+    cell bank;
 }
 
 struct WideValue {
@@ -463,9 +463,7 @@ NodeId arena_node_read(NodeId id, cell field) {
         result.bank = arena_cell_read(id); return result;
     }
     if (id.bank > ARENA_LAST_BANK) { result.page = arena_cell_read(id); return result; }
-    cell[3] bytes;
-    load(bytes, arena_cells[id.bank][id.page][id.slot]);
-    result.page = bytes[0]; result.slot = bytes[1]; result.bank = bytes[2];
+    load(result, arena_cells[id.bank][id.page][id.slot]);
     return result;
 }
 
@@ -477,9 +475,8 @@ void arena_node_write(NodeId id, cell field, NodeId value) {
         arena_cell_write(id, value.bank); return;
     }
     if (id.bank > ARENA_LAST_BANK) { arena_cell_write(id, value.page); return; }
-    cell[3] bytes;
-    bytes[0] = value.page; bytes[1] = value.slot; bytes[2] = value.bank;
-    store(arena_cells[id.bank][id.page][id.slot], bytes);
+    store(arena_cells[id.bank][id.page][id.slot], value);
+    return;
 }
 
 NodeId node_name(NodeId id) {

@@ -923,13 +923,24 @@ void lower_ast_statement(NodeId statement) {
                 }
             }
         } else {
-            cell snapshot = allocate_lowering_cells(cells);
+            // An immediately following void return leaves no reader of this
+            // activation's buffer. Index evaluation cannot mutate a local
+            // place, so the portal may consume it after computing the address.
+            cell temporary_base = lowering_temp_next;
+            cell snapshot = destination;
+            NodeId next = node_next(statement);
+            cell consume = !node_is_null(next)
+                && node_kind(next) == NODE_RETURN_STATEMENT
+                && node_is_null(node_a(next));
             cell index;
-            while (index < cells) { append_ir_instruction(IR_COPY, snapshot + index, destination + index); index += 1; }
+            if (!consume) {
+                snapshot = allocate_lowering_cells(cells);
+                while (index < cells) { append_ir_instruction(IR_COPY, snapshot + index, destination + index); index += 1; }
+            }
             if (expression_is_dynamic_place(remote)) {
                 if (wide_dynamic_access(remote)) {
                     lower_wide_access(IR_WIDE_ARRAY_STORE, snapshot, remote, cells);
-                    release_lowering_temp(snapshot);
+                    release_lowering_temp(temporary_base);
                     return;
                 }
                 cell low = allocate_lowering_temp();
@@ -965,7 +976,7 @@ void lower_ast_statement(NodeId statement) {
                     index += 1;
                 }
             }
-            release_lowering_temp(snapshot);
+            release_lowering_temp(temporary_base);
         }
         return;
     }
