@@ -92,6 +92,33 @@ cell emit_wide_bank_route(cell position, WideValue stride, cell reverse) {
     return flag;
 }
 
+// Consume a bounded value of1..8 bits into initially zero Boolean cells.
+// Each countdown threshold changes only the carried bits. The emitter
+// recurses as a binary walk, avoiding deep recursion during code generation.
+cell emit_bank_split_open(cell position, cell source, cell base, cell bits) {
+    if (bits > 1) { position = emit_bank_split_open(position, source, base, bits - 1); }
+    position = emit_loop_open(position, source); compiler_output!('-');
+    cell bit = base;
+    cell remaining = bits - 1;
+    while (remaining) {
+        position = emit_add_constant(position, bit, 255);
+        bit += 1; remaining -= 1;
+    }
+    position = emit_add_constant(position, bit, 1);
+    if (bits > 1) { position = emit_bank_split_open(position, source, base, bits - 1); }
+    return position;
+}
+cell emit_bank_split(cell position, cell source, cell base, cell bits) {
+    position = emit_bank_split_open(position, source, base, bits);
+    position = emit_move_to(position, source);
+    cell count = 1;
+    while (bits) { count += count; bits -= 1; }
+    // For8 bits the power wraps to0, giving the required255 closing brackets.
+    count -= 1;
+    while (count) { compiler_output!(']'); count -= 1; }
+    return position;
+}
+
 // This is only called for a non-root selected bank. Bits/guards 88..97 are
 // zero on entry/exit, outside both PC packets and their landing window.
 cell emit_wide_bank_move(cell position, cell field, WideValue stride, cell reverse) {
@@ -104,15 +131,10 @@ cell emit_wide_bank_move(cell position, cell field, WideValue stride, cell rever
         position = emit_wide_bank_route(position, stride, !reverse);
         return emit_loop_close(position, field);
     }
-    // Skip the whole conversion for zero fields. A bounded binary slide
-    // consumes at most 255 increments and leaves its right overflow zero.
+    // Skip the whole conversion for zero fields. Nibble fields need only
+    // 15 countdown levels; full bytes use255. Every bit drains in transport.
     position = emit_loop_open(position, field);
-    position = emit_loop_open(position, field); compiler_output!('-');
-    position = emit_move_to(position, 89);
-    compiler_output!('['); compiler_output!('>'); compiler_output!(']');
-    compiler_output!('+'); compiler_output!('+');
-    compiler_output!('['); compiler_output!('-'); compiler_output!('<'); compiler_output!(']');
-    position = emit_loop_close(88, field);
+    position = emit_bank_split(position, field, 89, bit_count);
     cell bit; cell contribution = 1;
     while (bit < bit_count) {
         position = emit_loop_open(position, 89 + bit); compiler_output!('-');

@@ -8,14 +8,12 @@ cell stage12_bank_tree_bits;
 // at or before120, inside the existing128-cell wide header. The page selector
 // leaves the bank bits at the selected bank's base until bank return.
 //
-// Byte split borrows zero80/bits81..88, after the incoming bank is consumed.
-// These overlap Scan controls, which are unused by this protocol. Join97 and
-// zero99 avoid both PC packets16..49 and their landing window50..66.
+// Byte split borrows bits81..88, after the incoming bank is consumed.
+// These overlap Scan controls, which are unused by this protocol. Join97
+// avoids both PC packets16..49 and their landing window50..66.
 cell emit_bank_tree_pack_byte(cell position, cell source, cell target) {
     position = emit_loop_open(position, source);
-    position = emit_loop_open(position, source); compiler_output!('-');
-    position = emit_move_to(position, 81); output_str("[>]++[-<]");
-    position = emit_loop_close(80, source);
+    position = emit_bank_split(position, source, 81, 8);
     cell bit;
     cell weight = 1;
     while (bit < 8) {
@@ -85,9 +83,7 @@ cell emit_bank_tree_stages(cell position, WideValue stride, cell length, cell re
 cell emit_bank_tree_out(cell position, WideValue stride, cell kind) {
     // Bank0 stays in place, including all byte/nibble conversion work.
     position = emit_loop_open(position, WIDE_BANK_BYTE);
-    position = emit_loop_open(position, WIDE_BANK_BYTE); compiler_output!('-');
-    position = emit_move_to(position, WIDE_BANK_TREE_DATA); output_str("[>]++[-<]");
-    position = emit_loop_close(WIDE_BANK_TREE_ZERO, WIDE_BANK_BYTE);
+    position = emit_bank_split(position, WIDE_BANK_BYTE, WIDE_BANK_TREE_DATA, stage12_bank_tree_bits);
     cell packet = WIDE_BANK_TREE_DATA + stage12_bank_tree_bits;
     if (NIBBLE_BF_TRANSFER) {
         position = emit_transfer(position, 3, packet, 0);

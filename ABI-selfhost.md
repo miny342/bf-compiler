@@ -453,8 +453,10 @@ bank0では両guardが0のままで、同じcell間のtransferを実行しない
 page往復中もScan flagと復路guardは各bankのbase pageに置いたままにする。
 結果回収後はbackward Scanの帰路で両flag列を消し、rootへ戻る。
 
-bank間のpage/slot添字は、header88をzero guard、89..96をbit、97をoverflowとして
-分解して搬送する。nibble ONならpayload/span幅もbitで運び、OFFではそれらはbyte単位のまま。
+bank間のpage/slot添字は、header89..96をbitとしてcountdownで分解して搬送する。
+4bit添字は15段、full byteは255段で、bit桁上がり時の差分だけを書き込む。
+分解中のbit Scanは不要で、隣接88/97は0のまま。nibble ONならpayload/span幅もbitで運び、
+OFFではそれらはbyte単位のまま。
 各fieldの変換後にbit scratchを消費し尽くす。guard85/86とflagもdispatch前には0へ戻る。
 無効requestはbank byteだけをcleanupし、Scanを開始しない。header幅と通常frame幅は不変。
 shared wireのbit-PC＋nibble分解は消費済みpacket16..20をbyteごとの一時領域として借用し、
@@ -468,7 +470,8 @@ page-alignedなportal rootに対する最大bankであり、前のglobalによ�
 bit経路はflag列を作らず、bank bitsと要求metadataの連続packetを`2^i bank`ずつ移す。
 往路はbitを保持し、復路は不要になったbitを消費する。長距離transferはpacket全体のslideで共有する。
 bank bitsは100から、metadata nibbleはその直後に置き、最大20cell＋sentinelまで。
-join97、zero99、byte分解用zero80／bits81..88は一時的に借り、dispatch前に消費する。
+join97とbyte分解用bits81..88は一時的に借り、dispatch前に消費する。
+bank indexも同じcountdown分解を使い、選択済みbit幅に収まる有効indexだけを受け付ける。
 通常のPC、header幅、frame、page/payload選択は変更しない。bank0は分解・搬送を省く。
 この経路のpacketはnibble flagにかかわらずnibbleを使う。容量だけでの選択なので、
 大きな配列の先頭だけを使う場合に速くなる保証はない。

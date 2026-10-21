@@ -55,8 +55,8 @@ const cell WIDE_BANK_FORWARD = 81;
 const cell WIDE_BANK_BACKWARD = 82;
 const cell WIDE_BANK_OUT_GUARD = 85;
 const cell WIDE_BANK_IN_GUARD = 86;
-// The bank transport borrows zero guard88 / bits89..96 / overflow97.
-// Byte conversion and every bit transfer drain this scratch before dispatch.
+// Bank countdown conversion borrows bits89..96. Each bit transfer drains
+// its scratch before dispatch; the adjacent cells88/97 stay zero.
 
 // Large bank regions use a shared binary route instead of building Scan flags.
 // The choice is program-wide because wide accessors are shared. Benchmarking
@@ -64,5 +64,4 @@ const cell WIDE_BANK_IN_GUARD = 86;
 // retain Scan. Only capacities of actually accessed regions participate.
 const cell WIDE_BANK_TREE_MINIMUM = 63;
 const cell WIDE_BANK_TREE_JOIN = 97;
-const cell WIDE_BANK_TREE_ZERO = 99;
 const cell WIDE_BANK_TREE_DATA = 100;

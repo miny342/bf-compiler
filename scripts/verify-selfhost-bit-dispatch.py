@@ -228,45 +228,73 @@ def main():
         check("wire-block-split",bf,data,expected)
         print("All byte-to-nibble blocks, six lanes and zero scratch matched native/RLE",flush=True)
 
+        # Bounded conversion must leave Boolean bits, drain the source and
+        # preserve both live PC packets. Reuse the scratch for every byte.
+        bf=build("bank-byte-split", '''set_dispatch_context!(0);
+            output_str("@BFCRLE2;");cell position;
+            position=emit_constant(position,16,73);position=emit_constant(position,33,91);
+            position=emit_move_to(position,0);compiler_output!(',');compiler_output!('[');
+            cell field=3;cell count;
+            while(count<4){if(count==1){field=12;}if(count==2){field=7;}if(count==3){field=128;}
+                cell bits=8;if(count<2){bits=4;}
+                position=emit_move_to(position,field);compiler_output!(',');
+                position=emit_bank_split(position,field,89,bits);
+                cell bit=89;while(bit<97){position=emit_move_to(position,bit);compiler_output!('.');
+                    position=emit_clear(position,bit);bit+=1;}
+                position=emit_move_to(position,field);compiler_output!('.');count+=1;}
+            cell scratch=88;while(scratch<99){position=emit_move_to(position,scratch);
+                compiler_output!('.');scratch+=1;}
+            position=emit_move_to(position,16);compiler_output!('.');
+            position=emit_move_to(position,33);compiler_output!('.');
+            position=emit_move_to(position,0);compiler_output!(',');compiler_output!(']');''')
+        values=list(range(256))+[255,0,1,0]
+        rows=[(value%16,15-value%16,value,255-value) for value in values]
+        data=b''.join(bytes([1,*row]) for row in rows)+b'\0'
+        expected=b''.join(b''.join(bytes((value>>bit)&1 for bit in range(8))+b'\0'
+                                  for value in row)+bytes(11)+bytes([73,91]) for row in rows)
+        check("bank-byte-split",bf,data,expected)
+        print("All byte/nibble thresholds, drained scratch, live PCs and reuse passed",flush=True)
+
         # Exercise the bank protocol independently with a small physical
         # stride: every byte bank, scratch/flag reuse and an occupied next
         # bank. Scans must stop at the selected bank, without overshooting.
-        bf=build("bank-scan", '''stage12_span_portals=1;set_dispatch_context!(0);
-            output_str("@BFCRLE2;");WideValue stride;stride.mid=1;cell position;
-            position=emit_constant(position,16,73);position=emit_constant(position,33,91);
-            WideValue end;end.high=1;
-            emit_repeat_wide('>',end);position=emit_constant(position,81,77);
-            position=emit_constant(position,82,88);position=emit_move_to(position,0);
-            emit_repeat_wide('<',end);position=0;
-            compiler_output!(',');compiler_output!('[');
-            position=emit_move_to(position,80);compiler_output!(',');
-            cell field=3;cell count;
-            while(count<8){if(count==2){field=12;}if(count==4){field=7;}if(count==5){field=128;}
-                position=emit_move_to(position,field);compiler_output!(',');field+=1;count+=1;}
-            position=emit_wide_bank_out(position,stride,IR_WIDE_ARRAY_STORE);
-            count=0;field=3;while(count<5){if(count==2){field=12;}if(count==4){field=7;}
-                position=emit_move_to(position,field);compiler_output!('.');
-                position=emit_clear(position,field);field+=1;count+=1;}
-            position=emit_wide_bank_in(position,stride,IR_WIDE_ARRAY_LOAD);
-            field=128;while(field<131){position=emit_move_to(position,field);compiler_output!('.');
-                position=emit_clear(position,field);field+=1;}
-            position=emit_move_to(position,16);compiler_output!('.');
-            position=emit_move_to(position,33);compiler_output!('.');
-            cell remaining=255;cell last;
-            while(!last){field=81;while(field<=97){if(field<=82||field==85||field==86||field>=88){
-                    position=emit_move_to(position,field);compiler_output!('.');}field+=1;}
-                position=emit_move_to(position,0);emit_repeat_wide('>',stride);position=0;
-                if(remaining){remaining-=1;}else{last=1;}}
-            position=emit_move_to(position,81);compiler_output!('.');
-            position=emit_move_to(position,82);compiler_output!('.');
-            position=emit_move_to(position,0);emit_repeat_wide('<',end);position=0;
-            compiler_output!(',');compiler_output!(']');''')
-        rows = [(b, b%16, (b//16)%16, 15, b%16, 3, b, 255-b, 128)
-                for b in list(range(256)) + [0,255,1,0]]
-        data=b''.join(bytes([1,*row]) for row in rows)+b'\0'
-        expected=b''.join(bytes(row[1:])+bytes([73,91])+bytes(14*256)+bytes([77,88]) for row in rows)
-        check("bank-scan",bf,data,expected)
-        print("All 256 banks, zero flags/scratch, live PCs and no overshoot matched native/RLE",flush=True)
+        for route,bits in [('scan',0),('tree',8)]:
+            bf=build("bank-"+route, f'''stage12_bank_tree_bits={bits};''' + '''stage12_span_portals=1;set_dispatch_context!(0);
+                output_str("@BFCRLE2;");WideValue stride;stride.mid=1;cell position;
+                position=emit_constant(position,16,73);position=emit_constant(position,33,91);
+                WideValue end;end.high=1;
+                emit_repeat_wide('>',end);position=emit_constant(position,81,77);
+                position=emit_constant(position,82,88);position=emit_move_to(position,0);
+                emit_repeat_wide('<',end);position=0;
+                compiler_output!(',');compiler_output!('[');
+                position=emit_move_to(position,80);compiler_output!(',');
+                cell field=3;cell count;
+                while(count<8){if(count==2){field=12;}if(count==4){field=7;}if(count==5){field=128;}
+                    position=emit_move_to(position,field);compiler_output!(',');field+=1;count+=1;}
+                position=emit_wide_bank_out(position,stride,IR_WIDE_ARRAY_STORE);
+                count=0;field=3;while(count<5){if(count==2){field=12;}if(count==4){field=7;}
+                    position=emit_move_to(position,field);compiler_output!('.');
+                    position=emit_clear(position,field);field+=1;count+=1;}
+                position=emit_wide_bank_in(position,stride,IR_WIDE_ARRAY_LOAD);
+                field=128;while(field<131){position=emit_move_to(position,field);compiler_output!('.');
+                    position=emit_clear(position,field);field+=1;}
+                position=emit_move_to(position,16);compiler_output!('.');
+                position=emit_move_to(position,33);compiler_output!('.');
+                cell remaining=255;cell last;
+                while(!last){field=81;while(field<=120){if(field<=82||field==85||field==86||field>=88){
+                        position=emit_move_to(position,field);compiler_output!('.');}field+=1;}
+                    position=emit_move_to(position,0);emit_repeat_wide('>',stride);position=0;
+                    if(remaining){remaining-=1;}else{last=1;}}
+                position=emit_move_to(position,81);compiler_output!('.');
+                position=emit_move_to(position,82);compiler_output!('.');
+                position=emit_move_to(position,0);emit_repeat_wide('<',end);position=0;
+                compiler_output!(',');compiler_output!(']');''')
+            rows = [(b, b%16, (b//16)%16, 15, b%16, 3, b, 255-b, 128)
+                    for b in list(range(256)) + [0,255,1,0]]
+            data=b''.join(bytes([1,*row]) for row in rows)+b'\0'
+            expected=b''.join(bytes(row[1:])+bytes([73,91])+bytes(37*256)+bytes([77,88]) for row in rows)
+            check("bank-"+route,bf,data,expected)
+            print(route+": all256 banks, zero flags/scratch, live PCs and no overshoot matched native/RLE",flush=True)
 
         # A small PC leaves the old Restore offset inside future argument
         # storage. Duplicated live arguments catch that overlap immediately.
