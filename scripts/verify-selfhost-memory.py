@@ -97,6 +97,16 @@ def main():
           g[b][p][s]-=1;output(g[b][p][s]);output(b);output(p);output(s);}}''',
               [b''.join(bytes([1,b,p,s,v]) for b in [0,1] for p in [0,1,255]
                         for s in [0,254,255] for v in [0,1,127,255])+b'\0'])
+        # With span accessors enabled, header7 is a width for load/store but
+        # still a full byte addend for +=/-=. Do not truncate it to two bits.
+        ops_rows = [(b,p,s,v) for b in [0,1] for p in [0,255] for s in [0,255]
+                    for v in [0,1,3,4,15,16,127,128,254,255]]
+        check('wide-ops-shared', '''cell before;cell[2][256][256] g;cell after;cell[3][256] trigger;
+        void main(){before=81;after=82;cell[3] probe;cell z;load(probe,trigger[z][z]);
+          while(input()){cell b=input();cell p=input();cell s=input();cell v=input();
+            g[b][p][s]=7;g[b][p][s]+=v;output(g[b][p][s]);
+            g[b][p][s]-=v;output(g[b][p][s]);output(v);}output(before);output(after);}''',
+              [b''.join(bytes([1,*r]) for r in ops_rows)+b'\0'])
         # Exercise every slot digit, including slot/page/bank carry with a
         # one-cell field prefix. Run both direct and shared-wire requests.
         for shared in [False, True]:

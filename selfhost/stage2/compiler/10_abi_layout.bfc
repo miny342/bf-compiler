@@ -51,7 +51,9 @@ const cell WIRE_INDEX_BANK = 84;
 // Global portal bank control must avoid resume17..32, next33..49 and
 // the request dispatch landing/zero window50..66 (including 16-bit PCs).
 const cell WIDE_BANK_BYTE = 80;
-const cell WIDE_BANK_LOW = 81;
-const cell WIDE_BANK_HIGH = 82;
-const cell WIDE_BANK_RETURN_LOW = 83;
-const cell WIDE_BANK_RETURN_HIGH = 84;
+const cell WIDE_BANK_FORWARD = 81;
+const cell WIDE_BANK_BACKWARD = 82;
+const cell WIDE_BANK_OUT_GUARD = 85;
+const cell WIDE_BANK_IN_GUARD = 86;
+// The bank transport borrows zero guard88 / bits89..96 / overflow97.
+// Byte conversion and every bit transfer drain this scratch before dispatch.

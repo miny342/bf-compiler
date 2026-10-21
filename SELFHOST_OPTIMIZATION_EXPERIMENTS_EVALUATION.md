@@ -675,3 +675,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-21: 24bit global実験内でbit+nibble wireを16刻み分解へ変更、bank帰路digitのpage搬送と未使用accessor本体を省略。自己入力RLE1074.57億→1052.69億（−2.036%、旧main比−1.696%）、native op−17.121%、展開BF2.564→1.562GB（−39.101%）。動的rawは904.23兆（直前比＋0.714%、旧mainの5.370倍）で課題継続。全4設定・全byte/scratch・16bit PC・span mode・CIR・内部test・固定点・clippy確認、main未統合。評価: optimize_logs/SELFHOST_WIDE_RAW_TRANSPORT_EVALUATION_20261021.md。
 
 2026-10-21: 24bit global実験内でpage/bankの復路digit複製・往路搬送を廃し、選択済みarmが移動先で既知定数を設定。自己入力RLE1052.69億→1047.71億（−0.472%）、展開BF1.562→1.331GB（−14.798%）、native op−0.170%、同一旧source RLE−0.374%。4設定・全256page×5bankの逆順read/direct/shared・16bit PC・CIR・内部test・固定点・clippy確認、main未統合。評価: optimize_logs/SELFHOST_PORTAL_RETURN_CONSTANTS_EVALUATION_20261021.md。
+
+2026-10-21: 24bit global実験内でbankの距離別selectorを二列flagの固定stride Scanへ置換、page/slotをbit搬送。自己入力の展開BF1.331→0.637GB（−52.113%）、RLE1047.71億→1071.24億（＋2.246%）、native op＋10.268%。旧main比は容量倍増のままBF−32.894%／RLE＋0.0368%。サイズ優先の指定で採用、全4設定・全256bank/零化/非0 sentinel・spanとfull-byte加減算・16bit PC・CIR・内部test・固定点・clippy確認、main未統合。評価: optimize_logs/SELFHOST_BANK_SCAN_EVALUATION_20261021.md。

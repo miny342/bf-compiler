@@ -114,7 +114,7 @@ RLEはnative全最適化ONの論理counterでも比較できる。実RLE-onlyの
 寄せ、公開CIR側で同一配列が重複regionになるのを防ぐ。INDEX/FIELDのprojection amountは
 Cの3byte、projection kindは専用field20に置くため、これらのAST recordは21cell必要。
 
-`10_portal_wide`のbank制御はheader80..84へ置く。bit dispatcherの入口head33は
+`10_portal_wide`のbank制御はheader80..86へ置く。bit dispatcherの入口head33は
 閉じ括弧のunwindで50..66を0として読むため、この範囲へ非0の要求を置いてはいけない。
 Rustのwide helperは処理後にordinary contextへ戻ってからunwindする別規約であり、
 両backendのheader番号を見た目で揃えない。wide portalのpage stride変更時はbyte/bit双方の
@@ -133,10 +133,20 @@ wide bit-PC+nibbleではslot digitもcallerからheader3/4へ保持する。carr
 accessor内だけで借りて消費し、dispatcherがunwindするときには必ず0へ戻す。
 byte-PCの3/4はNextPcなので、同じ最適化を適用せずheader8のbyte経路を使う。
 
-bank復路digit83/84は選択したbankのbase pageに保持する。page往復には運ばない。
-page復路がそのbase pageへ戻った後にbank復路が消費するため、両phaseを混同しないこと。
+bankは固定strideのScanで選択する。bank byte80の消費中に、81へ`[0,B)`、82へ`(0,B]`の
+flag列を作る。選択bankの81とrootの82が0なので、往復とも一つ先のbankを読む必要はない。
+要求はrootから選択bankへ直接運び、途中のbankでは要求fieldを転送し直さない。
+85はrootの往路guard、86は選択bankの復路guard。bank0は両方0で搬送を省く。
+結果回収後、82の帰路で直前bankの81も消し、全flagを0へ戻す。
+page往復の間は各bankのflagと86をbase pageに残す。
 
-page/bankの復路digitは、往路の選択先でそのarmの既知定数として設定する。
+bank搬送はzero guard88、bit89..96、overflow97を変換scratchとして使う。
+添字は常にbit搬送、nibble ONならpayloadもbit搬送する。OFFのpayloadはbyte搬送を維持。
+sourceが0なら変換全体を省き、byteごとにscratchを消費し尽くす。
+dispatch前には80..97も0。無効requestはScanを始めず、残るbank byte80だけをcleanupする。
+旧bank復路digit83/84と最大bank数によるselector展開は廃止した。
+
+pageの復路digitは、往路の選択先でそのarmの既知定数として設定する。
 high選択の後は復路highだけをlow選択先まで搬送し、復路lowはlow選択先で設定する。
 callerとbyte分解は往路digitだけを作る。byte時の14はpage選択前のbase carryとしては使うが、
 accessorのcarry補正で消費済みにしてから復路lowへ再利用する。header幅と帰路の順序は不変。

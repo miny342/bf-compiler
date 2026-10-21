@@ -69,7 +69,7 @@ void prepare_array_portals() {
     stage12_portals = 0;
     cell used_index;
     while (used_index < 8) { stage12_portal_used[used_index] = 0; used_index += 1; }
-    stage12_wide_portals = 0; stage12_wide_max_bank = 0;
+    stage12_wide_portals = 0;
     stage12_span_portals = 0;
     first_portal_accessor = null_node();
     first_portal_wire = null_node();
@@ -83,9 +83,6 @@ void prepare_array_portals() {
                 stage12_portal_used[used] = 1;
                 if (ir_is_wide_array(node_tag(instruction))) {
                     stage12_wide_portals = 1;
-                    cell maximum = arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH);
-                    if (maximum != 255) { maximum += 1; }
-                    if (maximum > stage12_wide_max_bank) { stage12_wide_max_bank = maximum; }
                 } else if (arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) != 0) { fail('W', 'B'); }
                 if (portal_is_span(node_tag(instruction))) {
                     stage12_span_portals = 1;
@@ -367,9 +364,9 @@ cell emit_portal_request(cell position, NodeId continuation) {
 cell emit_portal_cleanup(cell position, cell clear_buffer) {
     cell field;
     if (stage12_wide_portals) {
-        field = WIDE_BANK_BYTE;
-        while (field <= WIDE_BANK_RETURN_HIGH) { position = emit_clear(position, field); field += 1; }
-        field = 0;
+        // Rejected requests can leave a staged byte. Successful accessors
+        // drain their Scan flags, guards and bit scratch before resuming.
+        position = emit_clear(position, WIDE_BANK_BYTE);
     }
     while (field != 16) { position = emit_clear(position, field); field += 1; }
     if (stage12_span_portals && clear_buffer) {
