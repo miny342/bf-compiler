@@ -62,6 +62,18 @@ def main():
         assert actual == expected, (actual, expected)
         print("All width boundaries through 16 bits and persistent capacity passed", flush=True)
 
+        # Span-only operations share the scalar accessor mode; their IR tags
+        # are not adjacent to scalar tags. Unused bodies retain dense IDs.
+        fixture = b"""cell[3][256] small;cell[2][256][256] large;
+            void main(){cell i=input();cell[3] b;
+                load(b,small[0][i]);store(large[0][0][i],b);}"""
+        actual = build("portal-used-modes", """parse_ast_program();expand_ast_macros();analyze_ast_program();
+            lower_ast_program();prepare_array_portals();
+            cell i;while(i<8){output(stage12_portal_used[i]);i+=1;}
+            output(portal_accessor_count());""", fixture)
+        assert actual == bytes((1,0,0,0,0,1,0,0,8)), actual
+        print("Span-only narrow/wide accessor usage and dense reservation passed", flush=True)
+
         ids = list(range(256)) + [(n << 8) | 255 for n in range(256)]
         data = b"".join(value.to_bytes(2, "little") for value in ids)
         bf = build("constants", """output_str("@BFCRLE2;");stage8_pc_bits=16;
@@ -183,6 +195,25 @@ def main():
                 cell position=emit_continuation_program(0);""",fixture.encode())
             check("wide-portal16",bf,bytes([1,255,255]),bytes([127,128,127,81,82]))
         print("16-bit wide portal preserves slot digits, bank carry and landing-window zeros",flush=True)
+
+        # The block splitter borrows packet16..20 after the current PC is
+        # consumed. Cover all bytes and six output lanes at maximum width.
+        bf=build("wire-block-split", '''stage8_pc_bits=16;stage8_data_base=18;stage8_frame_cells=255;
+            set_dispatch_context!(1);output_str("@BFCRLE2;");
+            cell position=emit_move_to(0,0);compiler_output!(',');compiler_output!('[');
+            cell i;while(i<6){cell target=34+i+i+i+i+i+i;if(i==5){target=84;}
+                position=emit_move_to(position,FRAME_DATA_BASE);compiler_output!(',');
+                position=emit_wire_argument_byte(position,FRAME_DATA_BASE,target,1);
+                position=emit_wire_enter(position);position=emit_move_to(position,target);compiler_output!('.');
+                position=emit_clear(position,target);position=emit_move_to(position,target+4);compiler_output!('.');
+                position=emit_clear(position,target+4);cell scratch=16;while(scratch<=20){
+                    position=emit_move_to(position,scratch);compiler_output!('.');scratch+=1;}
+                position=emit_wire_leave(position);i+=1;}
+            position=emit_move_to(position,0);compiler_output!(',');compiler_output!(']');''')
+        data=b''.join(bytes([1]+[v]*6) for v in range(256))+b'\0'
+        expected=b''.join((bytes([v%16,v//16])+bytes(5))*6 for v in range(256))
+        check("wire-block-split",bf,data,expected)
+        print("All byte-to-nibble blocks, six lanes and zero scratch matched native/RLE",flush=True)
 
         # A small PC leaves the old Restore offset inside future argument
         # storage. Duplicated live arguments catch that overlap immediately.

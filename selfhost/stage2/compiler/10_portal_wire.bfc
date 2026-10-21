@@ -91,10 +91,46 @@ cell emit_wire_argument(cell position, cell source, cell target) {
     emit_repeat_character('<', offset);
     return emit_loop_close(source, source);
 }
-// Generate the decomposition directly in its final packet digit cells. The
-// argument lanes/guards start zero and are consumed by the shared body; carry15
-// is cleared once by the request and drained after every byte. No digit copy.
+// Consume a byte in packet16. A complete 16-step descent exits on zero
+// join17; a remainder exits on zero input16. Case19/zero20 distinguish them
+// while unwinding, then >[>] joins at zero18. All five cells drain before PC.
+cell emit_wire_split_level(cell position, cell target, cell level) {
+    position = emit_loop_open(position, 16); compiler_output!('-');
+    if (level < 16) { position = emit_wire_split_level(position, target, level + 1); }
+    else {
+        position = emit_add_constant(position, 19, 255);
+        position = emit_add_constant(position, 17, 255);
+        position = emit_add_constant(position, target + WIRE_DIGIT_HIGH_OFFSET, 1);
+        position = emit_move_to(position, 17);
+    }
+    // At a full block the pointer is one cell to the right. Every case sees
+    // zero20 rather than case19, so only a remainder executes a case body.
+    compiler_output!(']'); position = 16;
+    position = emit_loop_open(position, 19); compiler_output!('-');
+    position = emit_add_constant(position, target, level - 1);
+    position = emit_loop_close(position, 19);
+    return emit_move_to(position, 16);
+}
+cell emit_wire_split_byte(cell position, cell source, cell target) {
+    position = emit_wire_argument(position, source, 16);
+    position = emit_wire_enter(position);
+    position = emit_loop_open(position, 16);
+    position = emit_add_constant(position, 17, 1);
+    position = emit_add_constant(position, 19, 1);
+    position = emit_wire_split_level(position, target, 1);
+    compiler_output!('>'); compiler_output!('['); compiler_output!('>'); compiler_output!(']');
+    position = 18;
+    position = emit_clear(position, 17);
+    position = emit_loop_close(position, 16);
+    return emit_wire_leave(position);
+}
+
 cell emit_wire_argument_byte(cell position, cell source, cell target, cell split) {
+    if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && split) {
+        return emit_wire_split_byte(position, source, target);
+    }
+    // Byte-PC retains direct Boolean decomposition in the final lane. Its
+    // carry15 is drained after each byte, and the shared body consumes digits.
     if (NIBBLE_BF_TRANSFER && split) {
         cell offset = stage8_frame_cells - dispatch_persistent_offset(source);
         position = emit_loop_open(position, source); compiler_output!('-');

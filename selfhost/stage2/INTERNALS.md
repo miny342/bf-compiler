@@ -67,6 +67,14 @@ portal用に常設拡張せず、callerの先にある空きpacketを要求中�
 保存PCはbyte版で2cell、bit版で必要bit数だけ使うが、領域は最大16cell分ある。
 配列headerのresume PCと、packetに保存したcaller resume PCは別の帰路を表す。
 
+bit-PC＋nibbleのbyte分解はpacket16を入力として16刻みのcountdownを反復し、
+最終laneへlow/high digitを直接作る。packet17..20も一時使用するが、next PC設定前であり、
+現在のPCは消費済み。16..20はbyteごとに全て0へ戻す。byte-PCは従来の分解を維持する。
+
+`prepare_array_portals`はnarrow/wide各4操作の利用を収集する。span load/storeも対応する
+scalar操作へ正規化する。未使用操作の予約IDは残し、selector本体の代わりに停止する小さい
+accessorを出す。IDの密な並びとrequest側の固定offsetを維持するためである。
+
 共有wireを使わない要求も`emit_portal_request`／`emit_portal_resume`に残る。
 fixed contextやscalar-only等の経路も含めて確認する。公開CIRはBF固有wireを公開せず、
 従来のtriple load/storeをscalar命令へ展開する。wide globalはversion 3で3cell spanを保持する。
@@ -124,3 +132,6 @@ byte-aligned wide projectionでlaneがまだ0と証明できる場合、index式
 wide bit-PC+nibbleではslot digitもcallerからheader3/4へ保持する。carry補正は53/54を
 accessor内だけで借りて消費し、dispatcherがunwindするときには必ず0へ戻す。
 byte-PCの3/4はNextPcなので、同じ最適化を適用せずheader8のbyte経路を使う。
+
+bank復路digit83/84は選択したbankのbase pageに保持する。page往復には運ばない。
+page復路がそのbase pageへ戻った後にbank復路が消費するため、両phaseを混同しないこと。

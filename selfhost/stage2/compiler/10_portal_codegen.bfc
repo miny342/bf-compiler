@@ -9,10 +9,17 @@ const cell TERM_PORTAL_ACCESSOR = 9;
 const cell IR_PORTAL_RESUME = 29;
 cell stage12_portals;
 cell stage12_span_portals;
+cell[8] stage12_portal_used;
 
 cell portal_buffer_base() {
     if (stage12_span_portals) { return portal_header_cells() - 3; }
     return portal_header_cells();
+}
+cell portal_accessor_index(cell kind) {
+    cell index = portal_base_kind(kind) - IR_ARRAY_LOAD;
+    if (portal_is_span(kind)) { index = 0; if (!portal_is_load(kind)) { index = 1; } }
+    if (ir_is_wide_array(kind)) { index += 4; }
+    return index;
 }
 cell portal_accessor_count() { if (stage12_wide_portals) { return 8; } return 4; }
 cell portal_is_span(cell kind) { return kind == IR_ARRAY_LOAD_THREE || kind == IR_ARRAY_STORE_THREE || kind == IR_WIDE_ARRAY_LOAD_THREE || kind == IR_WIDE_ARRAY_STORE_THREE; }
@@ -60,6 +67,8 @@ void split_portal_instruction(NodeId continuation, NodeId previous, NodeId instr
 
 void prepare_array_portals() {
     stage12_portals = 0;
+    cell used_index;
+    while (used_index < 8) { stage12_portal_used[used_index] = 0; used_index += 1; }
     stage12_wide_portals = 0; stage12_wide_max_bank = 0;
     stage12_span_portals = 0;
     first_portal_accessor = null_node();
@@ -70,6 +79,8 @@ void prepare_array_portals() {
         NodeId previous;
         while (!node_is_null(instruction)) {
             if (needs_array_portal(instruction)) {
+                cell used = portal_accessor_index(node_tag(instruction));
+                stage12_portal_used[used] = 1;
                 if (ir_is_wide_array(node_tag(instruction))) {
                     stage12_wide_portals = 1;
                     cell maximum = arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH);
@@ -513,15 +524,12 @@ cell emit_portal_move_field(cell position, cell field, WideValue stride, cell re
 cell emit_portal_page_case(
     cell position, cell counter, WideValue distance, cell kind, cell reverse
 ) {
-    cell wide = ir_is_wide_array(kind);
     kind = portal_base_kind(kind);
     position = emit_loop_open(position, 10);
     compiler_output!('-');
     if (distance.low != 0 || distance.mid != 0 || distance.high != 0) {
-        if (wide) {
-            position = emit_portal_move_field(position, WIDE_BANK_RETURN_LOW, distance, reverse);
-            position = emit_portal_move_field(position, WIDE_BANK_RETURN_HIGH, distance, reverse);
-        }
+        // Bank return digits stay on the selected bank's base page. Page
+        // return reaches that header again before bank return consumes them.
         if (!reverse) {
             if (NIBBLE_BF_TRANSFER) {
                 position = emit_portal_move_field(position, 3, distance, 0);
@@ -772,6 +780,14 @@ cell emit_portal_payload_group(cell position, cell kind, cell group) {
 }
 
 cell emit_portal_accessor(cell position, cell kind) {
+    // Keep the reserved dense IDs, but emit no selector for an unused mode.
+    // An unexpected dispatch to such an entry halts rather than returning data.
+    cell used = portal_accessor_index(kind);
+    if (!stage12_portal_used[used]) {
+        position = emit_clear(position, 0);
+        if (BIT_PC_DISPATCH) { position = emit_clear(position, 16); }
+        return emit_move_to(position, 0);
+    }
     if (ir_is_wide_array(kind)) { return emit_wide_portal_accessor(position, kind); }
     // Validity guard stays at the base page. All page traversal returns here.
     position = emit_loop_open(position, 9);

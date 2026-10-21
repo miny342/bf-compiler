@@ -441,3 +441,8 @@ wideのbit-PC＋nibble要求はslotのlow/high digitをheader3/4へ直接渡し�
 page digitと同様、accessorでの再分解を省く。unaligned baseのcarry補正では52..54をaccessor内部の
 一時値に使うが、dispatch入口とexitでは0にする。bank/page移動は3/4を搬送し、payload selectorが消費する。
 byte-PCは3/4のNextPcを維持し、slotは従来のheader8で渡す。予約幅と公開CIRは変えない。
+
+bank復路digit83/84は選択したbankのbase pageへ残し、pageの往復では搬送しない。
+page復路がbase pageへ到着してからbank復路が消費する。
+shared wireのbit-PC＋nibble分解は消費済みpacket16..20をbyteごとの一時領域として借用し、
+next PC設定前に全て0へ戻す。保存resume PC66..81には触れない。
