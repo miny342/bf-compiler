@@ -259,6 +259,38 @@ def main():
           load(b,g[p][s]);output(b[0]);output(b[1]);output(b[2]);
           output(g[p][s]);output(before);output(after);}}''',
               [data], expected_outputs=[bytes(expected)])
+        # Invalid wide requests retain index/width fields. A scalar read and
+        # a collected triple must both reset that state before the next call.
+        requests = [(0, 0, 0, (255, 127, 1)), (1, 255, 253, (1, 2, 3)),
+                    (1, 255, 254, (127, 128, 255)), (2, 0, 0, (255, 255, 255)),
+                    (255, 255, 255, (1, 1, 1)), (0, 0, 255, (0, 1, 255)),
+                    (1, 255, 255, (81, 82, 83)), (0, 0, 0, (0, 0, 0))]
+        memory = bytearray(2 * 65536)
+        expected = bytearray()
+        for bank, page, slot, value in requests:
+            start = bank * 65536 + page * 256 + slot
+            if start + 3 <= len(memory):
+                memory[start:start + 3] = bytes(value)
+            expected.extend(memory[start:start + 3] if start + 3 <= len(memory) else bytes(3))
+            expected.append(memory[start] if start < len(memory) else 0)
+            if start < len(memory):
+                memory[start] = value[0]
+            expected.append(memory[start] if start < len(memory) else 0)
+            expected.extend(memory[start:start + 3] if start + 3 <= len(memory) else bytes(3))
+            expected.extend((81, 82))
+        data = b''.join(bytes((1, bank, page, slot, *value))
+                        for bank, page, slot, value in requests) + b'\0'
+        check('wide-invalid-collection-reuse', '''
+        cell[2][129] pad;cell[2][256][256] g;cell tail;
+        attribute(fixed) cell get(cell b,cell p,cell s){return g[b][p][s];}
+        void main(){pad[0][0]=81;tail=82;while(input()){
+          cell b=input();cell p=input();cell s=input();cell[3] a;
+          a[0]=input();a[1]=input();a[2]=input();cell v=a[0];store(g[b][p][s],a);
+          load(a,g[b][p][s]);output(a[0]);output(a[1]);output(a[2]);output(get(b,p,s));
+          g[b][p][s]=v;output(get(b,p,s));
+          load(a,g[b][p][s]);output(a[0]);output(a[1]);output(a[2]);
+          output(pad[0][0]);output(tail);}}''', [data],
+              expected_outputs=[bytes(expected)])
         # Exercise the production arena helper through the actual BF compiler,
         # including all banks, bank-crossing spans and the absolute arena end.
         arena = (ROOT / 'selfhost/stage2/compiler/06_arena.bfc').read_text()

@@ -281,7 +281,7 @@ cell emit_wire_return(cell position, NodeId continuation) {
         while (index < width) {
             cell source = portal_buffer_base() + index;
             if (NIBBLE_BF_TRANSFER) {
-                position = emit_nibble_split(position, source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+                position = emit_nibble_split(position, source, index == 0);
                 cell digit = FRAME_SCRATCH_0;
                 cell contribution = 1;
                 while (digit <= 15) {

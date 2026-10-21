@@ -360,19 +360,20 @@ cell emit_nibble_pack(cell position, cell bits) {
     return position;
 }
 
-// Consume source into bits[0] (low nibble) and high. bits-1 is the dead
-// FRAME_BRANCH guard at portal entry/resume; carry temporarily holds high.
-// Source, carry, guard, four bits and high must be distinct.
-cell emit_nibble_split(cell position, cell source, cell carry, cell bits, cell high) {
-    // carry is the temporary high digit, bits-1 the zero guard, high the overflow.
-    position = emit_nibble_clear(position, carry, bits, high);
-    position = emit_clear(position, bits - 1);
+// Consume source into digits11/15 using ABI scratch9..15. Collection drains
+// every scratch cell, so later bytes in the same result can skip clearing.
+cell emit_nibble_split(cell position, cell source, cell clear_scratch) {
+    // Carry9, guard10, bits11..14 and overflow15 must be distinct from source.
+    if (clear_scratch) {
+        position = emit_nibble_clear(position, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+        position = emit_clear(position, FRAME_SCRATCH_0 - 1);
+    }
     position = emit_loop_open(position, source);
     compiler_output!('-');
-    position = emit_nibble_increment(position, bits - 1, bits, high, carry, source);
+    position = emit_nibble_increment(position, FRAME_SCRATCH_0 - 1, FRAME_SCRATCH_0, 15, FRAME_RESTORE, source);
     position = emit_loop_close(position, source);
-    position = emit_nibble_pack(position, bits);
-    return emit_transfer(position, carry, high, 0);
+    position = emit_nibble_pack(position, FRAME_SCRATCH_0);
+    return emit_transfer(position, FRAME_RESTORE, 15, 0);
 }
 
 cell emit_global_copy_nibbles(

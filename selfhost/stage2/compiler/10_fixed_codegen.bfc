@@ -134,7 +134,7 @@ cell emit_fixed_argument(cell position, cell source, WideValue distance, cell pr
     // Fixed-to-fixed movement is one RLE move regardless of distance. Only
     // dynamic crossings pay scans, and benefit from bounded digit counts.
     if (NIBBLE_BF_TRANSFER && wide_is_zero(stage8_current_fixed)) {
-        position = emit_nibble_split(position, source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+        position = emit_nibble_split(position, source, 1);
         position = emit_fixed_stage_digit(position, FRAME_SCRATCH_0, distance, 1, source, preserve);
         return emit_fixed_stage_digit(position, 15, distance, 16, source, preserve);
     }

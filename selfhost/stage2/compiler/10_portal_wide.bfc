@@ -152,15 +152,12 @@ cell emit_wide_bank_out(cell position, WideValue stride, cell kind) {
     // Consume the bank byte once. Each iteration extends both flag chains
     // by one bank and scans back to root to read the next decrement.
     position = emit_loop_open(position, WIDE_BANK_BYTE);
-    position = emit_add_constant(position, WIDE_BANK_OUT_GUARD, 1);
     position = emit_loop_open(position, WIDE_BANK_BYTE); compiler_output!('-');
     position = emit_wide_bank_route(position, stride, 0); compiler_output!('+');
     compiler_output!('>'); emit_repeat_wide('>', stride); compiler_output!('+');
     compiler_output!('['); emit_repeat_wide('<', stride); compiler_output!(']');
     position = emit_loop_close(WIDE_BANK_BACKWARD, WIDE_BANK_BYTE);
-    position = emit_loop_close(position, WIDE_BANK_BYTE);
-    // Bank zero keeps all data in place, avoiding an aliased transfer.
-    position = emit_loop_open(position, WIDE_BANK_OUT_GUARD); compiler_output!('-');
+    // Keep the outer bank-byte guard open across the request transport.
     if (NIBBLE_BF_TRANSFER) {
         position = emit_wide_bank_move(position, 3, stride, 0);
         position = emit_wide_bank_move(position, 4, stride, 0);
@@ -173,15 +170,14 @@ cell emit_wide_bank_out(cell position, WideValue stride, cell kind) {
         while (field < portal_header_cells()) { position = emit_wide_bank_move(position, field, stride, 0); field += 1; }
     }
     position = emit_wide_bank_route(position, stride, 0);
-    position = emit_add_constant(position, WIDE_BANK_IN_GUARD, 1);
-    // The outgoing guard is zero on the selected bank, so this if unwinds
-    // there. Return guard 86 stays on that base page during page traversal.
-    return emit_loop_close(position, WIDE_BANK_OUT_GUARD);
+    // The selected bank byte is zero, so the outer guard unwinds here.
+    // Its backward flag already identifies the non-root return path.
+    return emit_loop_close(position, WIDE_BANK_BYTE);
 }
 
 cell emit_wide_bank_in(cell position, WideValue stride, cell kind) {
     if (stage12_bank_tree_bits) { return emit_bank_tree_in(position, stride, kind); }
-    position = emit_loop_open(position, WIDE_BANK_IN_GUARD); compiler_output!('-');
+    position = emit_loop_open(position, WIDE_BANK_BACKWARD);
     if (portal_is_load(kind)) {
         if (stage12_span_portals) {
             cell field = portal_buffer_base();
@@ -193,7 +189,7 @@ cell emit_wide_bank_in(cell position, WideValue stride, cell kind) {
     emit_repeat_wide('<', stride); compiler_output!('<'); compiler_output!('-'); compiler_output!('>');
     compiler_output!(']');
     // Backward cleanup clears the preceding bank's forward flag too.
-    return emit_loop_close(WIDE_BANK_BACKWARD, WIDE_BANK_IN_GUARD);
+    return emit_loop_close(WIDE_BANK_BACKWARD, WIDE_BANK_BACKWARD);
 }
 cell emit_wide_portal_accessor(cell position, cell kind) {
     position = emit_loop_open(position, 9); compiler_output!('-');

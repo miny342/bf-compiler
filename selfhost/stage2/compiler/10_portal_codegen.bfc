@@ -232,7 +232,7 @@ cell emit_portal_stage(cell position, cell source, cell target, WideValue distan
     // carry on the smaller unary transport template.
     if (NIBBLE_BF_TRANSFER && (target == 8 || target == 7 || target == 11
         || (stage12_span_portals && target >= portal_buffer_base() && target < portal_header_cells()))) {
-        position = emit_nibble_split(position, source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+        position = emit_nibble_split(position, source, 1);
         if (target == 11) {
             // Keep the two page digits through the accessor, rather than
             // repacking a byte and decomposing it a second time there.
@@ -369,7 +369,7 @@ cell emit_portal_request(cell position, NodeId continuation) {
         position = emit_portal_stage_digit(position, 3, target, distance, 1);
     }
     if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && ir_is_wide_array(kind)) {
-        position = emit_nibble_split(position, low, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+        position = emit_nibble_split(position, low, 1);
         position = emit_portal_stage_digit(position, FRAME_SCRATCH_0, 3, distance, 1);
         position = emit_portal_stage_digit(position, 15, 4, distance, 1);
     } else { position = emit_portal_stage(position, low, 8, distance); }
@@ -388,7 +388,15 @@ cell emit_portal_cleanup(cell position, cell clear_buffer) {
         // drain their Scan flags, guards and bit scratch before resuming.
         position = emit_clear(position, WIDE_BANK_BYTE);
     }
-    while (field != 16) { position = emit_clear(position, field); field += 1; }
+    // Raw portal coordinates. Selectors drain9/10/15; bit-PC leaves1/2/5/6
+    // untouched. A nibble load also drains11..14 while collecting its result.
+    position = emit_move_to(position, 0);
+    if (BIT_PC_DISPATCH) { compiler_output_str!("[-]>>>[-]>[-]>>>[-]>[-]"); }
+    else { compiler_output_str!("[-]>[-]>[-]>[-]>[-]>[-]>[-]>[-]>[-]"); }
+    position = 8;
+    if (!NIBBLE_BF_TRANSFER || clear_buffer) {
+        compiler_output_str!(">>>[-]>[-]>[-]>[-]"); position = 14;
+    }
     if (stage12_span_portals && clear_buffer) {
         field = portal_buffer_base();
         while (field != portal_header_cells()) { position = emit_clear(position, field); field += 1; }
@@ -407,7 +415,7 @@ cell emit_portal_resume(cell position, NodeId instruction) {
             position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
             cell source = portal_buffer_base() + index;
             if (NIBBLE_BF_TRANSFER) {
-                position = emit_nibble_split(position, source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+                position = emit_nibble_split(position, source, index == 0);
                 cell digit = FRAME_SCRATCH_0;
                 cell contribution = 1;
                 while (digit <= 15) {
@@ -442,7 +450,7 @@ cell emit_portal_resume(cell position, NodeId instruction) {
         if (NIBBLE_BF_TRANSFER) {
             // Decompose in the page header. Its request scratch is dead here;
             // routing the byte via anchor scratch would duplicate long moves.
-            position = emit_nibble_split(position, value_source, FRAME_RESTORE, FRAME_SCRATCH_0, 15);
+            position = emit_nibble_split(position, value_source, 1);
             cell digit = FRAME_SCRATCH_0;
             cell contribution = 1;
             while (digit <= 15) {

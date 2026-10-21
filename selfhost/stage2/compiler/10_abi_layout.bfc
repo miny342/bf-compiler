@@ -53,7 +53,7 @@ const cell WIRE_INDEX_BANK = 84;
 const cell WIDE_BANK_BYTE = 80;
 const cell WIDE_BANK_FORWARD = 81;
 const cell WIDE_BANK_BACKWARD = 82;
-const cell WIDE_BANK_OUT_GUARD = 85;
+// Only the tree route needs a separate return marker. Scan reuses BACKWARD.
 const cell WIDE_BANK_IN_GUARD = 86;
 // Bank countdown conversion borrows bits89..96. Each bit transfer drains
 // its scratch before dispatch; the adjacent cells88/97 stay zero.

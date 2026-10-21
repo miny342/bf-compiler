@@ -113,10 +113,22 @@ void main(){
 output('@');output('B');output('F');output('C');output('R');output('L');output('E');output('2');output(';');
 cell position;position=emit_constant(position,21,1);position=emit_loop_open(position,21);
 position=emit_clear(position,21);position=emit_input(position,16);
+position=emit_frame_copy(position,16,17);
 position=emit_constant(position,9,255);cell index=11;
 while(index<=15){position=emit_constant(position,index,255);index+=1;}
 position=emit_constant(position,10,255);
-position=emit_nibble_split(position,16,9,11,15);
+position=emit_nibble_split(position,16,1);
+position=emit_move_to(position,11);compiler_output!('.');
+position=emit_move_to(position,15);compiler_output!('.');
+position=emit_move_to(position,9);compiler_output!('.');
+position=emit_move_to(position,16);compiler_output!('.');
+index=12;while(index<=14){position=emit_move_to(position,index);compiler_output!('.');index+=1;}
+position=emit_move_to(position,10);compiler_output!('.');
+// Collection drains the digits; the next byte can reuse zero scratch.
+position=emit_transfer(position,11,18,0);position=emit_transfer(position,15,19,0);
+position=emit_clear(position,18);position=emit_clear(position,19);
+position=emit_transfer(position,17,16,0);
+position=emit_nibble_split(position,16,0);
 position=emit_move_to(position,11);compiler_output!('.');
 position=emit_move_to(position,15);compiler_output!('.');
 position=emit_move_to(position,9);compiler_output!('.');
@@ -127,10 +139,10 @@ position=emit_add_constant(position,20,1);position=emit_frame_copy(position,20,2
 position=emit_loop_close(position,21);
 } """)
     generate(harness, b"", "split")
-    split_expected = b"".join(bytes((v % 16, v // 16, 0, 0, 0, 0, 0, 0)) for v in range(256))
+    split_expected = b"".join(bytes((v % 16, v // 16, 0, 0, 0, 0, 0, 0)) * 2 for v in range(256))
     for flags in ([], RLE_ONLY):
         assert execute(work / "split.bf", bytes(range(256)), flags, f"split-run-{len(flags)}")[0] == split_expected
-    print("split: all 256 bytes, dirty scratch, native/RLE-only matched", flush=True)
+    print("split: all 256 bytes, dirty/collected scratch, native/RLE-only matched", flush=True)
 
     rows = []
     cases = list(fixtures())

@@ -373,6 +373,11 @@ page headerはframeと同じ16-cell contextだが、accessor内では次のよ�
 requestはaccessorとresumeのcodeを既知0のlaneへ加算し、caller temporaryから要求を
 移した後、そのpageへdispatcher contextを切り替える。callerの`ACTIVE`は1のままにする。
 
+resumeのcleanupでは、selectorが消費済みの9/10/15を再clearしない。
+bit-PCではraw headerの1/2/5/6も未使用なので省く。nibble loadは結果回収時に11..14も消費・零化する。
+無効requestで残り得るslot、index、width、store buffer、wide bank byteは引き続きclearする。
+3cell結果のnibble分解では、最初のbyteだけscratch9..15をclearし、回収後の次byteは零化済み領域を使う。
+
 byte時はoffset highのcountdownで選ばれた深さから往路の2桁を定数設定する。
 page highの選択先で復路highを定数設定し、page lowの選択ではそのhighだけを搬送して
 復路lowを選択先で定数設定する。消費した選択digitを複製して往路全体へ持ち回らない。
@@ -448,16 +453,18 @@ byte-PCは3/4のNextPcを維持し、slotは従来のheader8で渡す。予約�
 
 Scan経路では、bankをBとするとforward flag81はbank `[0,B)`、backward flag82はbank `(0,B]`に1を置く。
 forward ScanはBの0で、backward Scanはrootの0で止まる。一つ先のbankへは進まない。
-rootの往路guard85を消費して要求を選択bankへ直接運び、選択bankの復路guard86を立てる。
-bank0では両guardが0のままで、同じcell間のtransferを実行しない。
-page往復中もScan flagと復路guardは各bankのbase pageに置いたままにする。
+往路はbank byte80の外側loopを搬送完了まで開いたままにし、選択bankの0で閉じる。
+復路の実行条件には既存のbackward flag82を使い、cleanupでrootの0へ戻して閉じる。
+独立した往路guard85は不要で、復路guard86もScanでは使わない（tree経路のみ使用）。
+bank0ではbyte80/backward82がともに0なので、同じcell間のtransferを実行しない。
+page往復中もScan flagは各bankのbase pageに置いたままにする。
 結果回収後はbackward Scanの帰路で両flag列を消し、rootへ戻る。
 
 bank間のpage/slot添字は、header89..96をbitとしてcountdownで分解して搬送する。
 4bit添字は15段、full byteは255段で、bit桁上がり時の差分だけを書き込む。
 分解中のbit Scanは不要で、隣接88/97は0のまま。nibble ONならpayload/span幅もbitで運び、
 OFFではそれらはbyte単位のまま。
-各fieldの変換後にbit scratchを消費し尽くす。guard85/86とflagもdispatch前には0へ戻る。
+各fieldの変換後にbit scratchを消費し尽くす。両flag列もdispatch前には0へ戻る。
 無効requestはbank byteだけをcleanupし、Scanを開始しない。header幅と通常frame幅は不変。
 shared wireのbit-PC＋nibble分解は消費済みpacket16..20をbyteごとの一時領域として借用し、
 next PC設定前に全て0へ戻す。保存resume PC66..81には触れない。
