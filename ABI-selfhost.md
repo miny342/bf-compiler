@@ -205,9 +205,9 @@ scratchはhelper境界で全cellが0、source globalは保存される。
 搬送後は全scratchが0、元のsource byteも消費される。
 PC・戻り先・dispatcherのBranchを保存し、portal側に既にstage済みのvalidity/carry/payloadも保持する。
 highはpayloadの後、base carryの計算前に同じscratchを利用し、portal field 12/13へ2桁を
-再合成せずに搬送する。同じglobal訪問で復路用の14/15にも加算する。
-16ページ以下ではhighを12/14へ直接搬送する。小さいvalidity/carryはbyte搬送のままとし、
-base carryだけはfield 11へ置き、accessorで12/14の両方へ加算する。
+再合成せずに搬送する。復路用の14/15はcallerから搬送せず、page選択後に定数設定する。
+16ページ以下ではhighを12へ直接搬送する。小さいvalidity/carryはbyte搬送のままとし、
+base carryだけはfield 11へ置き、accessorで12へ加算する。
 loadのresumeでは、使い終えたpage headerの9、11..15でpayloadを直接分解し、元のportal fieldを消費してcallerへ届ける。
 anchor scratchへのbyte搬送を挟まず、ACTIVE・PC・Branchを保つ。
 accessor内ではslot byteを分解してNEXT_PCの3/4を2桁用に借り、page間もそのまま運ぶ。
@@ -366,14 +366,16 @@ page headerはframeと同じ16-cell contextだが、accessor内では次のよ�
 | 10 | page／payload countdownのbranch flag。各選択で消費して使い回す |
 | 11 | byte時はoffset high、nibble時はbaseのずれによるcarry |
 | 12..13 | 往路のpage low/high digit |
-| 14 | byte時はbase carry、次いで復路のpage low digit。nibble時はrequestから復路digitを設定 |
+| 14 | byte時はbase carry、次いで復路のpage low digit。page low選択先で定数設定 |
 | 15 | 復路のpage high digit |
 
 初回のテープ、および直前のresumeがbase pageのheaderを0にするため、requestでの再clearは不要。
 requestはaccessorとresumeのcodeを既知0のlaneへ加算し、caller temporaryから要求を
 移した後、そのpageへdispatcher contextを切り替える。callerの`ACTIVE`は1のままにする。
 
-byte時はoffset highのcountdownで選ばれた深さから往路・復路の4桁を定数設定する。
+byte時はoffset highのcountdownで選ばれた深さから往路の2桁を定数設定する。
+page highの選択先で復路highを定数設定し、page lowの選択ではそのhighだけを搬送して
+復路lowを選択先で定数設定する。消費した選択digitを複製して往路全体へ持ち回らない。
 nibble時はrequestの4桁を保持して使い、byteへの再合成・再分解はしない。
 各digitのcountdownで移動量を選び、16-page stride（4,352 cell）／1-page stride（272 cell）の
 整数倍だけ必要なfieldを一度で搬送する。digitの値だけ中間pageを順に進むloopは生成しない。
@@ -444,5 +446,7 @@ byte-PCは3/4のNextPcを維持し、slotは従来のheader8で渡す。予約�
 
 bank復路digit83/84は選択したbankのbase pageへ残し、pageの往復では搬送しない。
 page復路がbase pageへ到着してからbank復路が消費する。
+bankのhigh/low選択先で対応する復路digitを定数設定する。low選択で運ぶ帰路情報は
+highだけであり、bank split時に往路digitの複製を作る必要はない。
 shared wireのbit-PC＋nibble分解は消費済みpacket16..20をbyteごとの一時領域として借用し、
 next PC設定前に全て0へ戻す。保存resume PC66..81には触れない。

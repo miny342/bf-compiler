@@ -123,7 +123,7 @@ Rustのwide helperは処理後にordinary contextへ戻ってからunwindする�
 
 wide loweringのoffset3byteはowned temporaryである。最後の要求ではportalへ直接渡し、
 後続要素が残るときだけsnapshotを作る。span3も一要求なので元offsetを直接消費できる。
-nibble要求のpage往路/復路digitはportal入口でも保持し、unaligned baseのslot carryがある場合だけ
+nibble要求のpage往路digitはportal入口でも保持し、unaligned baseのslot carryがある場合だけ
 byteへ戻して補正する。bank境界で終わるscalar領域のvalidityはbank一つの比較で足りる。
 
 
@@ -135,3 +135,8 @@ byte-PCの3/4はNextPcなので、同じ最適化を適用せずheader8のbyte�
 
 bank復路digit83/84は選択したbankのbase pageに保持する。page往復には運ばない。
 page復路がそのbase pageへ戻った後にbank復路が消費するため、両phaseを混同しないこと。
+
+page/bankの復路digitは、往路の選択先でそのarmの既知定数として設定する。
+high選択の後は復路highだけをlow選択先まで搬送し、復路lowはlow選択先で設定する。
+callerとbyte分解は往路digitだけを作る。byte時の14はpage選択前のbase carryとしては使うが、
+accessorのcarry補正で消費済みにしてから復路lowへ再利用する。header幅と帰路の順序は不変。

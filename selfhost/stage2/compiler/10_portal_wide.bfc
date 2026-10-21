@@ -91,12 +91,10 @@ cell emit_wide_bank_split(cell position, cell value) {
     cell low = value; cell high;
     while (low >= 16) { low -= 16; high += 1; }
     position = emit_add_constant(position, WIDE_BANK_LOW, low);
-    position = emit_add_constant(position, WIDE_BANK_RETURN_LOW, low);
     position = emit_add_constant(position, WIDE_BANK_HIGH, high);
-    position = emit_add_constant(position, WIDE_BANK_RETURN_HIGH, high);
     return emit_loop_close(position, 10);
 }
-cell emit_wide_bank_case(cell position, cell counter, WideValue distance, cell kind, cell reverse) {
+cell emit_wide_bank_case(cell position, cell counter, WideValue distance, cell kind, cell reverse, cell value) {
     position = emit_loop_open(position, 10); compiler_output!('-');
     if (!wide_is_zero(distance)) {
         if (!reverse) {
@@ -106,9 +104,10 @@ cell emit_wide_bank_case(cell position, cell counter, WideValue distance, cell k
                 position = emit_portal_move_field(position, 4, distance, 0);
             } else { position = emit_portal_move_field(position, 8, distance, 0); }
             cell field = 12;
-            while (field <= 15) { position = emit_portal_move_field(position, field, distance, 0); field += 1; }
-            position = emit_portal_move_field(position, WIDE_BANK_RETURN_LOW, distance, 0);
-            position = emit_portal_move_field(position, WIDE_BANK_RETURN_HIGH, distance, 0);
+            while (field <= 13) { position = emit_portal_move_field(position, field, distance, 0); field += 1; }
+            if (counter == WIDE_BANK_LOW) {
+                position = emit_portal_move_field(position, WIDE_BANK_RETURN_HIGH, distance, 0);
+            }
             if (stage12_span_portals || !portal_is_load(kind)) { position = emit_portal_move_field(position, 7, distance, 0); }
             if (stage12_span_portals && !portal_is_load(kind)) {
                 field = portal_buffer_base();
@@ -127,26 +126,33 @@ cell emit_wide_bank_case(cell position, cell counter, WideValue distance, cell k
         if (reverse) { emit_repeat_wide('<', distance); } else { emit_repeat_wide('>', distance); }
         position = 0;
     }
+    // The selected arm already knows its consumed digit. Materialize the
+    // return digit at the destination instead of transporting a duplicate.
+    if (!reverse) {
+        cell target = WIDE_BANK_RETURN_LOW;
+        if (counter == WIDE_BANK_HIGH) { target = WIDE_BANK_RETURN_HIGH; }
+        position = emit_add_constant(position, target, value);
+    }
     return emit_loop_close(position, 10);
 }
 cell emit_wide_bank_level(cell position, cell counter, WideValue stride, WideValue distance,
-    cell remaining, cell kind, cell reverse) {
+    cell remaining, cell kind, cell reverse, cell value) {
     position = emit_loop_open(position, counter);
     if (remaining == 0) { position = emit_clear(position, counter); position = emit_clear(position, 10); }
     else {
         compiler_output!('-');
-        position = emit_wide_bank_level(position, counter, stride, wide_add(distance, stride), remaining - 1, kind, reverse);
+        position = emit_wide_bank_level(position, counter, stride, wide_add(distance, stride), remaining - 1, kind, reverse, value + 1);
     }
     position = emit_loop_close(position, counter);
-    return emit_wide_bank_case(position, counter, distance, kind, reverse);
+    return emit_wide_bank_case(position, counter, distance, kind, reverse, value);
 }
 cell emit_wide_bank_digit(cell position, cell counter, WideValue stride, cell kind, cell reverse, cell maximum) {
     position = emit_constant(position, 10, 1); WideValue distance;
-    return emit_wide_bank_level(position, counter, stride, distance, maximum, kind, reverse);
+    return emit_wide_bank_level(position, counter, stride, distance, maximum, kind, reverse, 0);
 }
 cell emit_wide_portal_accessor(cell position, cell kind) {
     position = emit_loop_open(position, 9); compiler_output!('-');
-    // Keep the caller's forward/reverse page digits. Only an unaligned-base
+    // Keep the caller's forward page digits. Only an unaligned-base
     // slot carry needs byte normalization; the common path never repacks them.
     if (NIBBLE_BF_TRANSFER) {
         position = emit_loop_open(position, 11); compiler_output!('-');
@@ -154,7 +160,6 @@ cell emit_wide_portal_accessor(cell position, cell kind) {
         position = emit_loop_open(position, 13); compiler_output!('-');
         position = emit_add_constant(position, 52, 16);
         position = emit_loop_close(position, 13);
-        position = emit_clear(position, 14); position = emit_clear(position, 15);
         // Bit-PC requests already carry slot digits in 3/4. Borrow zero
         // landing-window cells only inside this accessor, draining them here.
         position = emit_add_constant(position, 52, 1);

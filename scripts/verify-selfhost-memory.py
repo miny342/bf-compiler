@@ -115,6 +115,23 @@ def main():
         attribute(fixed) void put(cell b,cell p,cell s,cell v){g[b][p][s]=v;}
         cell rec(cell n){if(n){put(1,255,255,n);cell v=get(1,255,255);return v+rec(n-1);}return 0;}
         void main(){before=81;after=82;output(rec(5));output(before);output(after);}''', [b''])
+        # Store all addresses before reading them in reverse order, so wrong
+        # return digits cannot hide behind an immediate store/read pair.
+        # The prefix carries slot255 into the next physical page/bank.
+        rows = [(b,p,(b*17+p*37+127)%256) for b in [0,1,15,16,31] for p in range(256)]
+        digits_data = (b''.join(bytes([1,b,p,v]) for b,p,v in rows) +
+                       b''.join(bytes([2,b,p,0]) for b,p,v in reversed(rows)) + b'\0')
+        digits_expected = bytes(v for b,p,v in reversed(rows)) + bytes([81,82])
+        for shared in [False, True]:
+            setup = 'cell[3] probe;cell z;load(probe,trigger[z][z]);' if shared else ''
+            trigger = 'cell[3][256] trigger;' if shared else ''
+            check('wide-return-digits-' + str(int(shared)),
+                  '''struct S{cell prefix;cell[32][256][256] g;cell suffix;}S object;''' + trigger + '''
+                  void main(){object.prefix=81;object.suffix=82;''' + setup + '''
+                    cell mode=input();while(mode){cell b=input();cell p=input();cell v=input();
+                      if(mode==1){object.g[b][p][255]=v;}else{output(object.g[b][p][255]);}
+                      mode=input();}output(object.prefix);output(object.suffix);}''',
+                  [digits_data], expected_outputs=[digits_expected])
         check('wide-general-span', '''cell[2][256][256] g;
         void main(){cell b=input();cell p=input();cell s=input();cell[5] a;
           a[0]=1;a[1]=255;a[2]=0;a[3]=127;a[4]=254;store(g[b][p][s],a);

@@ -223,7 +223,6 @@ cell emit_wire_stage_digit(cell position, cell source, cell target, WideValue di
     position = emit_loop_open(position, source); compiler_output!('-');
     position = emit_wire_packet_to_global(position, distance);
     position = emit_add_constant(position, target, contribution);
-    if (target == 12 || target == 13) { position = emit_add_constant(position, target + 2, contribution); }
     position = emit_wire_global_to_packet(emit_move_to(position, 0), distance);
     return emit_loop_close(position, source);
 }

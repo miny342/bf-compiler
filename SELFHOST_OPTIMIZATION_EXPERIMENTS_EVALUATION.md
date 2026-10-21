@@ -673,3 +673,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-21: 24bit global実験内でbyte-aligned添字を最終laneへ直接lowerし、wide slotのnibbleをbit-PC header3/4へ直接搬送。自己入力RLE1107.13億→1074.57億（−2.941%、旧main比＋0.347%）、固定旧source−3.216%、native op−4.803%。小fixture RLE−9.598%／native中央値約−10.62%。4設定・全slot/direct/shared・wide fixed・16bit carry/zero unwind・CIR・固定点・clippy確認。main未統合。評価: optimize_logs/SELFHOST_WIDE_GLOBAL_ARRAY_TUNING_20261021.md。
 
 2026-10-21: 24bit global実験内でbit+nibble wireを16刻み分解へ変更、bank帰路digitのpage搬送と未使用accessor本体を省略。自己入力RLE1074.57億→1052.69億（−2.036%、旧main比−1.696%）、native op−17.121%、展開BF2.564→1.562GB（−39.101%）。動的rawは904.23兆（直前比＋0.714%、旧mainの5.370倍）で課題継続。全4設定・全byte/scratch・16bit PC・span mode・CIR・内部test・固定点・clippy確認、main未統合。評価: optimize_logs/SELFHOST_WIDE_RAW_TRANSPORT_EVALUATION_20261021.md。
+
+2026-10-21: 24bit global実験内でpage/bankの復路digit複製・往路搬送を廃し、選択済みarmが移動先で既知定数を設定。自己入力RLE1052.69億→1047.71億（−0.472%）、展開BF1.562→1.331GB（−14.798%）、native op−0.170%、同一旧source RLE−0.374%。4設定・全256page×5bankの逆順read/direct/shared・16bit PC・CIR・内部test・固定点・clippy確認、main未統合。評価: optimize_logs/SELFHOST_PORTAL_RETURN_CONSTANTS_EVALUATION_20261021.md。
