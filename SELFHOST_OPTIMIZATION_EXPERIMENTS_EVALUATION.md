@@ -677,3 +677,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-21: 24bit global実験内でpage/bankの復路digit複製・往路搬送を廃し、選択済みarmが移動先で既知定数を設定。自己入力RLE1052.69億→1047.71億（−0.472%）、展開BF1.562→1.331GB（−14.798%）、native op−0.170%、同一旧source RLE−0.374%。4設定・全256page×5bankの逆順read/direct/shared・16bit PC・CIR・内部test・固定点・clippy確認、main未統合。評価: optimize_logs/SELFHOST_PORTAL_RETURN_CONSTANTS_EVALUATION_20261021.md。
 
 2026-10-21: 24bit global実験内でbankの距離別selectorを二列flagの固定stride Scanへ置換、page/slotをbit搬送。自己入力の展開BF1.331→0.637GB（−52.113%）、RLE1047.71億→1071.24億（＋2.246%）、native op＋10.268%。旧main比は容量倍増のままBF−32.894%／RLE＋0.0368%。サイズ優先の指定で採用、全4設定・全256bank/零化/非0 sentinel・spanとfull-byte加減算・16bit PC・CIR・内部test・固定点・clippy確認、main未統合。評価: optimize_logs/SELFHOST_BANK_SCAN_EVALUATION_20261021.md。
+
+2026-10-21: 24bit global実験内でaccess対象が64bank以上なら、容量・base.lowのcarryに応じたbit分岐＋連続nibble slide搬送へ自動切替。64bank実配列の一様store/readはRLE−10.15〜−45.54%、90%bank0/1でも−1.00〜−17.43%。先頭16bankのみは最大＋10.70%、展開BF例＋21.46%を許容。32/63bankの生成BF・固定旧source RLEは不変、追加実装を含む自己入力RLE＋2.706%／BF＋0.077%。4設定・閾値/carry・16bit PC・内部test・固定点・fmt/clippy確認、main未統合。評価: optimize_logs/SELFHOST_BANK_SCAN_EVALUATION_20261021.md。

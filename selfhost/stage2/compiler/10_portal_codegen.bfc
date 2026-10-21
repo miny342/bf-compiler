@@ -70,6 +70,8 @@ void prepare_array_portals() {
     cell used_index;
     while (used_index < 8) { stage12_portal_used[used_index] = 0; used_index += 1; }
     stage12_wide_portals = 0;
+    stage12_bank_tree_maximum = 0;
+    stage12_bank_tree_bits = 0;
     stage12_span_portals = 0;
     first_portal_accessor = null_node();
     first_portal_wire = null_node();
@@ -83,6 +85,16 @@ void prepare_array_portals() {
                 stage12_portal_used[used] = 1;
                 if (ir_is_wide_array(node_tag(instruction))) {
                     stage12_wide_portals = 1;
+                    // A root header is page-aligned, while the array can
+                    // start partway through that page after another global.
+                    NodeId cells = node_c(instruction);
+                    WideValue last;
+                    last.low = cells.page; last.mid = cells.slot; last.high = cells.bank;
+                    last = wide_subtract(last, wide_from_cell(1));
+                    WideValue base = instruction_address(instruction);
+                    last = wide_add(last, wide_from_cell(base.low));
+                    cell maximum = last.high;
+                    if (maximum > stage12_bank_tree_maximum) { stage12_bank_tree_maximum = maximum; }
                 } else if (arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) != 0) { fail('W', 'B'); }
                 if (portal_is_span(node_tag(instruction))) {
                     stage12_span_portals = 1;
@@ -99,6 +111,14 @@ void prepare_array_portals() {
     }
     if (!stage12_portals) {
         return;
+    }
+    if (stage12_bank_tree_maximum >= WIDE_BANK_TREE_MINIMUM) {
+        stage12_bank_tree_bits = 1;
+        cell cutoff = 2;
+        while (stage12_bank_tree_bits < 8 && stage12_bank_tree_maximum >= cutoff) {
+            stage12_bank_tree_bits += 1;
+            cutoff += cutoff;
+        }
     }
     NodeId tail;
     cell kind = IR_ARRAY_LOAD;

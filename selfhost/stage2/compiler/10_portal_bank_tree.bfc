@@ -1,0 +1,161 @@
+// Wide accessors share this policy and the maximum bit width. Zero bits selects
+// the existing Scan protocol. Neither protocol reserves ordinary stack cells.
+cell stage12_bank_tree_maximum;
+cell stage12_bank_tree_bits;
+
+// A route packet consists of bank bits followed by metadata nibbles. At most
+// 8 + 4 index + 2 width + 6 buffer cells are needed. DATA=100 puts its sentinel
+// at or before120, inside the existing128-cell wide header. The page selector
+// leaves the bank bits at the selected bank's base until bank return.
+//
+// Byte split borrows zero80/bits81..88, after the incoming bank is consumed.
+// These overlap Scan controls, which are unused by this protocol. Join97 and
+// zero99 avoid both PC packets16..49 and their landing window50..66.
+cell emit_bank_tree_pack_byte(cell position, cell source, cell target) {
+    position = emit_loop_open(position, source);
+    position = emit_loop_open(position, source); compiler_output!('-');
+    position = emit_move_to(position, 81); output_str("[>]++[-<]");
+    position = emit_loop_close(80, source);
+    cell bit;
+    cell weight = 1;
+    while (bit < 8) {
+        cell destination = target;
+        if (bit >= 4) { destination += 1; }
+        position = emit_loop_open(position, 81 + bit); compiler_output!('-');
+        position = emit_add_constant(position, destination, weight);
+        position = emit_loop_close(position, 81 + bit);
+        bit += 1;
+        weight += weight;
+        if (bit == 4) { weight = 1; }
+    }
+    return emit_loop_close(position, source);
+}
+
+cell emit_bank_tree_unpack_byte(cell position, cell source, cell target) {
+    position = emit_transfer(position, source, target, 0);
+    position = emit_loop_open(position, source + 1); compiler_output!('-');
+    position = emit_add_constant(position, target, 16);
+    return emit_loop_close(position, source + 1);
+}
+
+cell emit_bank_tree_stage(
+    cell position, cell bit, WideValue distance, cell length, cell reverse
+) {
+    cell condition = WIDE_BANK_TREE_DATA + bit;
+    position = emit_loop_open(position, condition); compiler_output!('-');
+    // Every entry is <=15. Adding1 distinguishes data from the final255,
+    // whose increment ends the slide. Source and sentinel are drained.
+    position = emit_add_constant(position, WIDE_BANK_TREE_DATA + length, 255);
+    position = emit_move_to(position, WIDE_BANK_TREE_DATA);
+    output_str("+[-[-");
+    if (reverse) { emit_repeat_wide('<', distance); }
+    else { emit_repeat_wide('>', distance); }
+    compiler_output!('+');
+    if (reverse) { emit_repeat_wide('>', distance); }
+    else { emit_repeat_wide('<', distance); }
+    output_str("]>+]");
+    position = WIDE_BANK_TREE_DATA + length;
+    position = emit_move_to(position, WIDE_BANK_TREE_JOIN);
+    if (reverse) { emit_repeat_wide('<', distance); }
+    else { emit_repeat_wide('>', distance); }
+    position = WIDE_BANK_TREE_JOIN;
+    // The tested bit is zero in either branch at this join. Only the taken
+    // outward branch leaves a1 at JOIN, restoring the bit after the if.
+    // On return the bit is dead, so consume it instead of restoring it.
+    if (!reverse) { position = emit_add_constant(position, WIDE_BANK_TREE_JOIN, 1); }
+    position = emit_loop_close(position, condition);
+    if (!reverse) { position = emit_transfer(position, WIDE_BANK_TREE_JOIN, condition, 0); }
+    return position;
+}
+
+cell emit_bank_tree_stages(cell position, WideValue stride, cell length, cell reverse) {
+    cell step;
+    while (step < stage12_bank_tree_bits) {
+        cell bit = step;
+        if (!reverse) { bit = stage12_bank_tree_bits - 1 - step; }
+        WideValue distance = stride;
+        cell shift;
+        while (shift < bit) { distance = wide_add(distance, distance); shift += 1; }
+        position = emit_bank_tree_stage(position, bit, distance, length, reverse);
+        step += 1;
+    }
+    return position;
+}
+
+cell emit_bank_tree_out(cell position, WideValue stride, cell kind) {
+    // Bank0 stays in place, including all byte/nibble conversion work.
+    position = emit_loop_open(position, WIDE_BANK_BYTE);
+    position = emit_loop_open(position, WIDE_BANK_BYTE); compiler_output!('-');
+    position = emit_move_to(position, WIDE_BANK_TREE_DATA); output_str("[>]++[-<]");
+    position = emit_loop_close(WIDE_BANK_TREE_ZERO, WIDE_BANK_BYTE);
+    cell packet = WIDE_BANK_TREE_DATA + stage12_bank_tree_bits;
+    if (NIBBLE_BF_TRANSFER) {
+        position = emit_transfer(position, 3, packet, 0);
+        position = emit_transfer(position, 4, packet + 1, 0);
+    } else { position = emit_bank_tree_pack_byte(position, 8, packet); }
+    position = emit_transfer(position, 12, packet + 2, 0);
+    position = emit_transfer(position, 13, packet + 3, 0);
+    cell length = stage12_bank_tree_bits + 4;
+    if (stage12_span_portals || !portal_is_load(kind)) {
+        // Header7 is a width for span reads/writes, but a full byte for +=/-=.
+        position = emit_bank_tree_pack_byte(position, 7, packet + 4);
+        length = stage12_bank_tree_bits + 6;
+    }
+    if (stage12_span_portals && !portal_is_load(kind)) {
+        cell index;
+        while (index < 3) {
+            position = emit_bank_tree_pack_byte(position, portal_buffer_base() + index, packet + 6 + index + index);
+            index += 1;
+        }
+        length = stage12_bank_tree_bits + 12;
+    }
+    position = emit_bank_tree_stages(position, stride, length, 0);
+    if (NIBBLE_BF_TRANSFER) {
+        position = emit_transfer(position, packet, 3, 0);
+        position = emit_transfer(position, packet + 1, 4, 0);
+    } else { position = emit_bank_tree_unpack_byte(position, packet, 8); }
+    position = emit_transfer(position, packet + 2, 12, 0);
+    position = emit_transfer(position, packet + 3, 13, 0);
+    if (stage12_span_portals || !portal_is_load(kind)) {
+        position = emit_bank_tree_unpack_byte(position, packet + 4, 7);
+    }
+    if (stage12_span_portals && !portal_is_load(kind)) {
+        cell index;
+        while (index < 3) {
+            position = emit_bank_tree_unpack_byte(position, packet + 6 + index + index, portal_buffer_base() + index);
+            index += 1;
+        }
+    }
+    position = emit_add_constant(position, WIDE_BANK_IN_GUARD, 1);
+    return emit_loop_close(position, WIDE_BANK_BYTE);
+}
+
+cell emit_bank_tree_in(cell position, WideValue stride, cell kind) {
+    position = emit_loop_open(position, WIDE_BANK_IN_GUARD); compiler_output!('-');
+    cell packet = WIDE_BANK_TREE_DATA + stage12_bank_tree_bits;
+    cell length = stage12_bank_tree_bits;
+    if (portal_is_load(kind)) {
+        if (stage12_span_portals) {
+            cell index;
+            while (index < 3) {
+                position = emit_bank_tree_pack_byte(position, portal_buffer_base() + index, packet + index + index);
+                index += 1;
+            }
+            length = stage12_bank_tree_bits + 6;
+        } else {
+            position = emit_bank_tree_pack_byte(position, 7, packet);
+            length = stage12_bank_tree_bits + 2;
+        }
+    }
+    position = emit_bank_tree_stages(position, stride, length, 1);
+    if (portal_is_load(kind)) {
+        if (stage12_span_portals) {
+            cell index;
+            while (index < 3) {
+                position = emit_bank_tree_unpack_byte(position, packet + index + index, portal_buffer_base() + index);
+                index += 1;
+            }
+        } else { position = emit_bank_tree_unpack_byte(position, packet, 7); }
+    }
+    return emit_loop_close(position, WIDE_BANK_IN_GUARD);
+}

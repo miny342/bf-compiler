@@ -125,6 +125,50 @@ def main():
         attribute(fixed) void put(cell b,cell p,cell s,cell v){g[b][p][s]=v;}
         cell rec(cell n){if(n){put(1,255,255,n);cell v=get(1,255,255);return v+rec(n-1);}return 0;}
         void main(){before=81;after=82;output(rec(5));output(before);output(after);}''', [b''])
+        # The shared bank route switches at64 banks. Cover both sides and the
+        # next bit-width boundary, including spans across page/bank boundaries.
+        for banks in [63, 64, 65, 129]:
+            check('wide-bank-policy-' + str(banks),
+                  'cell head;cell[' + str(banks) + '''][256][256] g;cell tail;
+                  void main(){head=81;tail=82;while(input()){
+                    cell b=input();cell p=input();cell s=input();cell v=input();
+                    cell[3] a;a[0]=v;a[1]=v+1;a[2]=v+2;store(g[b][p][s],a);
+                    load(a,g[b][p][s]);output(a[0]);output(a[1]);output(a[2]);
+                    g[b][p][s]+=v;output(g[b][p][s]);g[b][p][s]-=v;output(g[b][p][s]);
+                    output(b);output(p);output(s);output(head);output(tail);}}''',
+                  [b''.join(bytes([1,b,p,s,v]) for b in [0,1,31,32,banks-2,banks-1]
+                            for p,s in [(0,0),(255,253),(255,255)] for v in [0,127,255]
+                            if b*65536+p*256+s+3<=banks*65536)+b'\0'])
+        check('wide-tree-scalar', '''cell[64][256][256] g;
+        attribute(fixed) cell get(cell b,cell p,cell s){return g[b][p][s];}
+        void main(){while(input()){cell b=input();cell s=input();cell v=input();
+          g[b][255][s]=v;output(get(b,255,s));g[b][255][s]+=1;
+          output(g[b][255][s]);g[b][255][s]-=1;output(g[b][255][s]);}}''',
+              [b''.join(bytes([1,b,s,v]) for b in [0,1,31,32,63]
+                        for s in [0,255] for v in [0,1,127,255])+b'\0'])
+        # A prefix carries the last logical element into bank64. Capacity must
+        # include that extra bank rather than infer six bits from the array.
+        check('wide-tree-prefix', '''struct S{cell prefix;cell[64][256][256] g;cell suffix;}S object;
+        void main(){object.prefix=81;object.suffix=82;cell b=input();cell s=input();
+          object.g[b][255][s]=255;output(object.g[b][255][s]);
+          object.g[b][255][s]+=1;output(object.g[b][255][s]);
+          output(object.prefix);output(object.suffix);}''',
+              [bytes([b,s]) for b in [0,31,32,63] for s in [0,254,255]])
+        check('wide-tree-global-base', '''cell[2][129] pad;cell[64][256][256] g;
+        void main(){pad[0][0]=71;pad[1][128]=72;cell b=input();cell s=input();
+          g[b][255][s]=255;output(g[b][255][s]);g[b][255][s]+=1;output(g[b][255][s]);
+          output(pad[0][0]);output(pad[1][128]);}''',
+              [bytes([b,s]) for b in [0,31,32,63] for s in [0,253,254,255]])
+        invalid_tree_rows = [(63,255,255),(64,0,0),(255,255,255),(64,255,255)]
+        check('wide-tree-invalid-reuse', '''cell head;cell[64][256][256] g;cell tail;
+        void main(){head=71;tail=72;while(input()){cell b=input();cell p=input();cell s=input();
+          cell[3] a;a[0]=255;a[1]=255;a[2]=255;store(g[b][p][s],a);
+          load(a,g[b][p][s]);output(a[0]);output(a[1]);output(a[2]);
+          g[0][0][0]=7;output(g[0][0][0]);g[b][p][s]=9;output(g[b][p][s]);
+          output(head);output(tail);}}''',
+              [b''.join(bytes([1,*row]) for row in invalid_tree_rows)+b'\0'],
+              expected_outputs=[b''.join(bytes([0,0,0,7,9 if b==63 else 0,71,72])
+                                        for b,p,s in invalid_tree_rows)])
         # Store all addresses before reading them in reverse order, so wrong
         # return digits cannot hide behind an immediate store/read pair.
         # The prefix carries slot255 into the next physical page/bank.

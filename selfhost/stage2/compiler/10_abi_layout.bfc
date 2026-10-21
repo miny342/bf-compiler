@@ -57,3 +57,12 @@ const cell WIDE_BANK_OUT_GUARD = 85;
 const cell WIDE_BANK_IN_GUARD = 86;
 // The bank transport borrows zero guard88 / bits89..96 / overflow97.
 // Byte conversion and every bit transfer drain this scratch before dispatch.
+
+// Large bank regions use a shared binary route instead of building Scan flags.
+// The choice is program-wide because wide accessors are shared. Benchmarking
+// uniform and 90%-bank0/1 requests favored the tree at 64 banks; smaller regions
+// retain Scan. Only capacities of actually accessed regions participate.
+const cell WIDE_BANK_TREE_MINIMUM = 63;
+const cell WIDE_BANK_TREE_JOIN = 97;
+const cell WIDE_BANK_TREE_ZERO = 99;
+const cell WIDE_BANK_TREE_DATA = 100;

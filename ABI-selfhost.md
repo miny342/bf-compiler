@@ -428,8 +428,9 @@ large globalは添字のbankを追加し、bank→page→payloadを順に選ぶ�
 region内の場合だけ処理する。page/bank境界をまたぐときも通常のspanを使う。
 
 wideを含むprogramのpage headerは128cell、3cell bufferが必要なら131cell。
-0..15とPC packetは従来用途を維持する。bank byte80を消費して、bank baseごとの
-Scan flag81/82を設定する。83/84の旧復路digitは使用しない。
+0..15とPC packetは従来用途を維持する。bank byte80を消費し、通常はbank baseごとの
+Scan flag81/82を設定する。64bank以上を含むaccess対象がある場合は後述のbit経路を使う。
+83/84の旧復路digitは使用しない。
 entry packetのzero window50..66は保持する。shared wireはindex bankを84、high digitを88に
 置く（wireとpage headerは別座標）。通常activationの予約は増やさない。
 byte/bit dispatcherとnibble OFF/ONを同じ契約で扱う。小さいglobal/localのoffset幅は変えない。
@@ -445,7 +446,7 @@ page digitと同様、accessorでの再分解を省く。unaligned baseのcarry�
 一時値に使うが、dispatch入口とexitでは0にする。bank/page移動は3/4を搬送し、payload selectorが消費する。
 byte-PCは3/4のNextPcを維持し、slotは従来のheader8で渡す。予約幅と公開CIRは変えない。
 
-bankをBとすると、forward flag81はbank `[0,B)`、backward flag82はbank `(0,B]`に1を置く。
+Scan経路では、bankをBとするとforward flag81はbank `[0,B)`、backward flag82はbank `(0,B]`に1を置く。
 forward ScanはBの0で、backward Scanはrootの0で止まる。一つ先のbankへは進まない。
 rootの往路guard85を消費して要求を選択bankへ直接運び、選択bankの復路guard86を立てる。
 bank0では両guardが0のままで、同じcell間のtransferを実行しない。
@@ -458,3 +459,16 @@ bank間のpage/slot添字は、header88をzero guard、89..96をbit、97をoverf
 無効requestはbank byteだけをcleanupし、Scanを開始しない。header幅と通常frame幅は不変。
 shared wireのbit-PC＋nibble分解は消費済みpacket16..20をbyteごとの一時領域として借用し、
 next PC設定前に全て0へ戻す。保存resume PC66..81には触れない。
+
+`prepare_array_portals`はaccess対象のregionごとに、`cells - 1 + base.low`の上位byteを調べる。
+page-alignedなportal rootに対する最大bankであり、前のglobalによる先頭のずれも含む。
+最大bankが63以上なら、program共通のwide accessorをbit分岐へ切り替える。
+最大bankに必要なbit数（1..8）だけ発行する。宣言のみでaccessしない配列は選択に影響しない。
+
+bit経路はflag列を作らず、bank bitsと要求metadataの連続packetを`2^i bank`ずつ移す。
+往路はbitを保持し、復路は不要になったbitを消費する。長距離transferはpacket全体のslideで共有する。
+bank bitsは100から、metadata nibbleはその直後に置き、最大20cell＋sentinelまで。
+join97、zero99、byte分解用zero80／bits81..88は一時的に借り、dispatch前に消費する。
+通常のPC、header幅、frame、page/payload選択は変更しない。bank0は分解・搬送を省く。
+この経路のpacketはnibble flagにかかわらずnibbleを使う。容量だけでの選択なので、
+大きな配列の先頭だけを使う場合に速くなる保証はない。

@@ -74,6 +74,19 @@ def main():
         assert actual == bytes((1,0,0,0,0,1,0,0,8)), actual
         print("Span-only narrow/wide accessor usage and dense reservation passed", flush=True)
 
+        # Selection uses the accessed extent, including an unaligned global
+        # base. The last case reaches bank64 despite the array having64 banks.
+        for banks, pad, maximum, bits in [(32,False,31,0),(63,False,62,0),
+                                         (64,False,63,6),(65,False,64,7),
+                                         (64,True,64,7)]:
+            fixture = ("cell[2][129] pad;" if pad else "")
+            fixture += "cell[" + str(banks) + "][256][256] g;void main(){cell b=input();cell s=input();output(g[b][255][s]);}"
+            actual = build("bank-policy", """parse_ast_program();expand_ast_macros();analyze_ast_program();
+                lower_ast_program();prepare_array_portals();
+                output(stage12_bank_tree_maximum);output(stage12_bank_tree_bits);""", fixture.encode())
+            assert actual == bytes([maximum,bits]), (banks,pad,actual)
+        print("Bank routing threshold, width and unaligned global base passed",flush=True)
+
         ids = list(range(256)) + [(n << 8) | 255 for n in range(256)]
         data = b"".join(value.to_bytes(2, "little") for value in ids)
         bf = build("constants", """output_str("@BFCRLE2;");stage8_pc_bits=16;
@@ -177,10 +190,10 @@ def main():
         # An unaligned base carries slot255/page255 into the next bank.
         # Slot digits in 3/4 must survive the temporary 53/54 carry work, and
         # those temporary cells must be zero before 16-bit dispatch unwinds.
-        for shared in [False, True]:
+        for banks, shared in [(2,False),(2,True),(64,False),(64,True)]:
             trigger = "cell[3][256] trigger;" if shared else ""
             setup = "cell[3] probe;cell z;load(probe,trigger[z][z]);" if shared else ""
-            fixture = "cell before;cell[2][256][256] data;cell after;" + trigger + """
+            fixture = "cell before;cell[" + str(banks) + "][256][256] data;cell after;" + trigger + """
                 void main(){before=81;after=82;""" + setup + """
                     cell b=input();cell p=input();cell s=input();
                     data[b][p][s]=127;output(data[b][p][s]);
@@ -193,7 +206,7 @@ def main():
                     id=continuation_dispatch_id(c);}
                 configure_dispatch_layout();output_str("@BFCRLE2;@BFCDBG2;@ENDDBG;");
                 cell position=emit_continuation_program(0);""",fixture.encode())
-            check("wide-portal16",bf,bytes([1,255,255]),bytes([127,128,127,81,82]))
+            check("wide-portal16",bf,bytes([banks-1,255,255]),bytes([127,128,127,81,82]))
         print("16-bit wide portal preserves slot digits, bank carry and landing-window zeros",flush=True)
 
         # The block splitter borrows packet16..20 after the current PC is
