@@ -26,9 +26,8 @@ cell is_hex_digit(cell value) {
 }
 
 cell is_name_start(cell value) {
-    return (value >= 'a' && value <= 'z')
-        || (value >= 'A' && value <= 'Z')
-        || value == '_';
+    // Cell subtraction wraps: only each 26-byte ASCII interval maps below 26.
+    return value - 'a' < 26 || value - 'A' < 26 || value == '_';
 }
 
 cell is_name_continue(cell value) {

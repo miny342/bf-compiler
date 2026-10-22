@@ -7,4 +7,17 @@ void test_common() {
         && hex_digit_value('a') == 10
         && hex_digit_value('F') == 15, 'd');
     expect_test(times_ten(25) == 250 && times_sixteen(15) == 240, 'e');
+
+    // Exhaust the byte domain, including wraparound below 'A' and 'a'.
+    cell value;
+    cell again = 1;
+    while (again) {
+        cell digit = value >= '0' && value <= '9';
+        cell name = (value >= 'A' && value <= 'Z')
+            || (value >= 'a' && value <= 'z') || value == '_';
+        expect_test(is_name_start(value) == name, 'N');
+        expect_test(is_name_continue(value) == (name || digit), 'O');
+        value += 1;
+        again = value != 0;
+    }
 }

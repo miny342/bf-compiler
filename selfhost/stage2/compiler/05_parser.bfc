@@ -307,7 +307,7 @@ cell parse_statement(cell position) {
 
 cell compile_program_stage4(cell position) {
     control_depth = 0;
-    read_character();
+    read_character!(current_char);
     next_token();
 
     if (token_kind != TokenKind::Identifier || !token_is_void()) {

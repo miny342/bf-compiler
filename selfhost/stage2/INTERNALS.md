@@ -19,6 +19,18 @@
 `main`／`compressed`／`profile`は出力形式、`cir`は公開CIR、`test`は旧parserも含む内部回帰用。
 ファイルの単純な全結合は選択実装が重複するため使わない。
 
+## lexerの先読み状態
+
+`read_character!(place)`はentryで定義する入力macroで、読み取ったbyteを指定placeへ置く。
+productionは直接`input()`し、内部testは同じinterfaceでfixtureの次byteを返す。
+macro側は共有`current_char`の更新を前提にしない。
+
+`skip_trivia`と`read_name`はlocalの文字を進め、終了時にだけ`current_char`へ公開する。
+識別子の長さもlocalで数え、完成時に`token_length`へ置く。途中で呼ぶ分類関数は
+引数だけを使い、共有lookaheadや長さを観測しない。新しいhookや診断でその状態を
+読む場合は、localを引数で渡すか、呼ぶ前に共有状態へ反映する必要がある。
+number／string／escapeは従来どおり共有lookaheadを使う。
+
 ## 三種類の座標を混同しない
 
 | 座標 | 定義場所 | 意味 |

@@ -1011,7 +1011,7 @@ void parse_ast_top_level_item() {
 void parse_ast_program() {
     parser_has_fixed = 0;
     reset_ast_arena();
-    read_character();
+    read_character!(current_char);
     next_token();
     while (token_kind != TokenKind::Eof) {
         parse_ast_top_level_item();
