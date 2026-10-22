@@ -5,6 +5,14 @@
 
 const cell MAX_NAME = 64;
 
+// Experimental target: 256 KiB stack grows left from a fixed anchor.
+// Direction constants are selected by concat; ordinary cell order stays +.
+const cell LEFT_STACK = 0;
+const cell STACK_NEXT = '>';
+const cell STACK_PREVIOUS = '<';
+const cell LEFT_STACK_CELLS_MID = 0;
+const cell LEFT_STACK_CELLS_HIGH = 4;
+
 enum TokenKind {
     Eof,
     Identifier,

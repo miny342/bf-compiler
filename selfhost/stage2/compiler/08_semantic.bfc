@@ -197,7 +197,7 @@ void layout_global_group(cell group) {
         NodeId global = first_global;
         while (!node_is_null(global)) {
             if (global_matches_layout_group(global, group)
-                && !global_is_hot_token_buffer(global)) {
+                && global_is_hot_token_buffer(global) == LEFT_STACK) {
                 set_global_base(global, stage7_static_cells);
                 stage7_static_cells = wide_add(
                     stage7_static_cells, global_cells(global)
@@ -208,7 +208,7 @@ void layout_global_group(cell group) {
         global = first_global;
         while (!node_is_null(global)) {
             if (global_matches_layout_group(global, group)
-                && global_is_hot_token_buffer(global)) {
+                && global_is_hot_token_buffer(global) != LEFT_STACK) {
                 set_global_base(global, stage7_static_cells);
                 stage7_static_cells = wide_add(
                     stage7_static_cells, global_cells(global)
@@ -1182,7 +1182,7 @@ void collect_file_declarations() {
         if (type_is_aggregate(ty)) {
             layout_tag = GLOBAL_LAYOUT_LARGE;
             if (cells.mid == 0 && cells.high == 0) {
-                if (cells.low <= 16) {
+                if (cells.low <= 16 || LEFT_STACK) {
                     layout_tag = GLOBAL_LAYOUT_SMALL;
                 } else if (cells.low == MAX_NAME) {
                     layout_tag = GLOBAL_LAYOUT_TOKEN_BUFFER;
@@ -1194,11 +1194,18 @@ void collect_file_declarations() {
         global = node_next(global);
     }
 
-    // Keep large regions at the low-address end, then put small aggregates
-    // and scalars next to the stack anchor.
-    layout_global_group(0);
-    layout_global_group(1);
-    layout_global_group(2);
+    // The left stack's common root is at the low-address end. Keep every
+    // inline-selected (<256 cell) global before large portal-backed regions.
+    // The original target instead puts its small objects at the high end.
+    if (LEFT_STACK) {
+        layout_global_group(2);
+        layout_global_group(1);
+        layout_global_group(0);
+    } else {
+        layout_global_group(0);
+        layout_global_group(1);
+        layout_global_group(2);
+    }
 
     main_function = null_node();
     NodeId function = first_function;

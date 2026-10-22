@@ -68,13 +68,13 @@ void prepare_portal_wires() {
 // classification is added. The ordinary activation size never changes here.
 cell emit_wire_enter(cell position) {
     position = emit_move_to(position, 0);
-    emit_repeat_character('>', stage8_frame_cells);
+    emit_repeat_character(STACK_NEXT, stage8_frame_cells);
     set_dispatch_context!(0);
     return 0;
 }
 cell emit_wire_leave(cell position) {
     position = emit_raw_move(position, 0);
-    emit_repeat_character('<', stage8_frame_cells);
+    emit_repeat_character(STACK_PREVIOUS, stage8_frame_cells);
     set_dispatch_context!(1);
     return 0;
 }
@@ -84,11 +84,19 @@ cell emit_wire_argument(cell position, cell source, cell target) {
     if (scratch) { offset = target - source; }
     else { offset = stage8_frame_cells - dispatch_persistent_offset(source); }
     position = emit_loop_open(position, source); compiler_output!('-');
-    emit_repeat_character('>', offset);
-    if (!scratch) { emit_repeat_character('>', target); }
+    if (LEFT_STACK && !scratch) {
+        emit_forward_frame_move!(dispatch_persistent_offset(source), target, stage8_frame_cells);
+    } else {
+        emit_repeat_character('>', offset);
+        if (!scratch) { emit_repeat_character('>', target); }
+    }
     compiler_output!('+');
-    if (!scratch) { emit_repeat_character('<', target); }
-    emit_repeat_character('<', offset);
+    if (LEFT_STACK && !scratch) {
+        emit_backward_frame_move!(target, dispatch_persistent_offset(source), stage8_frame_cells);
+    } else {
+        if (!scratch) { emit_repeat_character('<', target); }
+        emit_repeat_character('<', offset);
+    }
     return emit_loop_close(source, source);
 }
 // Consume a byte in packet16. A complete 16-step descent exits on zero
@@ -150,13 +158,13 @@ cell emit_wire_collect(cell position, cell source, cell target) {
     cell offset = stage8_frame_cells - dispatch_persistent_offset(target);
     // Begin and end at the result local, without detouring through frame 0.
     position = emit_clear(position, target);
-    emit_repeat_character('>', offset); emit_repeat_character('>', source);
+    emit_forward_frame_move!(dispatch_persistent_offset(target), source, stage8_frame_cells);
     compiler_output!('['); compiler_output!('-');
-    emit_repeat_character('<', source); emit_repeat_character('<', offset);
+    emit_backward_frame_move!(source, dispatch_persistent_offset(target), stage8_frame_cells);
     compiler_output!('+');
-    emit_repeat_character('>', offset); emit_repeat_character('>', source);
+    emit_forward_frame_move!(dispatch_persistent_offset(target), source, stage8_frame_cells);
     compiler_output!(']');
-    emit_repeat_character('<', source); emit_repeat_character('<', offset);
+    emit_backward_frame_move!(source, dispatch_persistent_offset(target), stage8_frame_cells);
     return target;
 }
 
@@ -190,7 +198,7 @@ cell emit_wire_request(cell position, NodeId continuation) {
             physical_frame_slot(arena_read(instruction, ARRAY_IR_FIELD_OFFSET_BANK)), WIRE_INDEX_BANK, 1);
     }
     cell pages = arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID);
-    cell split = ir_is_wide_array(kind) || pages > 16 || (pages == 16 && arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW) != 0);
+    cell split = ir_is_wide_array(kind) || (LEFT_STACK && stage12_wide_portals) || pages > 16 || (pages == 16 && arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW) != 0);
     position = emit_wire_argument_byte(position, high, WIRE_INDEX_HIGH, split);
     position = emit_wire_argument_byte(position, low, WIRE_INDEX_LOW, 1);
     position = emit_clear(position, 3); position = emit_clear(position, 4);
@@ -207,15 +215,15 @@ cell emit_wire_request(cell position, NodeId continuation) {
 // packet and anchor; returning to the packet does not visit the caller head.
 cell emit_wire_packet_to_global(cell position, WideValue distance) {
     position = emit_raw_move(position, 0);
-    emit_repeat_character('<', stage8_frame_cells);
-    compiler_output!('['); emit_repeat_character('<', stage8_frame_cells); compiler_output!(']');
+    emit_repeat_character(STACK_PREVIOUS, stage8_frame_cells);
+    compiler_output!('['); emit_repeat_character(STACK_PREVIOUS, stage8_frame_cells); compiler_output!(']');
     set_dispatch_context!(0);
     return emit_anchor_to_global_distance(0, distance);
 }
 cell emit_wire_global_to_packet(cell position, WideValue distance) {
     position = emit_global_to_anchor_distance(position, distance);
-    emit_repeat_character('>', stage8_frame_cells);
-    compiler_output!('['); emit_repeat_character('>', stage8_frame_cells); compiler_output!(']');
+    emit_repeat_character(STACK_NEXT, stage8_frame_cells);
+    compiler_output!('['); emit_repeat_character(STACK_NEXT, stage8_frame_cells); compiler_output!(']');
     set_dispatch_context!(0);
     return 0;
 }
@@ -237,7 +245,7 @@ cell emit_wire_body(cell position, NodeId continuation) {
     WideValue distance = portal_origin_distance(prototype);
     cell kind = node_value(continuation);
     NodeId accessor = first_portal_accessor;
-    if (ir_is_wide_array(kind)) { cell skip = 4; while (skip) { accessor = node_next(accessor); skip -= 1; } }
+    if (ir_is_wide_array(kind) || (LEFT_STACK && stage12_wide_portals)) { cell skip = 4; while (skip) { accessor = node_next(accessor); skip -= 1; } }
     if (!portal_is_load(kind)) { accessor = node_next(accessor); }
     position = emit_wire_enter(position);
     position = emit_wire_packet_to_global(position, distance);
@@ -266,11 +274,12 @@ cell emit_wire_body(cell position, NodeId continuation) {
     target = 14;
     if (NIBBLE_BF_TRANSFER) { target = 11; }
     position = emit_wire_stage_digit(position, WIRE_INDEX_CARRY, target, distance, 1);
-    if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && ir_is_wide_array(kind)) {
+    if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && (ir_is_wide_array(kind) || (LEFT_STACK && stage12_wide_portals))) {
         position = emit_wire_stage_digit(position, WIRE_INDEX_LOW, 3, distance, 1);
         position = emit_wire_stage_digit(position, WIRE_INDEX_LOW + WIRE_DIGIT_HIGH_OFFSET, 4, distance, 1);
     } else { position = emit_wire_stage_byte(position, WIRE_INDEX_LOW, 8, distance); }
-    return emit_wire_packet_to_global(position, distance);
+    position = emit_wire_packet_to_global(position, distance);
+    return emit_portal_pool_base(position, prototype);
 }
 
 cell emit_wire_return(cell position, NodeId continuation) {

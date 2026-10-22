@@ -484,3 +484,41 @@ bank indexも同じcountdown分解を使い、選択済みbit幅に収まる有�
 通常のPC、header幅、frame、page/payload選択は変更しない。bank0は分解・搬送を省く。
 この経路のpacketはnibble flagにかかわらずnibbleを使う。容量だけでの選択なので、
 大きな配列の先頭だけを使う場合に速くなる保証はない。
+
+## 実験的な有限・左向きstackと共通global root
+
+`concat-stage2-compiler.sh --enable-left-stack`で選択する既定OFFのtarget。
+同時にbit-PCを選択する。`--stack-kib=N`で1〜16383 KiBを指定でき、省略時は256 KiB。
+Rust製backend自体の配置は変えない。生成BFの実行には予約容量とglobal領域を収容できるテープが必要。
+
+```text
+0 ... free frontier | persistent activations ← | anchor A | scratch | common root | global pages →
+A = N * 1024
+root persistent head = A - W
+callee head = caller head - W
+ordinary frontier head = current head - W
+```
+
+frame内のoffsetは右向きのまま。call/return、引数・outbox搬送、anchor Scan、dispatcherが
+ordinary bodyへ出入りする移動だけを反転する。global portalのPC packetは従来の右向きoffsetを保つ。
+一時packetの正offsetをpersistent frameへ重ねないため、Wは既存算出値と96の大きい方とする。
+通常activationのlocal/outbox容量上限は変更しない。stackの下側には他領域を置かず、容量超過は
+テープ左端超過で停止する。実行ごとの明示的なstack上限比較は生成しない。
+
+anchor右7..13をnibble scratchに使い、16以降に固定context領域とglobal page領域を置く。
+固定contextには左側のprivate frontierを追加し、返値bufferは従来通りcontextの右側へ分離する。
+動的stackへ戻るScanと固定context間の直接搬送は同じ距離helperを使う。
+
+globalはscalar、255セル以下のaggregate、大きなaggregateの順でlogical baseを割り当てる。
+小さいaggregateは逆宣言順、大きいaggregateは宣言順。initializerの実行順序は宣言順のまま。
+小さい配列を巨大arenaの後ろへ置くと、inline selectorの各caseで大きな移動を発行するため、
+入口側へまとめる。payloadは従来のpage構造でpackingし、globalごとの列には分けない。
+
+共有portalは配列ごとのbase pageへ移動せず、全要求をanchor近傍のpage0 rootへ送る。
+配列のbaseのlow byteはcallerで、mid/highは共有wireまたは要求のroot到着時に加える。
+carryとpage digit再構成の一時値52..56はdispatch前に消費し、liveなvalidity9には復元しない。
+global全体がbank0を超える場合はnarrow regionも共通wide accessorへ送り、bank選択幅は
+全globalの最終logical addressで決める。bank0だけならbank移動命令を生成しない。
+
+公開CIRは論理配置を出し、Rust consumerは自身のABIで実行する。左向きstackの容量や
+物理配置をCIRへ追加していない。このtargetは新しいheap型・pointer・allocation intrinsicを導入しない。

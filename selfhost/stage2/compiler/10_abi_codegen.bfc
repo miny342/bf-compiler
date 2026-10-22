@@ -178,52 +178,52 @@ cell emit_frame_less(cell position, cell left, cell right, cell result) {
 
 cell emit_next_context(cell position, cell frame_cells) {
     position = emit_move_to(position, 0);
-    emit_repeat_character('>', frame_cells);
+    emit_repeat_character(STACK_NEXT, frame_cells);
     return 0;
 }
 
 cell emit_previous_context(cell position, cell frame_cells) {
     position = emit_move_to(position, 0);
-    emit_repeat_character('<', frame_cells);
+    emit_repeat_character(STACK_PREVIOUS, frame_cells);
     return 0;
 }
 
-// Every allocated activation keeps FRAME_ACTIVE=1.  One zero anchor sits one
-// frame stride to the left of the root, so a scan reaches static storage from
-// any recursion depth without materializing a pointer in a language cell.
+// Every allocated activation keeps FRAME_ACTIVE=1. A zero anchor sits one
+// caller stride from the root. STACK_PREVIOUS scans toward it, including in
+// the finite left-growing target, without materializing a runtime pointer.
 cell emit_current_to_anchor(cell position, cell frame_cells) {
     if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)) {
         position = emit_move_to(position, 0);
-        emit_repeat_wide('>', stage8_current_fixed);
+        emit_repeat_wide(STACK_NEXT, stage8_current_fixed);
         return 0;
     }
     position = emit_move_to(position, FRAME_ACTIVE);
     compiler_output!('[');
-    emit_repeat_character('<', frame_cells);
+    emit_repeat_character(STACK_PREVIOUS, frame_cells);
     compiler_output!(']');
     return 0;
 }
 
 cell emit_anchor_to_current(cell position, cell frame_cells) {
     if (parser_has_fixed && !wide_is_zero(stage8_current_fixed)) {
-        emit_repeat_wide('<', stage8_current_fixed);
+        emit_repeat_wide(STACK_PREVIOUS, stage8_current_fixed);
         return 0;
     }
-    emit_repeat_character('>', frame_cells);
+    emit_repeat_character(STACK_NEXT, frame_cells);
     compiler_output!('[');
-    emit_repeat_character('>', frame_cells);
+    emit_repeat_character(STACK_NEXT, frame_cells);
     compiler_output!(']');
-    emit_repeat_character('<', frame_cells);
+    emit_repeat_character(STACK_PREVIOUS, frame_cells);
     return 0;
 }
 
 cell emit_anchor_to_global_distance(cell position, WideValue distance) {
-    emit_repeat_wide('<', distance);
+    emit_repeat_wide(STACK_PREVIOUS, distance);
     return 0;
 }
 
 cell emit_global_to_anchor_distance(cell position, WideValue distance) {
-    emit_repeat_wide('>', distance);
+    emit_repeat_wide(STACK_NEXT, distance);
     return 0;
 }
 
@@ -495,12 +495,22 @@ cell emit_transfer_to_global(
 // Both endpoints lie in persistent data, and frame width is known. Keep
 // each cross-frame jump in one direction instead of visiting both heads.
 macro emit_forward_frame_move(source, destination, width) {
-    emit_repeat_character('>', width - source);
-    emit_repeat_character('>', destination);
+    if (LEFT_STACK) {
+        emit_repeat_character('<', source);
+        emit_repeat_character('<', width - destination);
+    } else {
+        emit_repeat_character('>', width - source);
+        emit_repeat_character('>', destination);
+    }
 }
 macro emit_backward_frame_move(source, destination, width) {
-    emit_repeat_character('<', source);
-    emit_repeat_character('<', width - destination);
+    if (LEFT_STACK) {
+        emit_repeat_character('>', width - source);
+        emit_repeat_character('>', destination);
+    } else {
+        emit_repeat_character('<', source);
+        emit_repeat_character('<', width - destination);
+    }
 }
 
 cell emit_transfer_to_next_context(

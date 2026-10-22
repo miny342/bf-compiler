@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Exercise finite left stacks, shared global roots, fixed contexts and overflow."""
+import argparse
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RLE = ['--disable-clear', '--disable-scan', '--disable-transfer',
+       '--disable-countdown', '--disable-compare', '--disable-remote-transfer']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compiler', required=True, type=Path)
+    parser.add_argument('--interpreter', required=True, type=Path)
+    parser.add_argument('--selfhost-compiler', required=True, type=Path)
+    parser.add_argument('--cir-compiler', type=Path,
+                        help='optional BF compiler emitting public CIR')
+    args = parser.parse_args()
+    compiler = str(args.compiler.resolve())
+    interp = [str(args.interpreter.resolve()), '--unlimited-tape', '--no-progress']
+    calls = runpy.run_path(str(ROOT / 'scripts/verify-selfhost-call-moves.py'))
+    (ROOT / 'tmp').mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix='selfhost-left-stack-', dir=ROOT / 'tmp'))
+
+    def run(cmd, data=b''):
+        r = subprocess.run(cmd, input=data, capture_output=True, cwd=ROOT, timeout=180)
+        assert r.returncode == 0, (cmd, r.stderr[-2000:])
+        return r
+
+    def generate(name, source):
+        bf = run([*interp, str(args.selfhost_compiler.resolve())], source.encode()).stdout
+        assert bf.startswith(b'@BFCRLE2;') and b'BFC_STAGE12_ERROR' not in bf, (name, bf[-200:])
+        path = work / (name + '.bf'); path.write_bytes(bf)
+        return path
+
+    cases = [
+        ('calls', calls['PROGRAM'], [(calls['fixture'](range(256)))]),
+        ('pool-bases', '''cell[2][129] pad;cell[2][256][256] a;
+            cell[2][256][256] b;cell[3][256] c;cell before;cell after;
+            void main(){before=71;after=72;pad[0][0]=73;pad[1][128]=74;
+              while(input()){cell bank=input();cell page=input();cell slot=input();cell v=input();
+                a[bank][page][slot]=v;b[bank][page][slot]=v+1;
+                output(a[bank][page][slot]);output(b[bank][page][slot]);
+                a[bank][page][slot]+=v;b[bank][page][slot]-=v;
+                output(a[bank][page][slot]);output(b[bank][page][slot]);
+                cell[3] t;t[0]=v;t[1]=v+1;t[2]=v+2;
+                store(c[0][slot],t);load(t,c[0][slot]);output(t[0]);output(t[1]);output(t[2]);
+                output(before);output(after);output(pad[0][0]);output(pad[1][128]);}}
+            ''', [(b''.join(bytes((1,b,p,s,v)) for b in [0,1] for p in [0,1,255]
+                            for s in [0,254,255] for v in [0,1,127,255])+b'\0', None)]),
+        ('fixed-main', '''cell g=7;attribute(fixed) cell child(cell a){cell dirty;dirty+=a;return dirty+g;}
+            attribute(fixed) void main(){cell a=input();output(child(a));output(child(1));}''',
+         [(bytes([n]), None) for n in [0,1,127,255]]),
+        ('fixed-joins', '''cell g;attribute(fixed) void leaf(cell a){g+=a;}
+            attribute(fixed) void maybe(cell a){if(a){g+=1;}else{leaf(2);}}
+            void main(){maybe(1);maybe(0);output(g);cell i;while(i<3){if(i==1){leaf(i);}i+=1;}output(g);}''', [(b'', None)]),
+        ('fixed-recursive', '''attribute(fixed) cell leaf(cell n){return n+1;}
+            cell r(cell d){if(d){cell saved=leaf(d);return r(d-1)+saved;}return leaf(0);}
+            void main(){output(r(input()));}''', [(bytes([n]), None) for n in [0,1,127,255]]),
+        ('fixed-portal', '''cell[2][256][256] g;struct P{cell x;cell y;cell z;}
+            attribute(fixed) void put(cell p,cell s,cell v){g[1][p][s]=v;}
+            attribute(fixed) P get(cell p,cell s){P v;load(v,g[1][p][s]);return v;}
+            cell r(cell n){if(n){put(n,255,n+1);P v=get(n,255);return r(n-1)+v.x+v.y;}return 0;}
+            void main(){put(254,255,42);P p=get(254,255);output(p.x);output(r(3));}''', [(b'', None)]),
+        ('empty-fixed', 'attribute(fixed) void f(){}attribute(fixed) void main(){f();f();}', [(b'', b'')]),
+        ('fixed-abort', 'attribute(fixed) void stop(){abort();}void main(){output(65);stop();output(66);}', [(b'', b'A')]),
+    ]
+    executions = 0
+    for name, source, datasets in cases:
+        path = generate(name, source)
+        src = path.with_suffix('.bfc'); src.write_text(source)
+        for data, expected in datasets:
+            if expected is None:
+                expected = run([compiler, '--run-ir', '--no-ir-transitions', str(src)], data).stdout
+            counts = []
+            for flags in [[], RLE]:
+                r = run([*interp, '--stats', *flags, str(path)], data)
+                assert r.stdout == expected, (name, data[:30], r.stdout[:100], expected[:100])
+                stats = dict(re.findall(rb'(?m)^([a-z_]+)=(\d+)$', r.stderr))
+                counts.append((stats[b'executed_instructions'], stats[b'executed_rle_instructions']))
+                executions += 1
+            assert counts[0] == counts[1], (name, 'logical counters')
+        print(name + ': native/RLE and counters passed', flush=True)
+        # Zero-slot function import is a pre-existing Rust CIR limitation.
+        if args.cir_compiler and name not in ['empty-fixed', 'fixed-abort']:
+            wire = path.with_suffix('.cir')
+            wire.write_bytes(run([*interp, str(args.cir_compiler.resolve())], source.encode()).stdout)
+            imported = work / (name + '-imported.bf')
+            imported.write_bytes(run([compiler, '--cir-input', str(wire),
+                                      '--unlimited-tape', '--compressed-bf',
+                                      '--disable-local-control-flow']).stdout)
+            for i in sorted({0, len(datasets)-1}):
+                data, expected = datasets[i]
+                if expected is None:
+                    expected = run([compiler, '--run-ir', '--no-ir-transitions', str(src)], data).stdout
+                assert run([compiler, '--cir-input', str(wire), '--run-ir'], data).stdout == expected, (name, 'CIR VM')
+                assert run([*interp, str(imported)], data).stdout == expected, (name, 'CIR BF')
+            print(name + ': public CIR VM/BF passed', flush=True)
+
+    # Capacity only shifts the starting anchor; relative navigation is the
+    # same. Shrink one generated program to 1 KiB and cross its left edge.
+    source = 'cell f(cell n){if(n){return f(n-1)+1;}return 65;}void main(){output(f(input()));}'
+    path = generate('overflow', source)
+    data = path.read_bytes()
+    tokens = re.finditer(rb'@[^;]*;|[<>+-][0-9a-f]*|[\[\].,]', data)
+    first = next(m for m in tokens if not m[0].startswith(b'@'))
+    assert first[0].startswith(b'>')
+    path.write_bytes(data[:first.start()] + b'>400' + data[first.end():])
+    for flags in [[], RLE]:
+        assert run([*interp, *flags, str(path)], b'\0').stdout == b'A'
+        failed = subprocess.run([*interp, *flags, str(path)], input=b'\x20', capture_output=True, cwd=ROOT, timeout=30)
+        assert failed.returncode != 0 and b'moved left of the tape' in failed.stderr, failed.stderr
+    print('1 KiB capacity: ordinary call succeeds, overflow traps in native/RLE', flush=True)
+    print(json.dumps(dict(executions=executions, artifacts=str(work))), flush=True)
+
+
+if __name__ == '__main__':
+    main()

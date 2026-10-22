@@ -1019,7 +1019,7 @@ constant-expression
 ## 未定義動作
 
 初期仕様における未定義動作は、いずれかの次元での実行時配列範囲外アクセスと、再帰または
-call深度によるBFテープ右端超過とする。
+call深度によるtargetのstack容量超過（通常targetではBFテープ右端超過）とする。
 未定義動作を含むプログラムについて、コンパイラは診断する義務を持たず、生成BFの
 動作も保証しない。
 
@@ -1080,3 +1080,12 @@ production連結から旧direct parser専用sourceも除外した。加えてsca
 `FrameLayout`にはまだ30,000-cell上限を適用するため、完全に無制限なcompile targetではない。
 現self-host workloadはこの制約内に収まる。frame自体が上限を超える構成が必要になった時点で、
 frame layoutのcapacity policyもtarget設定へ分離する。
+
+### 実験的なselfhost有限stack target
+
+selfhost sourceの連結時に`--enable-left-stack`を指定すると、bit-PCと左向きに成長する
+有限stackを使うBFを生成する。容量は`--stack-kib=N`（1〜16383 KiB、省略時256 KiB）。
+これはRust製backendのCLI optionではなく、BFC製BF backendのtarget選択である。
+容量超過はテープ左端超過として停止し、右側のglobal領域をstackで上書きしない。
+interpreterの`--unlimited-tape`で右端を外しても、このstack予約は有限のまま。
+公開CIR経路はRust側の物理ABIへ再配置する。詳細は[ABI-selfhost.md](ABI-selfhost.md)を参照。

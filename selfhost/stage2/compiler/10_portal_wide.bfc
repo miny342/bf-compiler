@@ -148,6 +148,7 @@ cell emit_wide_bank_move(cell position, cell field, WideValue stride, cell rever
 }
 
 cell emit_wide_bank_out(cell position, WideValue stride, cell kind) {
+    if (LEFT_STACK && stage12_bank_tree_maximum == 0) { return position; }
     if (stage12_bank_tree_bits) { return emit_bank_tree_out(position, stride, kind); }
     // Consume the bank byte once. Each iteration extends both flag chains
     // by one bank and scans back to root to read the next decrement.
@@ -176,6 +177,7 @@ cell emit_wide_bank_out(cell position, WideValue stride, cell kind) {
 }
 
 cell emit_wide_bank_in(cell position, WideValue stride, cell kind) {
+    if (LEFT_STACK && stage12_bank_tree_maximum == 0) { return position; }
     if (stage12_bank_tree_bits) { return emit_bank_tree_in(position, stride, kind); }
     position = emit_loop_open(position, WIDE_BANK_BACKWARD);
     if (portal_is_load(kind)) {

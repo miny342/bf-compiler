@@ -112,6 +112,21 @@ void prepare_array_portals() {
     if (!stage12_portals) {
         return;
     }
+    if (LEFT_STACK) {
+        // Every shared request starts at page zero. Narrow regions can lie
+        // above bank zero too, so route them through the same wide accessor.
+        WideValue last = wide_subtract(stage7_static_cells, wide_from_cell(1));
+        stage12_bank_tree_maximum = last.high;
+        if (last.high != 0) { stage12_wide_portals = 1; }
+        if (stage12_wide_portals) {
+            cell mode;
+            while (mode < 4) {
+                if (stage12_portal_used[mode]) { stage12_portal_used[mode + 4] = 1; }
+                stage12_portal_used[mode] = 0;
+                mode += 1;
+            }
+        }
+    }
     if (stage12_bank_tree_maximum >= WIDE_BANK_TREE_MINIMUM) {
         stage12_bank_tree_bits = 1;
         cell cutoff = 2;
@@ -161,6 +176,7 @@ WideValue physical_static_cells() {
         rounded = physical_page_origin(rounded);
     }
     rounded = wide_add(rounded, stage8_fixed_cells);
+    if (LEFT_STACK) { return wide_add_cell(rounded, 16); }
     // Shared scratch sits outside user payload and page protocol headers.
     // It is zero at helper boundaries and never changes logical CIR addresses.
     if (NIBBLE_BF_TRANSFER) {
@@ -170,6 +186,14 @@ WideValue physical_static_cells() {
 }
 
 WideValue physical_global_distance(WideValue address) {
+    if (LEFT_STACK) {
+        WideValue physical = address;
+        if (stage12_portals) {
+            physical = wide_add_cell(physical_page_origin(address), portal_header_cells());
+            physical = wide_add_cell(physical, address.low);
+        }
+        return wide_add_cell(wide_add(physical, stage8_fixed_cells), 16);
+    }
     if (!stage12_portals) {
         return wide_subtract(physical_static_cells(), address);
     }
@@ -179,6 +203,9 @@ WideValue physical_global_distance(WideValue address) {
 }
 
 WideValue portal_origin_distance(NodeId instruction) {
+    if (LEFT_STACK) {
+        return wide_add_cell(stage8_fixed_cells, 16);
+    }
     return wide_subtract(physical_static_cells(),
         physical_page_origin(instruction_address(instruction)));
 }
@@ -295,6 +322,50 @@ cell emit_portal_validity(cell position, NodeId instruction) {
     return position;
 }
 
+
+// Normalize a compile-time page base at the common root. Cell55 restores
+// the carry probe without borrowing live validity9. All 52..56 drain here.
+cell emit_pool_page_add(cell position, cell value) {
+    position = emit_add_constant(position, 52, value);
+    if (stage12_wide_portals) {
+        position = emit_loop_open(position, 52); compiler_output!('-');
+        position = emit_add_constant(position, 53, 1);
+        position = emit_add_constant(position, 55, 1);
+        position = emit_loop_close(position, 52);
+        position = emit_transfer(position, 55, 52, 0);
+        position = emit_portal_less_constant(position, 53, 54, value);
+        position = emit_loop_open(position, 54); compiler_output!('-');
+        position = emit_add_constant(position, WIDE_BANK_BYTE, 1);
+        position = emit_loop_close(position, 54);
+    }
+    return position;
+}
+cell emit_portal_pool_base(cell position, NodeId instruction) {
+    if (!LEFT_STACK) { return position; }
+    WideValue base = instruction_address(instruction);
+    if (base.high != 0) { position = emit_add_constant(position, WIDE_BANK_BYTE, base.high); }
+    if (base.mid == 0) { return position; }
+    if (NIBBLE_BF_TRANSFER) {
+        // Save the low-byte carry while converting the page byte back into
+        // native digits. Slot bits3/4 and all PC packets stay untouched.
+        position = emit_transfer(position, 11, 56, 0);
+        position = emit_transfer(position, 12, 52, 0);
+        position = emit_loop_open(position, 13); compiler_output!('-');
+        position = emit_add_constant(position, 52, 16);
+        position = emit_loop_close(position, 13);
+        position = emit_pool_page_add(position, base.mid);
+        position = emit_transfer(position, 52, 11, 0);
+        position = emit_constant(position, 10, 1);
+        position = emit_portal_split_level(position, 0, 0);
+        position = emit_transfer(position, 56, 11, 0);
+    } else {
+        position = emit_transfer(position, 11, 52, 0);
+        position = emit_pool_page_add(position, base.mid);
+        position = emit_transfer(position, 52, 11, 0);
+    }
+    return position;
+}
+
 cell emit_portal_request(cell position, NodeId continuation) {
     NodeId instruction = node_c(continuation);
     cell kind = node_tag(instruction);
@@ -305,6 +376,7 @@ cell emit_portal_request(cell position, NodeId continuation) {
     else if (kind == IR_ARRAY_STORE_THREE) { count = 1; }
     else if (kind == IR_WIDE_ARRAY_LOAD_THREE) { count = 4; }
     else if (kind == IR_WIDE_ARRAY_STORE_THREE) { count = 5; }
+    if (LEFT_STACK && stage12_wide_portals && count < 4) { count += 4; }
     while (count != 0) {
         accessor = node_next(accessor);
         count -= 1;
@@ -349,7 +421,7 @@ cell emit_portal_request(cell position, NodeId continuation) {
         cell pages = arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID);
         // With at most 16 pages a valid high byte fits in one digit, so
         // splitting cannot reduce long-distance iterations. Keep it unary.
-        split_high = ir_is_wide_array(kind) || pages > 16 || (pages == 16
+        split_high = ir_is_wide_array(kind) || (LEFT_STACK && stage12_wide_portals) || pages > 16 || (pages == 16
             && arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW) != 0);
     }
     if (split_high) {
@@ -368,14 +440,15 @@ cell emit_portal_request(cell position, NodeId continuation) {
         if (NIBBLE_BF_TRANSFER) { target = 11; }
         position = emit_portal_stage_digit(position, 3, target, distance, 1);
     }
-    if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && ir_is_wide_array(kind)) {
+    if (BIT_PC_DISPATCH && NIBBLE_BF_TRANSFER && (ir_is_wide_array(kind) || (LEFT_STACK && stage12_wide_portals))) {
         position = emit_nibble_split(position, low, 1);
         position = emit_portal_stage_digit(position, FRAME_SCRATCH_0, 3, distance, 1);
         position = emit_portal_stage_digit(position, 15, 4, distance, 1);
     } else { position = emit_portal_stage(position, low, 8, distance); }
     position = emit_clear(position, 3);
     position = emit_clear(position, 4);
-    return emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    position = emit_current_to_global_distance(position, distance, stage8_frame_cells);
+    return emit_portal_pool_base(position, instruction);
 }
 
 // Dispatch consumes both portal PC packets and their zero windows before
