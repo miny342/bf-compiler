@@ -805,11 +805,37 @@ cell local_cfg_statement(NodeId statement, cell budget) {
 void lower_local_cfg_statement(NodeId statement) {
     cell previous_region = lowering_local_region;
     lowering_local_region = 1;
+    cell kind = node_kind(statement);
+    if (kind == NODE_WHILE_STATEMENT) {
+        NodeId expression = node_a(statement);
+        cell expression_kind = node_kind(expression);
+        if (expression_kind == NODE_BINARY_EXPRESSION
+            && node_tag(expression) == AST_BINARY_NOT_EQUAL
+            && binary_has_immediate(expression) && binary_immediate(expression) == 0) {
+            expression = node_a(expression);
+            expression_kind = node_kind(expression);
+        }
+        if ((expression_kind == NODE_NAME_EXPRESSION
+                || expression_kind == NODE_FIELD_EXPRESSION
+                || expression_kind == NODE_INDEX_EXPRESSION)
+            && node_tag(expression) == RESOLVED_LOCAL) {
+            // Admission above excludes continuation boundaries. The scalar
+            // place keeps its slot throughout the body, so BF can test it
+            // without copying or consuming the user's value. Re-read it at
+            // the closing bracket, including any writes made by the body.
+            cell guard = node_value(expression);
+            append_ir_instruction(IR_LOCAL_OPEN, guard, 0);
+            lower_ast_statement(node_b(statement));
+            append_ir_instruction(IR_LOCAL_CLOSE, guard, 0);
+            lowering_local_region = previous_region;
+            return;
+        }
+    }
     cell condition = allocate_lowering_temp();
     // Local loops test nonzero directly and consume the owned condition at
     // body entry. Canonicalizing to 0/1 adds an unnecessary round trip.
     lower_ast_expression(node_a(statement), condition);
-    if (node_kind(statement) == NODE_WHILE_STATEMENT) {
+    if (kind == NODE_WHILE_STATEMENT) {
         append_ir_instruction(IR_LOCAL_OPEN, condition, 0);
         append_ir_instruction(IR_SET, condition, 0);
         lower_ast_statement(node_b(statement));
