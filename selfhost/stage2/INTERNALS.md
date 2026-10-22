@@ -31,6 +31,11 @@ macro側は共有`current_char`の更新を前提にしない。
 読む場合は、localを引数で渡すか、呼ぶ前に共有状態へ反映する必要がある。
 number／string／escapeは従来どおり共有lookaheadを使う。
 
+`next_token`の記号選択は、trivia・EOF・識別子・数値の判定後にlocalの文字から
+ASCII順の差分を引き、各記号を0との比較で選ぶ。差分の累積値はコメントの記号と
+一致させる。入力を読むまでは共有`current_char`を変更せず、選ばれたcaseだけが
+通常どおり先読みを進める。cellのwrapを含む全256値で記号は一意に選ばれる。
+
 ## 三種類の座標を混同しない
 
 | 座標 | 定義場所 | 意味 |
@@ -57,6 +62,10 @@ literal string用のAや公開CIR用のA_SLOTも10cell内に収まる。
 `NODE_CALL_ARGUMENT`も10cellで、7/8/9を搬送セル数・送信元local・送信先localの
 一括viewとして使う。7は宣言kindではなく、scalarなら1、aggregateなら実幅である。
 A_SLOT5はsourceのpreserve。通常call／fixed call／公開CIRで同じ意味を使う。
+
+`FIELD_KIND`はレコードの先頭byte（offset 0）。`node_kind`と`allocate_node`のkind書込は
+汎用offset helperを通さず直接cellを読む／書く。field配置を変える場合はこの契約も更新する。
+`node_cell_count`の判定順は最適化されているが、kind番号・各サイズ・未定義kindのB/U診断は維持する。
 
 名前のintern bucketはparse中だけNEXTを所有する。同じ名前を再発見したらそのhandleを
 先頭へ付け替えるが、spelling・canonical identity・arena確保順は変えない。

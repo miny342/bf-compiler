@@ -228,107 +228,170 @@ void next_token() {
         read_name();
     } else if (is_digit(current_char)) {
         read_number();
-    } else if (current_char == '\'') {
-        read_character_literal();
-    } else if (current_char == '"') {
-        read_string_literal();
-    } else if (current_char == '(') {
-        token_kind = TokenKind::LeftParen;
-        read_character!(current_char);
-    } else if (current_char == ')') {
-        token_kind = TokenKind::RightParen;
-        read_character!(current_char);
-    } else if (current_char == '{') {
-        token_kind = TokenKind::LeftBrace;
-        read_character!(current_char);
-    } else if (current_char == '}') {
-        token_kind = TokenKind::RightBrace;
-        read_character!(current_char);
-    } else if (current_char == '[') {
-        token_kind = TokenKind::LeftBracket;
-        read_character!(current_char);
-    } else if (current_char == ']') {
-        token_kind = TokenKind::RightBracket;
-        read_character!(current_char);
-    } else if (current_char == ',') {
-        token_kind = TokenKind::Comma;
-        read_character!(current_char);
-    } else if (current_char == ';') {
-        token_kind = TokenKind::Semicolon;
-        read_character!(current_char);
-    } else if (current_char == '=') {
-        read_character!(current_char);
-        if (current_char == '=') {
-            token_kind = TokenKind::EqualEqual;
-            read_character!(current_char);
-        } else {
-            token_kind = TokenKind::Assign;
-        }
-    } else if (current_char == '!') {
-        read_character!(current_char);
-        if (current_char == '=') {
-            token_kind = TokenKind::BangEqual;
-            read_character!(current_char);
-        } else {
-            token_kind = TokenKind::Bang;
-        }
-    } else if (current_char == '+') {
-        read_character!(current_char);
-        if (current_char == '=') {
-            token_kind = TokenKind::PlusAssign;
-            read_character!(current_char);
-        } else {
-            token_kind = TokenKind::Plus;
-        }
-    } else if (current_char == '-') {
-        read_character!(current_char);
-        if (current_char == '=') {
-            token_kind = TokenKind::MinusAssign;
-            read_character!(current_char);
-        } else {
-            token_kind = TokenKind::Minus;
-        }
-    } else if (current_char == '<') {
-        read_character!(current_char);
-        if (current_char == '=') {
-            token_kind = TokenKind::LessEqual;
-            read_character!(current_char);
-        } else {
-            token_kind = TokenKind::Less;
-        }
-    } else if (current_char == '>') {
-        read_character!(current_char);
-        if (current_char == '=') {
-            token_kind = TokenKind::GreaterEqual;
-            read_character!(current_char);
-        } else {
-            token_kind = TokenKind::Greater;
-        }
-    } else if (current_char == '&') {
-        read_character!(current_char);
-        if (current_char != '&') {
-            fail('A', 'S');
-        }
-        token_kind = TokenKind::AmpAmp;
-        read_character!(current_char);
-    } else if (current_char == '|') {
-        read_character!(current_char);
-        if (current_char != '|') {
-            fail('A', 'T');
-        }
-        token_kind = TokenKind::PipePipe;
-        read_character!(current_char);
-    } else if (current_char == '.') {
-        token_kind = TokenKind::Dot;
-        read_character!(current_char);
-    } else if (current_char == ':') {
-        read_character!(current_char);
-        if (current_char != ':') {
-            fail('A', 'U');
-        }
-        token_kind = TokenKind::ColonColon;
-        read_character!(current_char);
     } else {
+        // Compare a local discriminant with zero; deltas follow ASCII order.
+        // The shared lookahead stays intact until the selected case reads it.
+        cell character = current_char;
+        character -= '!';
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char == '=') {
+                token_kind = TokenKind::BangEqual;
+                read_character!(current_char);
+            } else {
+                token_kind = TokenKind::Bang;
+            }
+            return;
+        }
+        character -= 1; // '"'
+        if (character == 0) {
+            read_string_literal();
+            return;
+        }
+        character -= 4; // '&'
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char != '&') {
+                fail('A', 'S');
+            }
+            token_kind = TokenKind::AmpAmp;
+            read_character!(current_char);
+            return;
+        }
+        character -= 1; // "'"
+        if (character == 0) {
+            read_character_literal();
+            return;
+        }
+        character -= 1; // '('
+        if (character == 0) {
+            token_kind = TokenKind::LeftParen;
+            read_character!(current_char);
+            return;
+        }
+        character -= 1; // ')'
+        if (character == 0) {
+            token_kind = TokenKind::RightParen;
+            read_character!(current_char);
+            return;
+        }
+        character -= 2; // '+'
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char == '=') {
+                token_kind = TokenKind::PlusAssign;
+                read_character!(current_char);
+            } else {
+                token_kind = TokenKind::Plus;
+            }
+            return;
+        }
+        character -= 1; // ','
+        if (character == 0) {
+            token_kind = TokenKind::Comma;
+            read_character!(current_char);
+            return;
+        }
+        character -= 1; // '-'
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char == '=') {
+                token_kind = TokenKind::MinusAssign;
+                read_character!(current_char);
+            } else {
+                token_kind = TokenKind::Minus;
+            }
+            return;
+        }
+        character -= 1; // '.'
+        if (character == 0) {
+            token_kind = TokenKind::Dot;
+            read_character!(current_char);
+            return;
+        }
+        character -= 12; // ':'
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char != ':') {
+                fail('A', 'U');
+            }
+            token_kind = TokenKind::ColonColon;
+            read_character!(current_char);
+            return;
+        }
+        character -= 1; // ';'
+        if (character == 0) {
+            token_kind = TokenKind::Semicolon;
+            read_character!(current_char);
+            return;
+        }
+        character -= 1; // '<'
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char == '=') {
+                token_kind = TokenKind::LessEqual;
+                read_character!(current_char);
+            } else {
+                token_kind = TokenKind::Less;
+            }
+            return;
+        }
+        character -= 1; // '='
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char == '=') {
+                token_kind = TokenKind::EqualEqual;
+                read_character!(current_char);
+            } else {
+                token_kind = TokenKind::Assign;
+            }
+            return;
+        }
+        character -= 1; // '>'
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char == '=') {
+                token_kind = TokenKind::GreaterEqual;
+                read_character!(current_char);
+            } else {
+                token_kind = TokenKind::Greater;
+            }
+            return;
+        }
+        character -= 29; // '['
+        if (character == 0) {
+            token_kind = TokenKind::LeftBracket;
+            read_character!(current_char);
+            return;
+        }
+        character -= 2; // ']'
+        if (character == 0) {
+            token_kind = TokenKind::RightBracket;
+            read_character!(current_char);
+            return;
+        }
+        character -= 30; // '{'
+        if (character == 0) {
+            token_kind = TokenKind::LeftBrace;
+            read_character!(current_char);
+            return;
+        }
+        character -= 1; // '|'
+        if (character == 0) {
+            read_character!(current_char);
+            if (current_char != '|') {
+                fail('A', 'T');
+            }
+            token_kind = TokenKind::PipePipe;
+            read_character!(current_char);
+            return;
+        }
+        character -= 1; // '}'
+        if (character == 0) {
+            token_kind = TokenKind::RightBrace;
+            read_character!(current_char);
+            return;
+        }
         fail('A', 'V');
     }
 }

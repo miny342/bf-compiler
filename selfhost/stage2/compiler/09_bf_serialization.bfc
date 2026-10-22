@@ -2,10 +2,11 @@
 // BFCRLE2 serialization uses lowercase hexadecimal run counts.
 
 macro emit_hex_digit(value) {
+    // A literal RHS uses IR_ADD_CONSTANT instead of a temporary transfer.
     if (value < 10) {
-        compiler_output!('0' + value);
+        compiler_output!(value + '0');
     } else {
-        compiler_output!('a' + value - 10);
+        compiler_output!(value + ('a' - 10));
     }
 }
 

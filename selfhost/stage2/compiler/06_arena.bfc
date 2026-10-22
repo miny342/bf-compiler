@@ -342,60 +342,31 @@ NodeId allocate_cells(cell count) {
 }
 
 cell node_cell_count(cell kind) {
-    if (kind == NODE_EMPTY_STATEMENT || kind == NODE_INPUT_EXPRESSION
-        || kind == NODE_ABORT_STATEMENT) {
-        return 4;
-    }
-    if (kind == NODE_BLOCK || kind == NODE_OUTPUT_STATEMENT
-        || kind == NODE_OUTPUT_STRING_STATEMENT
-        || kind == NODE_RETURN_STATEMENT || kind == NODE_CALL_STATEMENT) {
-        return 7;
-    }
-    if (kind == NODE_UNARY_EXPRESSION) {
-        return 8;
-    }
-    if (kind == NODE_LITERAL_EXPRESSION) {
-        return 5;
-    }
-    if (kind == NODE_NAME_RECORD || kind == NODE_LEN_EXPRESSION) {
-        return 9;
-    }
-    if (kind == NODE_CALL_ARGUMENT) {
-        return 10;
-    }
+    // Prioritize scalar IR and name expressions without changing record sizes.
+    if (kind == NODE_SCALAR_INSTRUCTION) { return 10; }
+    if (kind == NODE_NAME_EXPRESSION || kind == NODE_CONTINUATION || kind == NODE_GLOBAL) { return 20; }
+    if (kind == NODE_LITERAL_EXPRESSION) { return 5; }
     if (kind == NODE_LOAD_STATEMENT || kind == NODE_STORE_STATEMENT
         || kind == NODE_ASSIGNMENT || kind == NODE_WHILE_STATEMENT
-        || kind == NODE_BINARY_EXPRESSION) {
-        return 12;
-    }
-    if (kind == NODE_INSTRUCTION) {
-        return 18;
-    }
-    if (kind == NODE_SCALAR_INSTRUCTION) { return 10; }
-    if (kind == NODE_CALL_EXPRESSION
-        || kind == NODE_FUNCTION_DESCRIPTOR || kind == NODE_ENUM_VARIANT
-        || kind == NODE_STRUCT_FIELD || kind == NODE_ENUM_EXPRESSION
-        || kind == NODE_STRING_EXPRESSION || kind == NODE_CONSTANT
-        || kind == NODE_MACRO_DEFINITION || kind == NODE_MACRO_PARAMETER
-        || kind == NODE_MACRO_INVOCATION) {
-        return 15;
-    }
-    if (kind == NODE_PARAMETER || kind == NODE_DECLARATION) {
-        return 16;
-    }
-    if (kind == NODE_FUNCTION) { return 19; }
+        || kind == NODE_BINARY_EXPRESSION) { return 12; }
     if (kind == NODE_INDEX_EXPRESSION || kind == NODE_FIELD_EXPRESSION) { return 21; }
-    if (kind == NODE_IF_STATEMENT
-        || kind == NODE_TYPE) {
-        return 18;
-    }
-    if (kind == NODE_CONTINUATION || kind == NODE_GLOBAL
-        || kind == NODE_NAME_EXPRESSION || kind == NODE_INDEX_EXPRESSION
-        || kind == NODE_FIELD_EXPRESSION) {
-        return 20;
-    }
-    fail('B', 'U');
-    return 0;
+    if (kind == NODE_CALL_EXPRESSION || kind == NODE_FUNCTION_DESCRIPTOR
+        || kind == NODE_ENUM_VARIANT || kind == NODE_STRUCT_FIELD
+        || kind == NODE_ENUM_EXPRESSION || kind == NODE_STRING_EXPRESSION
+        || kind == NODE_CONSTANT || kind == NODE_MACRO_DEFINITION
+        || kind == NODE_MACRO_PARAMETER || kind == NODE_MACRO_INVOCATION) { return 15; }
+    if (kind == NODE_NAME_RECORD || kind == NODE_LEN_EXPRESSION) { return 9; }
+    if (kind == NODE_PARAMETER || kind == NODE_DECLARATION) { return 16; }
+    if (kind == NODE_CALL_ARGUMENT) { return 10; }
+    if (kind == NODE_EMPTY_STATEMENT || kind == NODE_INPUT_EXPRESSION
+        || kind == NODE_ABORT_STATEMENT) { return 4; }
+    if (kind == NODE_BLOCK || kind == NODE_OUTPUT_STATEMENT
+        || kind == NODE_OUTPUT_STRING_STATEMENT || kind == NODE_RETURN_STATEMENT
+        || kind == NODE_CALL_STATEMENT) { return 7; }
+    if (kind == NODE_UNARY_EXPRESSION) { return 8; }
+    if (kind == NODE_INSTRUCTION || kind == NODE_IF_STATEMENT || kind == NODE_TYPE) { return 18; }
+    if (kind == NODE_FUNCTION) { return 19; }
+    fail('B', 'U'); return 0;
 }
 
 cell release_last_node(NodeId id) {
@@ -422,12 +393,14 @@ cell release_last_node(NodeId id) {
 
 NodeId allocate_node(cell kind) {
     NodeId result = allocate_cells(node_cell_count(kind));
-    arena_write(result, FIELD_KIND, kind);
+    // FIELD_KIND is byte zero; no field-offset calculation is needed.
+    arena_cell_write(result, kind);
     return result;
 }
 
 cell node_kind(NodeId id) {
-    return arena_read(id, FIELD_KIND);
+    // FIELD_KIND is byte zero, including at page/bank boundaries.
+    return arena_cell_read(id);
 }
 
 cell node_tag(NodeId id) {
