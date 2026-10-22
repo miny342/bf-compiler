@@ -92,7 +92,7 @@ void prepare_array_portals() {
                     last.low = cells.page; last.mid = cells.slot; last.high = cells.bank;
                     last = wide_subtract(last, wide_from_cell(1));
                     WideValue base = instruction_address(instruction);
-                    last = wide_add(last, wide_from_cell(base.low));
+                    last = wide_add_cell(last, base.low);
                     cell maximum = last.high;
                     if (maximum > stage12_bank_tree_maximum) { stage12_bank_tree_maximum = maximum; }
                 } else if (arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) != 0) { fail('W', 'B'); }
@@ -156,7 +156,7 @@ WideValue physical_static_cells() {
     WideValue rounded = stage7_static_cells;
     if (stage12_portals) {
         if (rounded.low != 0) {
-            rounded = wide_add(rounded, wide_from_cell(0 - rounded.low));
+            rounded = wide_add_cell(rounded, 0 - rounded.low);
         }
         rounded = physical_page_origin(rounded);
     }
@@ -164,7 +164,7 @@ WideValue physical_static_cells() {
     // Shared scratch sits outside user payload and page protocol headers.
     // It is zero at helper boundaries and never changes logical CIR addresses.
     if (NIBBLE_BF_TRANSFER) {
-        rounded = wide_add(rounded, wide_from_cell(NIBBLE_STATIC_CELLS));
+        rounded = wide_add_cell(rounded, NIBBLE_STATIC_CELLS);
     }
     return rounded;
 }
@@ -173,8 +173,8 @@ WideValue physical_global_distance(WideValue address) {
     if (!stage12_portals) {
         return wide_subtract(physical_static_cells(), address);
     }
-    WideValue physical = wide_add(physical_page_origin(address), wide_from_cell(portal_header_cells()));
-    physical = wide_add(physical, wide_from_cell(address.low));
+    WideValue physical = wide_add_cell(physical_page_origin(address), portal_header_cells());
+    physical = wide_add_cell(physical, address.low);
     return wide_subtract(physical_static_cells(), physical);
 }
 
@@ -671,14 +671,14 @@ cell emit_portal_slide(cell position, cell kind, cell element) {
     // with zero sentinels 8/12; clear them before unwinding selector/validity.
     cell marker = 9;
     position = emit_portal_markers(position, 0);
-    WideValue offset = wide_add(wide_from_cell(element), wide_from_cell(portal_header_cells()));
+    WideValue offset = wide_add_cell(wide_from_cell(element), portal_header_cells());
     if (element >= 254) {
         cell index;
         while (index != 3) {
             position = emit_loop_open(position, marker + index);
             compiler_output!('-');
-            WideValue target = wide_add(offset, wide_from_cell(index));
-            if (index > 255 - element) { target = wide_add(target, wide_from_cell(portal_header_cells())); }
+            WideValue target = wide_add_cell(offset, index);
+            if (index > 255 - element) { target = wide_add_cell(target, portal_header_cells()); }
             if (kind == IR_ARRAY_LOAD) { position = emit_portal_payload_copy(position, target, data + index); }
             else { position = emit_portal_payload_store(position, target, data + index); }
             position = emit_loop_close(position, marker + index);
@@ -720,7 +720,7 @@ cell emit_portal_payload_case(cell position, cell kind, cell element) {
     position = emit_loop_open(position, 10);
     compiler_output!('-');
     position = emit_move_to(position, 0);
-    WideValue offset = wide_add(wide_from_cell(element), wide_from_cell(portal_header_cells()));
+    WideValue offset = wide_add_cell(wide_from_cell(element), portal_header_cells());
     if (stage12_span_portals && (kind == IR_ARRAY_LOAD || kind == IR_ARRAY_STORE)) {
         position = emit_portal_slide(position, kind, element);
     } else if (kind == IR_ARRAY_LOAD) {

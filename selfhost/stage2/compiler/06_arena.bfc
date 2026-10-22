@@ -23,16 +23,17 @@ const cell FIELD_NAME_BANK = 14;
 const cell FIELD_C_PAGE = 15;
 const cell FIELD_C_SLOT = 16;
 const cell FIELD_C_BANK = 17;
+// Resolved expression/global address bytes, not the continuation ID view.
 const cell FIELD_DISPATCH_LOW = 18;
 const cell FIELD_DISPATCH_HIGH = 19;
 // Function attribute byte survives macro expansion and descriptor replacement.
 const cell FIELD_FUNCTION_ATTRIBUTES = 18;
 // Descriptor fields: B_SLOT is DFS state, NEXT holds anchor-relative location.
 const cell FIELD_FIXED_STATE = 10;
-const cell FIELD_CONTEXT = 20;
+const cell FIELD_CONTEXT = 21;
 const cell FIELD_PROJECTION_KIND = 20;
-const cell FIELD_FIXED_SOURCE = 23;
-const cell FIELD_FIXED_CELLS = 26;
+const cell FIELD_FIXED_SOURCE = 24;
+const cell FIELD_FIXED_CELLS = 27;
 
 struct NodeId {
     cell page;
@@ -100,6 +101,21 @@ WideValue wide_subtract(WideValue left, WideValue right) {
             fail('B', 'O');
         }
         result.high -= 1;
+    }
+    return result;
+}
+
+// Only the low byte is added; a carry can increment each higher byte once.
+// Preserve wide_add's B/M failure when that carry overflows the high byte.
+WideValue wide_add_cell(WideValue left, cell right) {
+    WideValue result = left;
+    result.low += right;
+    if (result.low < left.low) {
+        result.mid += 1;
+        if (result.mid == 0) {
+            result.high += 1;
+            if (result.high == 0) { fail('B', 'M'); }
+        }
     }
     return result;
 }
@@ -342,14 +358,14 @@ NodeId allocate_cells(cell count) {
 }
 
 cell node_cell_count(cell kind) {
-    // Prioritize scalar IR and name expressions without changing record sizes.
+    // Prioritize scalar IR and name expressions.
     if (kind == NODE_SCALAR_INSTRUCTION) { return 10; }
-    if (kind == NODE_NAME_EXPRESSION || kind == NODE_CONTINUATION || kind == NODE_GLOBAL) { return 20; }
+    if (kind == NODE_NAME_EXPRESSION || kind == NODE_GLOBAL) { return 20; }
     if (kind == NODE_LITERAL_EXPRESSION) { return 5; }
     if (kind == NODE_LOAD_STATEMENT || kind == NODE_STORE_STATEMENT
         || kind == NODE_ASSIGNMENT || kind == NODE_WHILE_STATEMENT
         || kind == NODE_BINARY_EXPRESSION) { return 12; }
-    if (kind == NODE_INDEX_EXPRESSION || kind == NODE_FIELD_EXPRESSION) { return 21; }
+    if (kind == NODE_CONTINUATION || kind == NODE_INDEX_EXPRESSION || kind == NODE_FIELD_EXPRESSION) { return 21; }
     if (kind == NODE_CALL_EXPRESSION || kind == NODE_FUNCTION_DESCRIPTOR
         || kind == NODE_ENUM_VARIANT || kind == NODE_STRUCT_FIELD
         || kind == NODE_ENUM_EXPRESSION || kind == NODE_STRING_EXPRESSION

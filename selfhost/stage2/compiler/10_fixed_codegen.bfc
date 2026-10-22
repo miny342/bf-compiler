@@ -77,15 +77,15 @@ void plan_fixed_contexts() {
     stage8_fixed_cells = wide_from_cell(0);
     stage8_current_fixed = wide_from_cell(0);
     if (!parser_has_fixed || !BIT_PC_DISPATCH) { return; }
-    WideValue cells = wide_add(wide_from_cell(stage8_frame_cells), wide_from_cell(34));
-    cells = wide_add(cells, wide_from_cell(stage8_outbox_cells));
+    WideValue cells = wide_add_cell(wide_from_cell(stage8_frame_cells), 34);
+    cells = wide_add_cell(cells, stage8_outbox_cells);
     NodeId function = first_function;
     while (!node_is_null(function)) {
         if (fixed_function(function)) {
             stage8_fixed_cells = wide_add(stage8_fixed_cells, cells);
             WideValue distance = stage8_fixed_cells;
             if (NIBBLE_BF_TRANSFER) {
-                distance = wide_add(distance, wide_from_cell(NIBBLE_STATIC_CELLS));
+                distance = wide_add_cell(distance, NIBBLE_STATIC_CELLS);
             }
             node_set_next(node_c(function), distance_context(distance));
         }
@@ -209,8 +209,8 @@ cell emit_fixed_resume(NodeId continuation, WideValue source) {
     cell index;
     while (index < cells) {
         cell target = physical_frame_slot(stage8_outbox_base + index);
-        WideValue offset = wide_add(wide_from_cell(stage8_frame_cells), wide_from_cell(34));
-        offset = wide_add(offset, wide_from_cell(index));
+        WideValue offset = wide_add_cell(wide_from_cell(stage8_frame_cells), 34);
+        offset = wide_add_cell(offset, index);
         WideValue distance = wide_subtract(source, offset);
         position = emit_global_take(position, distance, target);
         index += 1;
@@ -231,8 +231,8 @@ cell emit_fixed_return_payload(cell position, NodeId continuation) {
         if (forward) { source = physical_frame_slot(stage8_outbox_base + index); }
         // Keep return values beyond both dispatcher zero windows. Ordinary
         // locals/outbox can then be cleared before exposing the saved PC.
-        WideValue offset = wide_add(wide_from_cell(stage8_frame_cells), wide_from_cell(34));
-        offset = wide_add(offset, wide_from_cell(index));
+        WideValue offset = wide_add_cell(wide_from_cell(stage8_frame_cells), 34);
+        offset = wide_add_cell(offset, index);
         WideValue distance = wide_subtract(stage8_current_fixed, offset);
         position = emit_fixed_stage_digit(position, source, distance, 1, 0, 0);
         index += 1;

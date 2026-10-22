@@ -25,7 +25,7 @@ cell dispatch_page_width(NodeId count) {
             return 0;
         }
         square = wide_add(square, step);
-        step = wide_add(step, wide_from_cell(2));
+        step = wide_add_cell(step, 2);
     }
     return width;
 }
@@ -661,7 +661,7 @@ cell emit_array_countdown_level(
             data,
             index,
             base,
-            wide_add(element, wide_from_cell(1)),
+            wide_add_cell(element, 1),
             storage,
             remaining - 1,
             branch,

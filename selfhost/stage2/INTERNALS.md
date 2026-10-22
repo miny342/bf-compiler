@@ -63,6 +63,13 @@ literal string用のAや公開CIR用のA_SLOTも10cell内に収まる。
 一括viewとして使う。7は宣言kindではなく、scalarなら1、aggregateなら実幅である。
 A_SLOT5はsourceのpreserve。通常call／fixed call／公開CIRで同じ意味を使う。
 
+continuationのIDは`CONTINUATION_FIELD_ID`（18..20）へNodeIdのhigh/low/zero順で
+格納し、通常21cell／fixed属性使用時28cellを確保する。`FIELD_DISPATCH_LOW/HIGH`は
+expression/global addressの別viewなので、IDをその番号で直接読まない。
+fixed contextは21..23、fixed sourceは24..26、fixed cellsは27。
+`lowering_dispatch_id`はlowering中のappendだけに使う。listが空なら1へ再初期化し、
+portal/fixedのspliceや最終ID再採番が始まった後は使わない。
+
 `FIELD_KIND`はレコードの先頭byte（offset 0）。`node_kind`と`allocate_node`のkind書込は
 汎用offset helperを通さず直接cellを読む／書く。field配置を変える場合はこの契約も更新する。
 `node_cell_count`の判定順は最適化されているが、kind番号・各サイズ・未定義kindのB/U診断は維持する。
@@ -71,6 +78,10 @@ A_SLOT5はsourceのpreserve。通常call／fixed call／公開CIRで同じ意味
 先頭へ付け替えるが、spelling・canonical identity・arena確保順は変えない。
 semanticの宣言索引は後で同じNEXTを別用途へ再利用するため、internのchain順を
 宣言順や長期間有効な走査位置として保存しない。
+
+`wide_add_cell(left, right)`は24bit値へbyteを足す。汎用`wide_add`と同じ値と
+carry overflow診断B/Mを返すが、上位2byteに対する加算と引数用のzero詰めを省く。
+右辺がwide値なら汎用版を使い、呼出し側でbyteへ切り捨てない。
 
 ## BFの移動primitive
 

@@ -24,6 +24,15 @@ void test_wide_arithmetic() {
     largest = wide_multiply_length(largest, 0, 1);
     expect_test(largest.low == 0 && largest.mid == 0xff
         && largest.high == 0xff, '/');
+    left.low = 255; left.mid = 255; left.high = 254;
+    sum = wide_add_cell(left, 1);
+    expect_test(sum.low == 0 && sum.mid == 0 && sum.high == 255
+        && left.low == 255 && left.mid == 255 && left.high == 254, '>');
+    sum = wide_add_cell(left, 0);
+    expect_test(sum.low == 255 && sum.mid == 255 && sum.high == 254, '>');
+    left.low = 0; left.high = 255;
+    sum = wide_add_cell(left, 255);
+    expect_test(sum.low == 255 && sum.mid == 255 && sum.high == 255, '>');
 }
 
 void test_compact_node_sizes() {
@@ -40,7 +49,7 @@ void test_compact_node_sizes() {
         && node_cell_count(NODE_GLOBAL) == 20, '7');
     // Function attributes reserve one cell beyond the original 18-cell record.
     expect_test(node_cell_count(NODE_FUNCTION) == 19
-        && node_cell_count(NODE_CONTINUATION) == 20, '8');
+        && node_cell_count(NODE_CONTINUATION) == 21, '8');
 
     reset_ast_arena();
     NodeId first = allocate_node(NODE_EMPTY_STATEMENT);
@@ -328,6 +337,22 @@ void test_continuation_dispatch_ids() {
     expect_test(first_id.page == 0 && first_id.slot == 1, '0');
     expect_test(second_id.page == 0 && second_id.slot == 2, '1');
     expect_test(boundary.page == 1 && boundary.slot == 0, '2');
+
+    // The batched ID write must preserve both adjacent records and all
+    // terminator fields. Only two ID bytes are meaningful.
+    node_set_tag(first, 91);
+    NodeId operand; operand.page = 92; operand.slot = 93; operand.bank = 94;
+    node_set_c(first, operand);
+    boundary.page = 255; boundary.slot = 254; boundary.bank = 99;
+    set_continuation_dispatch_id(first, boundary);
+    NodeId changed = continuation_dispatch_id(first);
+    expect_test(changed.page == 255 && changed.slot == 254 && changed.bank == 0
+        && node_tag(first) == 91 && node_equals(node_c(first), operand)
+        && node_equals(continuation_dispatch_id(second), second_id)
+        && node_kind(second) == NODE_CONTINUATION, '2');
+    first_continuation = null_node(); last_continuation = null_node();
+    first = new_continuation();
+    expect_test(node_equals(continuation_dispatch_id(first), first_id), '2');
 }
 
 void test_ast_parser() {

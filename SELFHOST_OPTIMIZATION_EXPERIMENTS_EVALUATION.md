@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-22: selfhostのcontinuation IDを3cell NodeId viewで一括read/writeし、lowering中のID cache・24bit＋byte専用wide_add_cell・kind直接writeを採用。自己入力bit+nibble RLE815.21億→796.18億（−2.334%）、通常byte1745.90億→1688.39億（−3.294%）、両native op／展開BF／圧縮BFも減少。旧入力生成BF完全一致、4設定memory・固定点・公開CIR・wide各98,304ケース・内部test・fixed・16bit PC/全256bank・fmt/clippy確認。評価: optimize_logs/SELFHOST_ID_BATCH_AND_BYTE_ADD_EVALUATION_20261022.md。
+
 2026-10-20: selfhost保守性の整理を採用。IRレコード操作・用途別field、BF slot／wire packet配置・寿命を独立moduleへ集約し、raw移動本文をmacro共有してconcatの関数名置換を廃止。4構成の同一旧入力生成BFがbyte一致、自己入力RLEはbit+nibble -0.064%／byte +0.530%で小幅差を許容。CIR・16bit PC／座標・内部test・両固定点・fmt/clippy確認。評価: optimize_logs/SELFHOST_RECORD_LAYOUT_REFACTOR_20261020.md。
 
 2026-10-20: selfhost新品arenaの確保時clear省略・cursor一括advance、連続field搬送・dispatcher kind cacheを既定採用。解放時の0保証とreset後のclearを維持。a074870比の自己入力bit+nibble RLE−21.033%／native op−26.656%、byte RLE−21.464%、圧縮BFほぼ同じ、非圧縮RLE−1.552%。4構成・全byte cursor／容量末尾／解放再利用・内部test・CIR・固定点・fmt/clippy確認。評価: optimize_logs/SELFHOST_ARENA_COLD_ALLOCATION_EVALUATION_20261020.md。

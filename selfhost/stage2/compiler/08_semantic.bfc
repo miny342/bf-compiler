@@ -1008,7 +1008,7 @@ cell analyze_ast_statement(NodeId statement) {
         if (capacity.mid == 0 && capacity.high == 0 && cells > capacity.low) { fail('K', 'F'); }
         if (node_tag(remote) == RESOLVED_GLOBAL) {
             WideValue offset = wide_subtract(resolved_address(remote), resolved_address(root));
-            WideValue end = wide_add(offset, wide_from_cell(cells));
+            WideValue end = wide_add_cell(offset, cells);
             if (capacity.high < end.high || (capacity.high == end.high && capacity.mid < end.mid)
                 || (capacity.high == end.high && capacity.mid == end.mid && capacity.low < end.low)) { fail('K', 'G'); }
         }

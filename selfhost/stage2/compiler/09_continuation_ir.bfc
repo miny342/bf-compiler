@@ -62,11 +62,14 @@ const cell IR_WIDE_ARRAY_STORE_THREE = 46;
 cell lowering_batch_load;
 
 const cell VOID_RETURN_SLOT = 0xff;
-// Continuation records use every common field plus a dense dispatch ID.
-const cell CONTINUATION_CELLS = 20;
+// Common fields plus the 3-cell NodeId view of the dense 16-bit dispatch ID.
+const cell CONTINUATION_CELLS = 21;
 
 NodeId first_continuation;
 NodeId last_continuation;
+// Valid while lowering appends continuations. An empty list restarts at 1;
+// later portal/fixed splices and final renumbering do not use this cache.
+NodeId lowering_dispatch_id;
 NodeId lowering_current_continuation;
 // For the selected continuation, null tail means its instruction list is
 // empty. Restore the saved tail whenever selecting a nonempty endpoint.
@@ -81,7 +84,7 @@ NodeId new_continuation() {
     if (parser_has_fixed) {
         write_context(result, FIELD_CONTEXT, lowering_current_function);
     }
-    arena_write(result, FIELD_KIND, NODE_CONTINUATION);
+    arena_cell_write(result, NODE_CONTINUATION);
     NodeId previous = last_continuation;
     NodeId dispatch_id;
     if (node_is_null(previous)) {
@@ -89,12 +92,11 @@ NodeId new_continuation() {
         dispatch_id.slot = 1;
         first_continuation = result;
     } else {
-        dispatch_id = next_continuation_dispatch_id(
-            continuation_dispatch_id(previous)
-        );
+        dispatch_id = next_continuation_dispatch_id(lowering_dispatch_id);
         node_set_next(previous, result);
     }
     set_continuation_dispatch_id(result, dispatch_id);
+    lowering_dispatch_id = dispatch_id;
     last_continuation = result;
     return result;
 }
@@ -494,7 +496,7 @@ void lower_aggregate_expression(NodeId expression, cell destination, cell length
                 append_global_ir_instruction(
                     IR_COPY_GLOBAL,
                     destination + index,
-                    wide_add(source, wide_from_cell(index))
+                    wide_add_cell(source, index)
                 );
             } else {
                 append_ir_instruction(
@@ -920,7 +922,7 @@ void lower_ast_statement(NodeId statement) {
                 cell index;
                 while (index < cells) {
                     append_global_ir_instruction(IR_COPY_GLOBAL, destination + index,
-                        wide_add(resolved_address(remote), wide_from_cell(index)));
+                        wide_add_cell(resolved_address(remote), index));
                     index += 1;
                 }
             }
@@ -974,7 +976,7 @@ void lower_ast_statement(NodeId statement) {
                 index = 0;
                 while (index < cells) {
                     append_global_ir_instruction(IR_STORE_GLOBAL, snapshot + index,
-                        wide_add(resolved_address(remote), wide_from_cell(index)));
+                        wide_add_cell(resolved_address(remote), index));
                     index += 1;
                 }
             }
@@ -1109,10 +1111,7 @@ void lower_ast_statement(NodeId statement) {
                     append_global_ir_instruction(
                         IR_STORE_GLOBAL,
                         snapshot + index,
-                        wide_add(
-                            resolved_address(left),
-                            wide_from_cell(index)
-                        )
+                        wide_add_cell(resolved_address(left), index)
                     );
                 } else {
                     append_ir_instruction(
@@ -1342,7 +1341,7 @@ void lower_global_initializers() {
             WideValue address = base;
             while (!wide_is_zero(remaining)) {
                 append_global_ir_instruction(IR_SET_GLOBAL, 0, address);
-                address = wide_add(address, wide_from_cell(1));
+                address = wide_add_cell(address, 1);
                 remaining = wide_subtract(remaining, wide_from_cell(1));
             }
         }
@@ -1360,7 +1359,7 @@ void lower_global_initializers() {
                     append_global_ir_instruction(
                         IR_STORE_GLOBAL,
                         source + index,
-                        wide_add(base, wide_from_cell(index))
+                        wide_add_cell(base, index)
                     );
                     index += 1;
                 }

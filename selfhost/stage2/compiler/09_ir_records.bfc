@@ -10,6 +10,8 @@
 // array: NAME_PAGE/SLOT=offset locals, B_PAGE=storage kind,
 //        C_PAGE/SLOT/BANK=region size low/mid/high.
 // continuation: A=body, B/C=terminator operands, NAME=terminator-specific.
+// Its ID occupies 18..20 in NodeId byte order (high/low/zero), so the
+// existing triple load/store handles it in one request. Fixed context follows.
 // wire continuation: C=prototype instruction, B=paired return,
 //                    NAME_PAGE=maximum width. The paired return's NEXT links
 //                    to the next wire during registration.
@@ -23,18 +25,18 @@ const cell ARRAY_IR_FIELD_CELLS_MID = FIELD_C_SLOT;
 const cell ARRAY_IR_FIELD_CELLS_HIGH = FIELD_C_BANK;
 const cell WIRE_FIELD_WIDTH = FIELD_NAME_PAGE;
 
+const cell CONTINUATION_FIELD_ID = 18;
+
 // Keep multi-byte reads/writes together. NodeId calls its bytes page/slot/bank;
 // WideValue calls the same byte order low/mid/high when stored in A.
 NodeId continuation_dispatch_id(NodeId continuation) {
-    NodeId result;
-    result.slot = arena_read(continuation, FIELD_DISPATCH_LOW);
-    result.page = arena_read(continuation, FIELD_DISPATCH_HIGH);
-    return result;
+    return arena_node_read(continuation, CONTINUATION_FIELD_ID);
 }
 
 void set_continuation_dispatch_id(NodeId continuation, NodeId id) {
-    arena_write(continuation, FIELD_DISPATCH_LOW, id.slot);
-    arena_write(continuation, FIELD_DISPATCH_HIGH, id.page);
+    id.bank = 0;
+    arena_node_write(continuation, CONTINUATION_FIELD_ID, id);
+    return;
 }
 
 NodeId next_continuation_dispatch_id(NodeId previous) {
@@ -53,7 +55,7 @@ NodeId next_continuation_dispatch_id(NodeId previous) {
 }
 
 cell continuation_cells() {
-    if (parser_has_fixed) { return 27; }
+    if (parser_has_fixed) { return 28; }
     return CONTINUATION_CELLS;
 }
 
