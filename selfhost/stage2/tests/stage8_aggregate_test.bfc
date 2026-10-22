@@ -1,4 +1,4 @@
-cell[] stage8_aggregate_test_source = "cell[3] saved;cell[3] change(cell[3] value){value[0]+=1;saved=value;return value;}void main(){cell[3] source;cell[3] result=change(source);saved=result;}";
+cell[] stage8_aggregate_test_source = "cell[3] saved;cell[3] change(cell[3] value,cell amount){value[0]+=amount;saved=value;return value;}void main(){cell[3] source;cell[3] result=change(source,7);saved=result;}";
 
 void test_stage8_aggregates() {
     reset_test_input(9);
@@ -14,7 +14,7 @@ void test_stage8_aggregates() {
     analyze_ast_program();
     expect_test(arena_read(node_c(change), FIELD_B_PAGE) == 3
         && arena_read(parameter, FIELD_C_PAGE) == 0
-        && node_value(node_c(change)) == 3, 'X');
+        && node_value(node_c(change)) == 4, 'X');
 
     NodeId main = node_next(change);
     NodeId source = node_a(node_b(main));
@@ -34,8 +34,14 @@ void test_stage8_aggregates() {
         probe = node_next(probe);
     }
     expect_test(!node_is_null(array_call_argument)
-        && node_tag(array_call_argument) == AST_DECLARATION_ARRAY
-        && arena_read(array_call_argument, FIELD_A_PAGE) == 3
+        && node_tag(array_call_argument) == 3
         && arena_read(array_call_argument, FIELD_A_SLOT) == 1
+        && arena_read(array_call_argument, FIELD_B_PAGE) == 0
         && node_value(array_call_argument) == 0, 'U');
+    NodeId scalar_call_argument = node_next(array_call_argument);
+    expect_test(!node_is_null(scalar_call_argument)
+        && node_tag(scalar_call_argument) == 1
+        && arena_read(scalar_call_argument, FIELD_A_SLOT) == 0
+        && arena_read(scalar_call_argument, FIELD_B_PAGE) == 3
+        && node_value(scalar_call_argument) != 0, 'u');
 }

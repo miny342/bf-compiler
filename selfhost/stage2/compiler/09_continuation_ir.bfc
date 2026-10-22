@@ -259,8 +259,10 @@ void lower_ast_call(NodeId expression) {
     NodeId parameter = node_a(function);
     while (!node_is_null(argument)) {
         NodeId ir_argument = allocate_node(NODE_CALL_ARGUMENT);
-        cell destination = arena_read(parameter, FIELD_C_PAGE);
-        arena_write(ir_argument, FIELD_B_PAGE, destination);
+        // The call view is width/source/destination, not declaration kind.
+        // Scalar and aggregate arguments use the same transport loop.
+        NodeId operands;
+        operands.bank = arena_read(parameter, FIELD_C_PAGE);
         cell kind = node_kind(argument);
         // Local places cannot be addressed or modified by another function.
         // Later argument calls therefore cannot change their value. Copy from
@@ -270,8 +272,8 @@ void lower_ast_call(NodeId expression) {
             || kind == NODE_FIELD_EXPRESSION || kind == NODE_INDEX_EXPRESSION)
             && node_tag(argument) == RESOLVED_LOCAL;
         if (borrowed) {
-            node_set_value(ir_argument, resolved_address(argument).low);
-            // CALL_ARGUMENT A_SLOT is otherwise unused (A_PAGE is length).
+            operands.slot = resolved_address(argument).low;
+            // CALL_ARGUMENT A_SLOT records whether the source stays live.
             arena_write(ir_argument, FIELD_A_SLOT, 1);
             last_borrowed = ir_argument;
         }
@@ -280,18 +282,18 @@ void lower_ast_call(NodeId expression) {
             if (!borrowed) {
                 cell slot = allocate_lowering_cells(length);
                 lower_aggregate_expression(argument, slot, length);
-                node_set_value(ir_argument, slot);
+                operands.slot = slot;
             }
-            node_set_tag(ir_argument, AST_DECLARATION_ARRAY);
-            arena_write(ir_argument, FIELD_A_PAGE, length);
+            operands.page = length;
         } else {
             if (!borrowed) {
                 cell slot = allocate_lowering_temp();
                 lower_ast_expression(argument, slot);
-                node_set_value(ir_argument, slot);
+                operands.slot = slot;
             }
-            node_set_tag(ir_argument, AST_DECLARATION_SCALAR);
+            operands.page = 1;
         }
+        arena_node_write(ir_argument, FIELD_TAG, operands);
         if (node_is_null(first_argument)) {
             first_argument = ir_argument;
         } else {

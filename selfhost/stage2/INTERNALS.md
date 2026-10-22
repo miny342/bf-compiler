@@ -42,6 +42,10 @@ opcode・destination・sourceを連続配置する。`append_ir_instruction`とB
 offsetを表すNAME fieldと混同しない。array/global/offset命令は従来の18cell viewを使う。
 literal string用のAや公開CIR用のA_SLOTも10cell内に収まる。
 
+`NODE_CALL_ARGUMENT`も10cellで、7/8/9を搬送セル数・送信元local・送信先localの
+一括viewとして使う。7は宣言kindではなく、scalarなら1、aggregateなら実幅である。
+A_SLOT5はsourceのpreserve。通常call／fixed call／公開CIRで同じ意味を使う。
+
 名前のintern bucketはparse中だけNEXTを所有する。同じ名前を再発見したらそのhandleを
 先頭へ付け替えるが、spelling・canonical identity・arena確保順は変えない。
 semanticの宣言索引は後で同じNEXTを別用途へ再利用するため、internのchain順を
@@ -58,6 +62,10 @@ semanticの宣言索引は後で同じNEXTを別用途へ再利用するため�
 
 ordinary slotのまま`emit_raw_move`へ渡したり、packet位置にordinary変換をかけたりしない。
 contextを切り替える関数では、戻り値のpositionがどちらの座標かも追う。
+
+`emit_ir_instruction`も実際の終了positionを返し、命令の間では0へ戻さない。
+local loopはopen/closeともcondition上で括弧を出すので、skip経路も同じ位置へ合流する。
+terminatorが自分の処理に必要な位置合わせを行う。
 
 通常call/returnの搬送helperはpersistentなlocal/outboxだけを受け取り、
 `dispatch_persistent_offset`で位置を確定してframe境界を直接またぐ。

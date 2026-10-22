@@ -31,13 +31,12 @@ cell ordinary_persistent_slot(cell slot) {
     if (slot == FRAME_VALUE) { return stage8_data_base + stage8_outbox_base; }
     return stage8_data_base + slot - FRAME_DATA_BASE;
 }
-cell ordinary_scratch(cell slot) {
-    return slot != 0 && slot < FRAME_DATA_BASE && slot != FRAME_VALUE;
-}
 cell emit_move_to(cell position, cell destination) {
     if (!stage8_ordinary_context) { return emit_raw_move(position, destination); }
-    cell from_scratch = ordinary_scratch(position);
-    cell to_scratch = ordinary_scratch(destination);
+    // Keep this classification at its only two uses: a helper call costs a
+    // full selfhost activation on every move emitted by the compiler.
+    cell from_scratch = position != 0 && position < FRAME_DATA_BASE && position != FRAME_VALUE;
+    cell to_scratch = destination != 0 && destination < FRAME_DATA_BASE && destination != FRAME_VALUE;
     if (from_scratch && to_scratch) { return emit_raw_move(position, destination); }
     if (!from_scratch && !to_scratch) {
         position = emit_raw_move(ordinary_persistent_slot(position), ordinary_persistent_slot(destination));

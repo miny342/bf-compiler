@@ -986,7 +986,8 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
     } else {
         fail('H', 'R');
     }
-    position = emit_move_to(position, 0);
+    // Carry the actual pointer to the next instruction. Loop open/close
+    // already agree on their condition cell, including the skipped path.
     if (PROFILE_BF_OUTPUT) {
         if (kind >= IR_LESS && kind <= IR_NOT_EQUAL) {
             emit_profile_category!(0);
@@ -1017,13 +1018,11 @@ cell emit_call_terminator(cell position, NodeId continuation) {
 
     NodeId argument = node_c(continuation);
     while (!node_is_null(argument)) {
-        cell source = node_value(argument);
-        cell destination = arena_read(argument, FIELD_B_PAGE);
+        NodeId operands = arena_node_read(argument, FIELD_TAG);
+        cell source = operands.slot;
+        cell destination = operands.bank;
         cell preserve = arena_read(argument, FIELD_A_SLOT);
-        cell cells = 1;
-        if (node_tag(argument) == AST_DECLARATION_ARRAY) {
-            cells = arena_read(argument, FIELD_A_PAGE);
-        }
+        cell cells = operands.page;
         cell index;
         while (index < cells) {
             position = emit_transfer_to_next_context(

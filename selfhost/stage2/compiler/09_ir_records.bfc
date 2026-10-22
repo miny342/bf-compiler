@@ -4,6 +4,8 @@
 // instruction: TAG=opcode, VALUE=data/destination, NEXT=next instruction.
 // scalar instruction: TAG/VALUE/B_PAGE are a contiguous 3-byte operand view.
 // Its allocation kind reserves 10 cells; wider instructions retain 18 cells.
+// call argument: TAG/VALUE/B_PAGE are width/source/destination (width >= 1),
+//                A_SLOT is source preservation. Declaration kind is unneeded.
 // global/array ADDRESS: A_PAGE..A_BANK store low/mid/high (not a NodeId).
 // array: NAME_PAGE/SLOT=offset locals, B_PAGE=storage kind,
 //        C_PAGE/SLOT/BANK=region size low/mid/high.

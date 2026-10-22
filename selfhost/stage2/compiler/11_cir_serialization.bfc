@@ -302,13 +302,10 @@ void emit_cir_terminator(NodeId continuation) {
         compiler_output!(cir_call_argument_count(continuation));
         NodeId argument = node_c(continuation);
         while (!node_is_null(argument)) {
-            compiler_output!(node_value(argument));
-            compiler_output!(arena_read(argument, FIELD_B_PAGE));
-            if (node_tag(argument) == AST_DECLARATION_ARRAY) {
-                compiler_output!(arena_read(argument, FIELD_A_PAGE));
-            } else {
-                compiler_output!(1);
-            }
+            NodeId operands = arena_node_read(argument, FIELD_TAG);
+            compiler_output!(operands.slot);
+            compiler_output!(operands.bank);
+            compiler_output!(operands.page);
             argument = node_next(argument);
         }
     } else if (kind == TERM_RETURN) {

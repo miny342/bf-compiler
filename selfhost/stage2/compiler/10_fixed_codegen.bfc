@@ -155,13 +155,11 @@ cell emit_fixed_call(cell position, NodeId continuation) {
     WideValue distance = fixed_function_distance(callee);
     NodeId argument = node_c(continuation);
     while (!node_is_null(argument)) {
-        cell source = node_value(argument);
-        cell target = arena_read(argument, FIELD_B_PAGE);
+        NodeId operands = arena_node_read(argument, FIELD_TAG);
+        cell source = operands.slot;
+        cell target = operands.bank;
         cell preserve = arena_read(argument, FIELD_A_SLOT);
-        cell cells = 1;
-        if (node_tag(argument) == AST_DECLARATION_ARRAY) {
-            cells = arena_read(argument, FIELD_A_PAGE);
-        }
+        cell cells = operands.page;
         cell index;
         while (index < cells) {
             WideValue target_distance = wide_subtract(distance,
