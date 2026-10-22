@@ -802,62 +802,150 @@ cell local_cfg_statement(NodeId statement, cell budget) {
     return 0;
 }
 
+// Conditions need a zero/nonzero value, not a canonical Boolean. Equality
+// uses the same wrapped difference as inequality; the caller chooses polarity.
+void lower_local_test_value(NodeId expression, cell destination, cell difference) {
+    if (!difference) {
+        lower_ast_expression(expression, destination);
+        return;
+    }
+    lower_ast_expression(node_a(expression), destination);
+    cell temporary = allocate_lowering_temp();
+    if (binary_has_immediate(expression)) {
+        cell value = binary_immediate(expression);
+        if (value != 0) {
+            append_ir_instruction(IR_ADD_CONSTANT, destination, 0 - value);
+            arena_write(lowering_instruction_tail, FIELD_A_SLOT, temporary);
+        }
+    } else {
+        lower_ast_expression(node_b(expression), temporary);
+        append_ir_instruction(IR_SUBTRACT, destination, temporary);
+    }
+    release_lowering_temp(temporary);
+}
+
+void append_local_guard_offset(cell guard, cell amount) {
+    if (amount != 0) {
+        cell temporary = allocate_lowering_temp();
+        append_ir_instruction(IR_ADD_CONSTANT, guard, amount);
+        arena_write(lowering_instruction_tail, FIELD_A_SLOT, temporary);
+        release_lowering_temp(temporary);
+    }
+}
+
 void lower_local_cfg_statement(NodeId statement) {
     cell previous_region = lowering_local_region;
     lowering_local_region = 1;
     cell kind = node_kind(statement);
-    if (kind == NODE_WHILE_STATEMENT) {
-        NodeId expression = node_a(statement);
-        cell expression_kind = node_kind(expression);
-        if (expression_kind == NODE_BINARY_EXPRESSION
-            && node_tag(expression) == AST_BINARY_NOT_EQUAL
-            && binary_has_immediate(expression) && binary_immediate(expression) == 0) {
-            expression = node_a(expression);
-            expression_kind = node_kind(expression);
+    NodeId expression = node_a(statement);
+    cell expression_kind = node_kind(expression);
+    cell inverted;
+    // Negation only changes branch polarity. Byte negation preserves zero.
+    while (expression_kind == NODE_UNARY_EXPRESSION) {
+        if (node_tag(expression) == AST_UNARY_NOT) { inverted = 1 - inverted; }
+        expression = node_a(expression);
+        expression_kind = node_kind(expression);
+    }
+    cell difference;
+    if (expression_kind == NODE_BINARY_EXPRESSION) {
+        cell operator = node_tag(expression);
+        if (operator == AST_BINARY_EQUAL || operator == AST_BINARY_NOT_EQUAL) {
+            difference = 1;
+            if (operator == AST_BINARY_EQUAL) { inverted = 1 - inverted; }
         }
-        if ((expression_kind == NODE_NAME_EXPRESSION
+    }
+    if (kind == NODE_WHILE_STATEMENT && !inverted) {
+        NodeId place = expression;
+        cell offset;
+        cell direct = !difference;
+        if (difference && binary_has_immediate(expression)) {
+            place = node_a(expression);
+            expression_kind = node_kind(place);
+            offset = binary_immediate(expression);
+            direct = 1;
+        }
+        if (direct && (expression_kind == NODE_NAME_EXPRESSION
                 || expression_kind == NODE_FIELD_EXPRESSION
                 || expression_kind == NODE_INDEX_EXPRESSION)
-            && node_tag(expression) == RESOLVED_LOCAL) {
-            // Admission above excludes continuation boundaries. The scalar
-            // place keeps its slot throughout the body, so BF can test it
-            // without copying or consuming the user's value. Re-read it at
-            // the closing bracket, including any writes made by the body.
-            cell guard = node_value(expression);
+            && node_tag(place) == RESOLVED_LOCAL) {
+            // No continuation boundary can interrupt the borrowed slot.
+            // Shift only for the test; the body and exit see the original value.
+            cell guard = node_value(place);
+            append_local_guard_offset(guard, 0 - offset);
             append_ir_instruction(IR_LOCAL_OPEN, guard, 0);
+            append_local_guard_offset(guard, offset);
             lower_ast_statement(node_b(statement));
+            append_local_guard_offset(guard, 0 - offset);
             append_ir_instruction(IR_LOCAL_CLOSE, guard, 0);
+            append_local_guard_offset(guard, offset);
             lowering_local_region = previous_region;
             return;
         }
     }
+    // A zero-polarity while needs an additional persistent loop flag. Recheck
+    // the existing admission budget with that cell reserved, including nesting.
+    cell zero_loop;
+    if (kind == NODE_WHILE_STATEMENT && inverted && lowering_temp_next < 0xee) {
+        zero_loop = local_cfg_statement(statement, 0xee - lowering_temp_next);
+    }
     cell condition = allocate_lowering_temp();
-    // Local loops test nonzero directly and consume the owned condition at
-    // body entry. Canonicalizing to 0/1 adds an unnecessary round trip.
-    lower_ast_expression(node_a(statement), condition);
-    if (kind == NODE_WHILE_STATEMENT) {
+    if (zero_loop) {
+        cell flag = allocate_lowering_temp();
+        append_ir_instruction(IR_SET, flag, 1);
+        lower_local_test_value(expression, condition, difference);
         append_ir_instruction(IR_LOCAL_OPEN, condition, 0);
         append_ir_instruction(IR_SET, condition, 0);
-        lower_ast_statement(node_b(statement));
-        lower_ast_expression(node_a(statement), condition);
+        append_ir_instruction(IR_SET, flag, 0);
         append_ir_instruction(IR_LOCAL_CLOSE, condition, 0);
+        append_ir_instruction(IR_LOCAL_OPEN, flag, 0);
+        lower_ast_statement(node_b(statement));
+        lower_local_test_value(expression, condition, difference);
+        append_ir_instruction(IR_LOCAL_OPEN, condition, 0);
+        append_ir_instruction(IR_SET, condition, 0);
+        append_ir_instruction(IR_SET, flag, 0);
+        append_ir_instruction(IR_LOCAL_CLOSE, condition, 0);
+        append_ir_instruction(IR_LOCAL_CLOSE, flag, 0);
+        release_lowering_temp(flag);
     } else {
-        NodeId alternative = node_c(statement);
-        cell other;
-        if (!node_is_null(alternative)) {
-            other = allocate_lowering_temp();
-            append_ir_instruction(IR_SET, other, 1);
-        }
-        append_ir_instruction(IR_LOCAL_OPEN, condition, 0);
-        append_ir_instruction(IR_SET, condition, 0);
-        if (!node_is_null(alternative)) { append_ir_instruction(IR_SET, other, 0); }
-        lower_ast_statement(node_b(statement));
-        append_ir_instruction(IR_LOCAL_CLOSE, condition, 0);
-        if (!node_is_null(alternative)) {
-            append_ir_instruction(IR_LOCAL_OPEN, other, 0);
-            append_ir_instruction(IR_SET, other, 0);
-            lower_ast_statement(alternative);
-            append_ir_instruction(IR_LOCAL_CLOSE, other, 0);
+        lower_local_test_value(expression, condition, difference);
+        if (kind == NODE_WHILE_STATEMENT) {
+            if (inverted) { append_ir_instruction(IR_NOT, condition, 0); }
+            append_ir_instruction(IR_LOCAL_OPEN, condition, 0);
+            append_ir_instruction(IR_SET, condition, 0);
+            lower_ast_statement(node_b(statement));
+            lower_local_test_value(expression, condition, difference);
+            if (inverted) { append_ir_instruction(IR_NOT, condition, 0); }
+            append_ir_instruction(IR_LOCAL_CLOSE, condition, 0);
+        } else {
+            NodeId consequent = node_b(statement);
+            NodeId alternative = node_c(statement);
+            if (inverted) {
+                if (node_is_null(alternative)
+                    && !local_cfg_statement(statement, 0xef - lowering_temp_next)) {
+                    // Swapping a missing arm adds an else flag. Keep the
+                    // original admission valid for the entire nested body.
+                    append_ir_instruction(IR_NOT, condition, 0);
+                } else {
+                    NodeId swap = consequent; consequent = alternative; alternative = swap;
+                }
+            }
+            cell other;
+            if (!node_is_null(alternative)) {
+                other = allocate_lowering_temp();
+                append_ir_instruction(IR_SET, other, 1);
+            }
+            append_ir_instruction(IR_LOCAL_OPEN, condition, 0);
+            append_ir_instruction(IR_SET, condition, 0);
+            if (!node_is_null(alternative)) { append_ir_instruction(IR_SET, other, 0); }
+            if (!node_is_null(consequent)) { lower_ast_statement(consequent); }
+            append_ir_instruction(IR_LOCAL_CLOSE, condition, 0);
+            if (!node_is_null(alternative)) {
+                append_ir_instruction(IR_LOCAL_OPEN, other, 0);
+                append_ir_instruction(IR_SET, other, 0);
+                lower_ast_statement(alternative);
+                append_ir_instruction(IR_LOCAL_CLOSE, other, 0);
+                release_lowering_temp(other);
+            }
         }
     }
     release_lowering_temp(condition);
