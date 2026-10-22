@@ -1173,7 +1173,9 @@ fn append_fast_block(
     source_len: usize,
 ) -> BodyRange {
     if block.len() > arena.capacity().saturating_sub(arena.len()) {
-        let growth = (source_len / 20).max(block.len()).max(1);
+        // Long plain-BF moves can occupy gigabytes while becoming one RLE
+        // instruction. Bound speculative allocation by instruction count.
+        let growth = (source_len / 20).min(1 << 20).max(block.len()).max(1);
         arena.reserve_exact(growth);
     }
     let range = BodyRange::new(arena.len(), block.len());
@@ -1210,7 +1212,7 @@ fn parse_optimized_with_options(
     enabled: Optimizations,
 ) -> Result<FastProgram, Error> {
     let mut blocks = vec![FastBlock::root()];
-    let mut arena = Vec::with_capacity(source.len().saturating_div(3));
+    let mut arena = Vec::with_capacity(source.len().saturating_div(3).min(1 << 20));
     let mut optimizations = Vec::new();
     let mut ordinal = 0_u64;
     let mut range_index = 0_usize;
