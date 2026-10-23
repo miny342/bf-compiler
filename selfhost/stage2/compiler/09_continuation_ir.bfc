@@ -435,7 +435,7 @@ void lower_dynamic_aggregate(
         capacity = type_cells(expression_type(root));
     }
     if (lowering_batch_load && cells == 3 && node_tag(expression) == RESOLVED_GLOBAL_DYNAMIC
-        && capacity.mid != 0 && capacity.high == 0) {
+        && (LEFT_STACK || capacity.mid != 0) && capacity.high == 0) {
         append_array_ir_instruction(IR_ARRAY_LOAD_THREE, destination, offset_low, offset_high,
             base, capacity, node_tag(expression));
         release_lowering_temp(offset_low);
@@ -1071,7 +1071,8 @@ void lower_ast_statement(NodeId statement) {
                 WideValue offset = wide_subtract(resolved_address(remote), base);
                 if (!wide_is_zero(offset)) { append_offset_ir_instruction(IR_OFFSET_ADD_CONSTANT, low, high, 0, offset); }
                 index = 0;
-                if (lowering_batch_load && cells == 3 && capacity.mid != 0 && capacity.high == 0) {
+                if (lowering_batch_load && cells == 3 && node_tag(remote) == RESOLVED_GLOBAL_DYNAMIC
+                    && (LEFT_STACK || capacity.mid != 0) && capacity.high == 0) {
                     append_array_ir_instruction(IR_ARRAY_STORE_THREE, snapshot, low, high, base, capacity, node_tag(remote));
                     index = cells;
                 }
@@ -1186,7 +1187,7 @@ void lower_ast_statement(NodeId statement) {
                 lower_dynamic_offset(left, offset_low, offset_high);
                 WideValue capacity = dynamic_region_cells(left);
                 if (lowering_batch_load && aggregate_cells == 3 && node_tag(left) == RESOLVED_GLOBAL_DYNAMIC
-                    && capacity.mid != 0 && capacity.high == 0) {
+                    && (LEFT_STACK || capacity.mid != 0) && capacity.high == 0) {
                     append_dynamic_portal(IR_ARRAY_STORE_THREE, snapshot, left, offset_low, offset_high);
                     release_lowering_temp(offset_low);
                     release_lowering_temp(snapshot);

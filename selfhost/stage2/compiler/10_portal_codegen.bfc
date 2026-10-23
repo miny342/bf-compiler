@@ -30,7 +30,7 @@ cell needs_array_portal(NodeId instruction) {
     cell kind = node_tag(instruction);
     return ((kind >= IR_ARRAY_LOAD && kind <= IR_ARRAY_SUBTRACT) || portal_is_span(kind) || ir_is_wide_array(kind))
         && arena_read(instruction, ARRAY_IR_FIELD_STORAGE) == RESOLVED_GLOBAL_DYNAMIC
-        && (arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID) != 0 || arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) != 0);
+        && (LEFT_STACK || arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID) != 0 || arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) != 0);
 }
 
 // Allocate a resume immediately after its request, preserving function ranges.

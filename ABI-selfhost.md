@@ -522,3 +522,8 @@ global全体がbank0を超える場合はnarrow regionも共通wide accessorへ�
 
 公開CIRは論理配置を出し、Rust consumerは自身のABIで実行する。左向きstackの容量や
 物理配置をCIRへ追加していない。このtargetは新しいheap型・pointer・allocation intrinsicを導入しない。
+
+このtargetでは255セル以下の動的global accessも共通portalへ送り、配列別のinline selectorを
+複製しない。3セルのglobal aggregate／load/storeも同じ共有spanへまとめる。local配列の
+通常のaggregate読書きは従来のinline scalar展開を維持し、global専用span IRへ送らない。
+load/store intrinsicのremote側は、従来通りglobal cell配列に限定する。

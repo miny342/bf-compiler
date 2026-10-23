@@ -53,6 +53,20 @@ def main():
                 output(before);output(after);output(pad[0][0]);output(pad[1][128]);}}
             ''', [(b''.join(bytes((1,b,p,s,v)) for b in [0,1] for p in [0,1,255]
                             for s in [0,254,255] for v in [0,1,127,255])+b'\0', None)]),
+        ('pool-page-carry', '''cell marker;cell[255][256] pad;cell[256] g;
+            void main(){marker=71;pad[0][0]=72;while(input()){
+              cell s=input();cell v=input();g[s]=v;output(g[s]);
+              if(s<254){cell[3] b;b[0]=v;b[1]=v+1;b[2]=v+2;
+                store(g[s],b);load(b,g[s]);output(b[0]);output(b[1]);output(b[2]);}
+              output(g[255]);output(marker);output(pad[0][0]);}}''',
+         [(b''.join(bytes((1,s,v)) for s in [0,1,253,254,255]
+                    for v in [0,1,127,255])+b'\0', None)]),
+        ('local-aggregates', '''struct T{cell x;cell y;cell z;}void main(){T[4] a;T b;
+            cell i=input();b.x=1;b.y=127;b.z=255;a[i]=b;
+            b.x=0;b.y=0;b.z=0;b=a[i];output(b.x);output(b.y);output(b.z);
+            a[0].x=65;a[0].y=66;a[0].z=67;a[i]=a[0];
+            b=a[i];output(b.x);output(b.y);output(b.z);}''',
+         [(bytes([n]), None) for n in [0,1,2,3]]),
         ('fixed-main', '''cell g=7;attribute(fixed) cell child(cell a){cell dirty;dirty+=a;return dirty+g;}
             attribute(fixed) void main(){cell a=input();output(child(a));output(child(1));}''',
          [(bytes([n]), None) for n in [0,1,127,255]]),
