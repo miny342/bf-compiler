@@ -12,6 +12,8 @@ cell[16] semantic_scope_slot_base;
 NodeId semantic_current_function;
 NodeId main_function;
 WideValue stage7_static_cells;
+// End of the <=64KiB compact pool; larger globals use a separate root.
+WideValue stage7_compact_cells;
 // Padding may use only address space left after all declared globals fit.
 WideValue stage7_layout_spare;
 cell semantic_names_indexed;
@@ -208,6 +210,96 @@ void align_large_global(WideValue cells) {
     }
     stage7_layout_spare = wide_subtract(stage7_layout_spare, padding);
     stage7_static_cells = wide_add(stage7_static_cells, padding);
+}
+
+// Compact placement uses at most one logical bank, not a fixed reservation.
+// Named scalar/struct globals are attempted before arrays. Array alignment is
+// at least one page and then the next power of two covering the whole array.
+const cell GLOBAL_LAYOUT_COMPACT = 4;
+cell fits_compact_pool(WideValue cells) {
+    return cells.high == 0 || (cells.high == 1 && cells.mid == 0 && cells.low == 0);
+}
+WideValue compact_global_padding(NodeId global, WideValue cells) {
+    WideValue padding;
+    if (node_tag(node_b(global)) != TYPE_ARRAY || wide_is_zero(cells)) { return padding; }
+    WideValue alignment;
+    alignment.mid = 1;
+    while (alignment.high < cells.high || (alignment.high == cells.high
+        && (alignment.mid < cells.mid || (alignment.mid == cells.mid && alignment.low < cells.low)))) {
+        alignment = wide_add(alignment, alignment);
+    }
+    padding.low = 0 - stage7_static_cells.low;
+    if (alignment.high) {
+        padding.mid = 0 - stage7_static_cells.mid;
+        if (stage7_static_cells.low) { padding.mid -= 1; }
+    } else {
+        cell remainder = stage7_static_cells.mid;
+        while (remainder >= alignment.mid) { remainder -= alignment.mid; }
+        if (stage7_static_cells.low) { padding.mid = alignment.mid - 1 - remainder; }
+        else if (remainder) { padding.mid = alignment.mid - remainder; }
+    }
+    return padding;
+}
+void try_compact_global(NodeId global) {
+    WideValue cells = global_cells(global);
+    if (!fits_compact_pool(cells)) { return; }
+    if (stage7_static_cells.high && !wide_is_zero(cells)) { return; }
+    WideValue padding = compact_global_padding(global, cells);
+    // Alignment must not turn a packed program into a 24-bit overflow.
+    if (stage7_layout_spare.high == 0
+        && (padding.mid > stage7_layout_spare.mid
+            || (padding.mid == stage7_layout_spare.mid && padding.low > stage7_layout_spare.low))) {
+        padding = wide_from_cell(0);
+    }
+    WideValue start = wide_add(stage7_static_cells, padding);
+    WideValue end = wide_add(start, cells);
+    if (!fits_compact_pool(end)) { return; }
+    stage7_layout_spare = wide_subtract(stage7_layout_spare, padding);
+    set_global_base(global, start);
+    node_set_tag(global, GLOBAL_LAYOUT_COMPACT);
+    stage7_static_cells = end;
+}
+void layout_left_global_pools() {
+    NodeId global = first_global;
+    while (!node_is_null(global)) {
+        if (node_tag(node_b(global)) != TYPE_ARRAY) { try_compact_global(global); }
+        global = node_next(global);
+    }
+    global = first_global;
+    while (!node_is_null(global)) {
+        if (node_tag(node_b(global)) == TYPE_ARRAY) { try_compact_global(global); }
+        global = node_next(global);
+    }
+    stage7_compact_cells = stage7_static_cells;
+    global = first_global;
+    while (!node_is_null(global)) {
+        if (node_tag(global) != GLOBAL_LAYOUT_COMPACT) {
+            // Heap alignment is relative to its own root. CIR/global handles
+            // remain one logical address space with no 64KiB hole.
+            WideValue relative = wide_subtract(stage7_static_cells, stage7_compact_cells);
+            stage7_static_cells = relative;
+            align_large_global(global_cells(global));
+            stage7_static_cells = wide_add(stage7_static_cells, stage7_compact_cells);
+            set_global_base(global, stage7_static_cells);
+            stage7_static_cells = wide_add(stage7_static_cells, global_cells(global));
+        }
+        global = node_next(global);
+    }
+    // The layout marker is temporary: initializer lowering still distinguishes
+    // scalar and aggregate tags, and declaration order is unchanged.
+    global = first_global;
+    while (!node_is_null(global)) {
+        if (node_tag(global) == GLOBAL_LAYOUT_COMPACT) {
+            cell tag = GLOBAL_LAYOUT_SCALAR;
+            if (type_is_aggregate(node_b(global))) {
+                tag = GLOBAL_LAYOUT_LARGE;
+                WideValue cells = global_cells(global);
+                if (cells.high == 0 && cells.mid == 0) { tag = GLOBAL_LAYOUT_SMALL; }
+            }
+            node_set_tag(global, tag);
+        }
+        global = node_next(global);
+    }
 }
 
 // Small aggregates use reverse declaration order like StaticLayout. Large
@@ -1175,6 +1267,7 @@ void collect_file_declarations() {
     }
 
     stage7_static_cells = wide_from_cell(0);
+    stage7_compact_cells = wide_from_cell(0);
     global = first_global;
     while (!node_is_null(global)) {
         NodeId declaration_name = node_name(global);
@@ -1219,18 +1312,15 @@ void collect_file_declarations() {
         global = node_next(global);
     }
 
-    // The left stack's common root is at the low-address end. Keep every
-    // inline-selected (<256 cell) global before large portal-backed regions.
-    // The original target instead puts its small objects at the high end.
+    // The left stack keeps small objects in a bounded compact pool and larger
+    // objects at a second root. The original target puts small objects last.
     if (LEFT_STACK) {
         stage7_layout_spare.low = 255;
         stage7_layout_spare.mid = 255;
         stage7_layout_spare.high = 255;
         stage7_layout_spare = wide_subtract(stage7_layout_spare, stage7_static_cells);
         stage7_static_cells = wide_from_cell(0);
-        layout_global_group(2);
-        layout_global_group(1);
-        layout_global_group(0);
+        layout_left_global_pools();
     } else {
         layout_global_group(0);
         layout_global_group(1);

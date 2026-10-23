@@ -485,14 +485,14 @@ bank indexも同じcountdown分解を使い、選択済みbit幅に収まる有�
 この経路のpacketはnibble flagにかかわらずnibbleを使う。容量だけでの選択なので、
 大きな配列の先頭だけを使う場合に速くなる保証はない。
 
-## 実験的な有限・左向きstackと共通global root
+## 実験的な有限・左向きstackと二つのglobal pool
 
 `concat-stage2-compiler.sh --enable-left-stack`で選択する既定OFFのtarget。
 同時にbit-PCを選択する。`--stack-kib=N`で1〜16383 KiBを指定でき、省略時は256 KiB。
 Rust製backend自体の配置は変えない。生成BFの実行には予約容量とglobal領域を収容できるテープが必要。
 
 ```text
-0 ... free frontier | persistent activations ← | anchor A | scratch | common root | global pages →
+0 ... free frontier | persistent activations ← | anchor A | scratch/fixed | compact pages | heap pages →
 A = N * 1024
 root persistent head = A - W
 callee head = caller head - W
@@ -509,16 +509,26 @@ anchor右7..13をnibble scratchに使い、16以降に固定context領域とglob
 固定contextには左側のprivate frontierを追加し、返値bufferは従来通りcontextの右側へ分離する。
 動的stackへ戻るScanと固定context間の直接搬送は同じ距離helperを使う。
 
-globalはscalar、255セル以下のaggregate、大きなaggregateの順でlogical baseを割り当てる。
-小さいaggregateは逆宣言順、大きいaggregateは宣言順。initializerの実行順序は宣言順のまま。
-小さい配列を巨大arenaの後ろへ置くと、inline selectorの各caseで大きな移動を発行するため、
-入口側へまとめる。payloadは従来のpage構造でpackingし、globalごとの列には分けない。
+globalは最大65,536 logical cellのcompact poolと、それ以外を置くheap poolへ分ける。
+最初にscalar/struct、次に配列をそれぞれ宣言順にcompactへ試し、収まらないものをheapへ置く。
+compact配列は最低256cell、容量を覆う次の2冪境界へalignする。scalar/structはpackedのまま。
+initializerの実行順序は宣言順を維持する。compactは上限分を予約せず、実使用量とpadding、
+page headerのみを確保する。各poolの最終pageだけ256cell単位へ丸める。
 
-共有portalは配列ごとのbase pageへ移動せず、全要求をanchor近傍のpage0 rootへ送る。
+logical addressはcompact終端からそのままheapへ続き、64KiBの仮想的な空白を挟まない。
+heap側のalignとBF navigationではcompact終端を引いた相対addressを使う。
+最初の大配列はheap相対bank0に配置できる。payloadは両poolとも同じpage構造とし、
+一組の共有accessorで処理する。scalar/定数addressへのアクセスは直接移動を保つ。
+
+共有portalは配列ごとのbase pageへ移動せず、その配列が属するpoolのpage0 rootへ送る。
 配列のbaseのlow byteはcallerで、mid/highは共有wireまたは要求のroot到着時に加える。
+搬送用baseだけをpool相対にし、CIRと共有wireの識別には元のabsolute logical addressを使う。
+相対base/capacityが同じでも異なるrootの配列を混同しない。
 carryとpage digit再構成の一時値52..56はdispatch前に消費し、liveなvalidity9には復元しない。
-global全体がbank0を超える場合はnarrow regionも共通wide accessorへ送り、bank選択幅は
-全globalの最終logical addressで決める。bank0だけならbank移動命令を生成しない。
+heapがbank0を超える場合はnarrow regionも共通wide accessorへ送り、bank選択幅は
+heap相対の最終addressで決める。compactのbank値は常に0で、bank移動をskipする。
+汎用selectorの表現範囲は実際の確保量とは別であり、配列ごとのvalidity判定を維持する。
+無効なspanでcompact末尾から隣のheapへ進むことはない。
 
 公開CIRは論理配置を出し、Rust consumerは自身のABIで実行する。左向きstackの容量や
 物理配置をCIRへ追加していない。このtargetは新しいheap型・pointer・allocation intrinsicを導入しない。
@@ -528,10 +538,10 @@ global全体がbank0を超える場合はnarrow regionも共通wide accessorへ�
 通常のaggregate読書きは従来のinline scalar展開を維持し、global専用span IRへ送らない。
 load/store intrinsicのremote側は、従来通りglobal cell配列に限定する。
 
-大きいglobal（256セル以上）はlogical slot 0へ、64KiB以上のglobalはlogical page 0へ
-alignする。宣言全体がpackedで収まる24-bit address spaceの残りだけをpaddingへ使い、
-予算不足ならそのglobalは従来のpacked baseを保つ。近傍の小globalはpaddingしない。
-これは左stack targetだけの配置であり、16KiB固定global窓やuser heapを導入しない。
+heap側の大きいglobal（256セル以上）は相対slot 0へ、64KiB以上は相対page 0へalignする。
+両poolとも宣言全体がpackedで収まる24-bit address spaceの残りだけをpaddingへ使い、
+予算不足ならそのglobalはpaddingを省く。これは左stack targetだけの配置であり、
+user heapのread/writeやallocation intrinsicは導入しない。
 
 nibble portalはbase.lowが0で、有効なoffsetのpage範囲がbaseのpage nibbleからcarryを
 生じない場合、page定数をdigitへ直接加える。byteへのpack・加算・carry判定・再分解を省く。

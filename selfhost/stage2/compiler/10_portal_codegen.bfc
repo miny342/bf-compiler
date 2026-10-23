@@ -34,6 +34,25 @@ cell needs_array_portal(NodeId instruction) {
         && (LEFT_STACK || arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID) != 0 || arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) != 0);
 }
 
+// Both physical roots use the same page/header geometry and accessor IDs.
+// Absolute logical addresses remain the public CIR/wire identity; only BF
+// navigation and request base addition use a root-relative address.
+cell global_in_heap_pool(WideValue address) {
+    return LEFT_STACK && (address.high > stage7_compact_cells.high
+        || (address.high == stage7_compact_cells.high && (address.mid > stage7_compact_cells.mid
+            || (address.mid == stage7_compact_cells.mid && address.low >= stage7_compact_cells.low))));
+}
+WideValue portal_pool_address(NodeId instruction) {
+    WideValue address = instruction_address(instruction);
+    if (global_in_heap_pool(address)) { address = wide_subtract(address, stage7_compact_cells); }
+    return address;
+}
+WideValue physical_pool_span(WideValue cells) {
+    if (!stage12_portals) { return cells; }
+    if (cells.low) { cells = wide_add_cell(cells, 0 - cells.low); }
+    return physical_page_origin(cells);
+}
+
 // Allocate a resume immediately after its request, preserving function ranges.
 // IDs are assigned again only after all splices and accessor reservation.
 void split_portal_instruction(NodeId continuation, NodeId previous, NodeId instruction) {
@@ -92,7 +111,7 @@ void prepare_array_portals() {
                     WideValue last;
                     last.low = cells.page; last.mid = cells.slot; last.high = cells.bank;
                     last = wide_subtract(last, wide_from_cell(1));
-                    WideValue base = instruction_address(instruction);
+                    WideValue base = portal_pool_address(instruction);
                     last = wide_add_cell(last, base.low);
                     cell maximum = last.high;
                     if (maximum > stage12_bank_tree_maximum) { stage12_bank_tree_maximum = maximum; }
@@ -114,9 +133,11 @@ void prepare_array_portals() {
         return;
     }
     if (LEFT_STACK) {
-        // Every shared request starts at page zero. Narrow regions can lie
-        // above bank zero too, so route them through the same wide accessor.
-        WideValue last = wide_subtract(stage7_static_cells, wide_from_cell(1));
+        // Each root starts at its own page zero and shares the same accessor.
+        // The compact pool fits bank zero; only heap size can require more.
+        WideValue pool_cells = wide_subtract(stage7_static_cells, stage7_compact_cells);
+        if (wide_is_zero(pool_cells)) { pool_cells = stage7_compact_cells; }
+        WideValue last = wide_subtract(pool_cells, wide_from_cell(1));
         stage12_bank_tree_maximum = last.high;
         if (last.high != 0) { stage12_wide_portals = 1; }
         if (stage12_wide_portals) {
@@ -170,6 +191,11 @@ void prepare_array_portals() {
 
 WideValue physical_static_cells() {
     WideValue rounded = stage7_static_cells;
+    if (LEFT_STACK) {
+        WideValue heap = wide_subtract(stage7_static_cells, stage7_compact_cells);
+        rounded = wide_add(physical_pool_span(stage7_compact_cells), physical_pool_span(heap));
+        return wide_add_cell(wide_add(rounded, stage8_fixed_cells), 16);
+    }
     if (stage12_portals) {
         if (rounded.low != 0) {
             rounded = wide_add_cell(rounded, 0 - rounded.low);
@@ -177,7 +203,6 @@ WideValue physical_static_cells() {
         rounded = physical_page_origin(rounded);
     }
     rounded = wide_add(rounded, stage8_fixed_cells);
-    if (LEFT_STACK) { return wide_add_cell(rounded, 16); }
     // Shared scratch sits outside user payload and page protocol headers.
     // It is zero at helper boundaries and never changes logical CIR addresses.
     if (NIBBLE_BF_TRANSFER) {
@@ -188,12 +213,17 @@ WideValue physical_static_cells() {
 
 WideValue physical_global_distance(WideValue address) {
     if (LEFT_STACK) {
+        WideValue root;
+        if (global_in_heap_pool(address)) {
+            address = wide_subtract(address, stage7_compact_cells);
+            root = physical_pool_span(stage7_compact_cells);
+        }
         WideValue physical = address;
         if (stage12_portals) {
             physical = wide_add_cell(physical_page_origin(address), portal_header_cells());
             physical = wide_add_cell(physical, address.low);
         }
-        return wide_add_cell(wide_add(physical, stage8_fixed_cells), 16);
+        return wide_add_cell(wide_add(wide_add(physical, root), stage8_fixed_cells), 16);
     }
     if (!stage12_portals) {
         return wide_subtract(physical_static_cells(), address);
@@ -205,7 +235,9 @@ WideValue physical_global_distance(WideValue address) {
 
 WideValue portal_origin_distance(NodeId instruction) {
     if (LEFT_STACK) {
-        return wide_add_cell(stage8_fixed_cells, 16);
+        WideValue root;
+        if (global_in_heap_pool(instruction_address(instruction))) { root = physical_pool_span(stage7_compact_cells); }
+        return wide_add_cell(wide_add(root, stage8_fixed_cells), 16);
     }
     return wide_subtract(physical_static_cells(),
         physical_page_origin(instruction_address(instruction)));
@@ -343,7 +375,7 @@ cell emit_pool_page_add(cell position, cell value) {
 }
 cell emit_portal_pool_base(cell position, NodeId instruction) {
     if (!LEFT_STACK) { return position; }
-    WideValue base = instruction_address(instruction);
+    WideValue base = portal_pool_address(instruction);
     if (base.high != 0) { position = emit_add_constant(position, WIDE_BANK_BYTE, base.high); }
     if (base.mid == 0) { return position; }
     // A valid offset in these aligned regions cannot carry between page
@@ -450,7 +482,7 @@ cell emit_portal_request(cell position, NodeId continuation) {
         if (NIBBLE_BF_TRANSFER) { target = 12; }
         position = emit_portal_stage_digit(position, high, target, distance, 1);
     }
-    WideValue base = instruction_address(instruction);
+    WideValue base = portal_pool_address(instruction);
     if (base.low != 0) {
         position = emit_add_constant(position, low, base.low);
         position = emit_frame_copy(position, low, 4);

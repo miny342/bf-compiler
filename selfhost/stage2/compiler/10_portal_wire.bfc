@@ -176,7 +176,7 @@ cell emit_wire_request(cell position, NodeId continuation) {
     position = emit_portal_validity(position, instruction);
     position = emit_wire_argument(position, 14, WIRE_VALID);
     position = emit_clear(position, WIRE_SPLIT_CARRY);
-    WideValue base = instruction_address(instruction);
+    WideValue base = portal_pool_address(instruction);
     if (base.low != 0) {
         position = emit_add_constant(position, low, base.low);
         position = emit_frame_copy(position, low, 4);

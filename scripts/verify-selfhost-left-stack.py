@@ -67,6 +67,45 @@ def main():
     cases = [
         ('alignment-budget', layout_source, [(b'', layout_expected)]),
         ('calls', calls['PROGRAM'], [(calls['fixture'](range(256)))]),
+        # Both arrays have relative base zero and the same capacity, but
+        # belong to different roots. Shared wire identity must remain absolute.
+        ('compact-root-identity', '''cell[256] a;cell[128][256] padding;cell[256] b;
+            void main(){while(input()){cell i=input();cell v=input();
+              a[i]=v;b[i]=v+1;output(a[i]);output(b[i]);
+              if(i<254){cell[3] t;t[0]=v;t[1]=v+1;t[2]=v+2;
+                store(a[i],t);t[0]+=7;store(b[i],t);
+                load(t,a[i]);output(t[0]);output(t[1]);output(t[2]);
+                load(t,b[i]);output(t[0]);output(t[1]);output(t[2]);}
+              padding[127][255]=91;output(padding[127][255]);}}''',
+         [(b''.join(bytes((1,i,v)) for i in [0,1,253,254,255]
+                    for v in [0,1,127,255])+b'\0', None)]),
+        ('compact-full-bank', '''cell[256][256] a;cell[256][256] b;
+            void main(){while(input()){cell p=input();cell s=input();cell v=input();
+              a[p][s]=v;b[p][s]=v+1;output(a[p][s]);output(b[p][s]);
+              if(p!=255 || s<254){cell[3] t;t[0]=v;t[1]=v+1;t[2]=v+2;
+                store(a[p][s],t);t[0]+=7;store(b[p][s],t);
+                load(t,a[p][s]);output(t[0]);output(t[1]);output(t[2]);
+                load(t,b[p][s]);output(t[0]);output(t[1]);output(t[2]);}}}''',
+         [(b''.join(bytes((1,p,s,v)) for p in [0,1,255]
+                    for s in [0,254,255] for v in [0,1,255])+b'\0', None)]),
+        # Invalid spans must not cross from the final compact page to the
+        # physically adjacent heap root. Invalid reads return a cleared value.
+        ('compact-root-bounds', '''cell[256][256] a;cell[256][256] b;
+            void main(){cell p=input();cell s=input();
+              a[255][254]=41;a[255][255]=42;b[0][0]=43;
+              cell[3] t;t[0]=1;t[1]=2;t[2]=3;store(a[p][s],t);
+              load(t,a[p][s]);output(t[0]);output(t[1]);output(t[2]);
+              output(a[255][254]);output(a[255][255]);output(b[0][0]);}''',
+         [(bytes((255,s)), bytes((0,0,0,41,42,43))) for s in [254,255]]),
+        ('compact-partial-page', '''cell marker;cell[17] a;cell[2][256][256] b;
+            void main(){marker=71;while(input()){cell i=input();cell v=input();
+              a[i]=v;b[0][0][i]=v+1;output(a[i]);output(b[0][0][i]);
+              b[1][255][255]=v+2;output(b[1][255][255]);output(marker);}}''',
+         [(b''.join(bytes((1,i,v)) for i in [0,1,16]
+                    for v in [0,1,255])+b'\0', None)]),
+        ('compact-static-only', '''cell[2][256][256] b;cell g=7;
+            void main(){b[1][255][255]=42;output(g);output(b[1][255][255]);}''',
+         [(b'', bytes((7,42)))]),
         ('pool-bases', '''cell[2][129] pad;cell[2][256][256] a;
             cell[2][256][256] b;cell[3][256] c;cell before;cell after;
             void main(){before=71;after=72;pad[0][0]=73;pad[1][128]=74;
@@ -139,7 +178,8 @@ def main():
             assert counts[0] == counts[1], (name, 'logical counters')
         print(name + ': native/RLE and counters passed', flush=True)
         # Zero-slot function import is a pre-existing Rust CIR limitation.
-        if args.cir_compiler and name not in ['empty-fixed', 'fixed-abort']:
+        # CIR VM traps invalid spans; the selfhost BF portal returns zero.
+        if args.cir_compiler and name not in ['empty-fixed', 'fixed-abort', 'compact-root-bounds']:
             wire = path.with_suffix('.cir')
             wire.write_bytes(run([*interp, str(args.cir_compiler.resolve())], source.encode()).stdout)
             imported = work / (name + '-imported.bf')
@@ -153,6 +193,21 @@ def main():
                 assert run([compiler, '--cir-input', str(wire), '--run-ir'], data).stdout == expected, (name, 'CIR VM')
                 assert run([*interp, str(imported)], data).stdout == expected, (name, 'CIR BF')
             print(name + ': public CIR VM/BF passed', flush=True)
+
+    if args.cir_compiler:
+        # Total payload exactly 0xffffff: neither a virtual 64KiB gap nor
+        # alignment padding may reduce the existing logical address capacity.
+        # BF adds protocol headers; exercise this logical edge through CIR VM.
+        source = '''cell small;cell[255][256][256] huge;
+            cell[255][256] tail;cell[254] bytes;
+            void main(){small=65;bytes[253]=66;
+              huge[254][255][255]=67;tail[254][255]=68;
+              output(small);output(bytes[253]);
+              output(huge[254][255][255]);output(tail[254][255]);}'''
+        wire = work / 'full-logical-capacity.cir'
+        wire.write_bytes(run([*interp, str(args.cir_compiler.resolve())], source.encode()).stdout)
+        assert run([compiler, '--cir-input', str(wire), '--run-ir']).stdout == b'ABCD'
+        print('24-bit logical capacity: public CIR VM passed', flush=True)
 
     # Capacity only shifts the starting anchor; relative navigation is the
     # same. Shrink one generated program to 1 KiB and cross its left edge.
