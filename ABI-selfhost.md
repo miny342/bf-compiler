@@ -537,3 +537,13 @@ nibble portalはbase.lowが0で、有効なoffsetのpage範囲がbaseのpage nib
 生じない場合、page定数をdigitへ直接加える。byteへのpack・加算・carry判定・再分解を省く。
 非align baseや大きい範囲は既存の汎用加算を使う。invalid requestはselectorを実行せず、
 既存のcleanupでdigitを消費する。型のfield offsetとglobal間の独立性を維持し、公開CIRにも同じalign済みlogical baseを出力する。
+
+左stackのpage経路では、上位の帰路digit15を16-page blockの入口へ残す。
+下位page往復は先にその入口へ戻るため、digit15をpayloadのpageまで運んで戻す必要がない。
+wide accessorはslot carryをpage byteへ正規化済みなので、low digitの16は生成しない。
+この経路のselectorは0..15だけを出し、narrow経路のcarry16対応は維持する。
+
+Scan bank搬送のbit幅は値域に合わせる。nibble有効時のspan width（1または3）は2bit、
+slot/page digitは4bit、payloadと加減算operandは8bit。nibble無効時のbyte搬送は維持する。
+bank treeでもspan widthは既にnative digitなのでbyte分解を省き、add/subで未使用の
+aggregate bufferはbankへ搬送しない。いずれも左stack実験内の生成方式で、headerサイズは変えない。

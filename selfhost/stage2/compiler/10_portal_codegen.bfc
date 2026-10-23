@@ -662,7 +662,9 @@ cell emit_portal_page_case(
             if (counter == 13) {
                 position = emit_portal_move_field(position, 12, distance, 0);
             }
-            if (counter == 12) { position = emit_portal_move_field(position, 15, distance, 0); }
+            // The upper return digit can stay at this 16-page block root:
+            // the low return always reaches it before the high return runs.
+            if (!LEFT_STACK && counter == 12) { position = emit_portal_move_field(position, 15, distance, 0); }
         } else {
             if (kind == IR_ARRAY_LOAD && !stage12_span_portals) {
                 position = emit_portal_move_field(position, 7, distance, 1);
@@ -673,7 +675,7 @@ cell emit_portal_page_case(
                     index += 1;
                 }
             }
-            if (counter == 14) {
+            if (!LEFT_STACK && counter == 14) {
                 position = emit_portal_move_field(position, 15, distance, 1);
             }
         }
@@ -708,7 +710,9 @@ cell emit_portal_page_digit(cell position, cell counter, WideValue stride, cell 
     // A region with an unaligned base can carry into low digit 16, allowing
     // page 256 without widening the logical 16-bit index.
     cell maximum = 16;
-    if (counter == 13 || counter == 15) { maximum = 15; }
+    // Wide entry already normalizes the slot carry into the page byte.
+    // Its low digit cannot be16; the narrow legacy path still accepts it.
+    if (counter == 13 || counter == 15 || (LEFT_STACK && stage12_wide_portals)) { maximum = 15; }
     WideValue distance;
     return emit_portal_page_level(position, counter, stride, distance,
         maximum, kind, reverse, 0);

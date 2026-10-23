@@ -121,9 +121,9 @@ cell emit_bank_split(cell position, cell source, cell base, cell bits) {
 
 // This is only called for a non-root selected bank. Bits/guards 88..97 are
 // zero on entry/exit, outside both PC packets and their landing window.
-cell emit_wide_bank_move(cell position, cell field, WideValue stride, cell reverse) {
-    cell bit_count = 8;
-    if (field == 3 || field == 4 || field == 12 || field == 13) { bit_count = 4; }
+// bit_count is the value range, not the storage width. In nibble mode a
+// scalar/triple span width needs only two bits; add/sub operands need eight.
+cell emit_wide_bank_move(cell position, cell field, WideValue stride, cell reverse, cell bit_count) {
     if (!NIBBLE_BF_TRANSFER && bit_count == 8 && field != 8) {
         position = emit_loop_open(position, field); compiler_output!('-');
         position = emit_wide_bank_route(position, stride, reverse);
@@ -160,15 +160,22 @@ cell emit_wide_bank_out(cell position, WideValue stride, cell kind) {
     position = emit_loop_close(WIDE_BANK_BACKWARD, WIDE_BANK_BYTE);
     // Keep the outer bank-byte guard open across the request transport.
     if (NIBBLE_BF_TRANSFER) {
-        position = emit_wide_bank_move(position, 3, stride, 0);
-        position = emit_wide_bank_move(position, 4, stride, 0);
-    } else { position = emit_wide_bank_move(position, 8, stride, 0); }
-    position = emit_wide_bank_move(position, 12, stride, 0);
-    position = emit_wide_bank_move(position, 13, stride, 0);
-    if (stage12_span_portals || !portal_is_load(kind)) { position = emit_wide_bank_move(position, 7, stride, 0); }
-    if (stage12_span_portals && !portal_is_load(kind)) {
+        position = emit_wide_bank_move(position, 3, stride, 0, 4);
+        position = emit_wide_bank_move(position, 4, stride, 0, 4);
+    } else { position = emit_wide_bank_move(position, 8, stride, 0, 8); }
+    position = emit_wide_bank_move(position, 12, stride, 0, 4);
+    position = emit_wide_bank_move(position, 13, stride, 0, 4);
+    if (stage12_span_portals || !portal_is_load(kind)) {
+        cell bits = 8;
+        if (LEFT_STACK && NIBBLE_BF_TRANSFER && stage12_span_portals
+            && (portal_base_kind(kind) == IR_ARRAY_LOAD || portal_base_kind(kind) == IR_ARRAY_STORE)) { bits = 2; }
+        position = emit_wide_bank_move(position, 7, stride, 0, bits);
+    }
+    // Add/sub uses header7, never the aggregate buffer.
+    if (stage12_span_portals && !portal_is_load(kind)
+        && (!LEFT_STACK || portal_base_kind(kind) == IR_ARRAY_STORE)) {
         cell field = portal_buffer_base();
-        while (field < portal_header_cells()) { position = emit_wide_bank_move(position, field, stride, 0); field += 1; }
+        while (field < portal_header_cells()) { position = emit_wide_bank_move(position, field, stride, 0, 8); field += 1; }
     }
     position = emit_wide_bank_route(position, stride, 0);
     // The selected bank byte is zero, so the outer guard unwinds here.
@@ -183,8 +190,8 @@ cell emit_wide_bank_in(cell position, WideValue stride, cell kind) {
     if (portal_is_load(kind)) {
         if (stage12_span_portals) {
             cell field = portal_buffer_base();
-            while (field < portal_header_cells()) { position = emit_wide_bank_move(position, field, stride, 1); field += 1; }
-        } else { position = emit_wide_bank_move(position, 7, stride, 1); }
+            while (field < portal_header_cells()) { position = emit_wide_bank_move(position, field, stride, 1, 8); field += 1; }
+        } else { position = emit_wide_bank_move(position, 7, stride, 1, 8); }
     }
     position = emit_move_to(position, WIDE_BANK_BACKWARD);
     compiler_output!('['); compiler_output!('-');

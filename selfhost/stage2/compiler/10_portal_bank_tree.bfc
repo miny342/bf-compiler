@@ -94,7 +94,11 @@ cell emit_bank_tree_out(cell position, WideValue stride, cell kind) {
     cell length = stage12_bank_tree_bits + 4;
     if (stage12_span_portals || !portal_is_load(kind)) {
         // Header7 is a width for span reads/writes, but a full byte for +=/-=.
-        position = emit_bank_tree_pack_byte(position, 7, packet + 4);
+        if (LEFT_STACK && stage12_span_portals
+            && (portal_base_kind(kind) == IR_ARRAY_LOAD || portal_base_kind(kind) == IR_ARRAY_STORE)) {
+            // Width is1 or3, already a native digit. The high digit is zero.
+            position = emit_transfer(position, 7, packet + 4, 0);
+        } else { position = emit_bank_tree_pack_byte(position, 7, packet + 4); }
         length = stage12_bank_tree_bits + 6;
     }
     if (stage12_span_portals && !portal_is_load(kind)) {
