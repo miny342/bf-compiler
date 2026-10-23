@@ -527,3 +527,13 @@ global全体がbank0を超える場合はnarrow regionも共通wide accessorへ�
 複製しない。3セルのglobal aggregate／load/storeも同じ共有spanへまとめる。local配列の
 通常のaggregate読書きは従来のinline scalar展開を維持し、global専用span IRへ送らない。
 load/store intrinsicのremote側は、従来通りglobal cell配列に限定する。
+
+大きいglobal（256セル以上）はlogical slot 0へ、64KiB以上のglobalはlogical page 0へ
+alignする。宣言全体がpackedで収まる24-bit address spaceの残りだけをpaddingへ使い、
+予算不足ならそのglobalは従来のpacked baseを保つ。近傍の小globalはpaddingしない。
+これは左stack targetだけの配置であり、16KiB固定global窓やuser heapを導入しない。
+
+nibble portalはbase.lowが0で、有効なoffsetのpage範囲がbaseのpage nibbleからcarryを
+生じない場合、page定数をdigitへ直接加える。byteへのpack・加算・carry判定・再分解を省く。
+非align baseや大きい範囲は既存の汎用加算を使う。invalid requestはselectorを実行せず、
+既存のcleanupでdigitを消費する。型のfield offsetとglobal間の独立性を維持し、公開CIRにも同じalign済みlogical baseを出力する。

@@ -1,5 +1,6 @@
-// BF-only lowering for large global dynamic regions. Logical addresses and CIR
-// stay packed. Physical globals use [16 protocol cells | 256 payload cells].
+// BF-only lowering for global dynamic regions. The original target keeps
+// logical globals packed; LEFT_STACK may align their bases (also in CIR).
+// Physical globals use [protocol cells | 256 payload cells].
 // Scalar/triple reads share one accessor, and scalar/triple writes share one.
 // A shared 3-cell buffer extends only page headers. A request
 // switches the dispatcher context to its base page; its site-specific resume
@@ -345,6 +346,24 @@ cell emit_portal_pool_base(cell position, NodeId instruction) {
     WideValue base = instruction_address(instruction);
     if (base.high != 0) { position = emit_add_constant(position, WIDE_BANK_BYTE, base.high); }
     if (base.mid == 0) { return position; }
+    // A valid offset in these aligned regions cannot carry between page
+    // digits. Add the constant digits directly, without pack/add/split.
+    // Invalid requests skip selection and the existing cleanup drains them.
+    if (NIBBLE_BF_TRANSFER && base.low == 0
+        && arena_read(instruction, ARRAY_IR_FIELD_CELLS_HIGH) == 0) {
+        cell maximum = arena_read(instruction, ARRAY_IR_FIELD_CELLS_MID);
+        cell low_cells = arena_read(instruction, ARRAY_IR_FIELD_CELLS_LOW);
+        if (low_cells == 0) { maximum -= 1; }
+        if (maximum < 16) {
+            cell digit = base.mid;
+            cell upper;
+            while (digit >= 16) { digit -= 16; upper += 1; }
+            if (digit + maximum < 16) {
+                position = emit_add_constant(position, 12, digit);
+                return emit_add_constant(position, 13, upper);
+            }
+        }
+    }
     if (NIBBLE_BF_TRANSFER) {
         // Save the low-byte carry while converting the page byte back into
         // native digits. Slot bits3/4 and all PC packets stay untouched.

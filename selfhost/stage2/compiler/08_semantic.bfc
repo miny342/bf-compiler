@@ -12,6 +12,8 @@ cell[16] semantic_scope_slot_base;
 NodeId semantic_current_function;
 NodeId main_function;
 WideValue stage7_static_cells;
+// Padding may use only address space left after all declared globals fit.
+WideValue stage7_layout_spare;
 cell semantic_names_indexed;
 
 // After parsing, NAME_RECORD's intern-chain link can point to a
@@ -163,9 +165,9 @@ void set_global_cells(NodeId global, WideValue cells) {
 }
 
 // Match the Rust static layout's one-payload-chunk cutoff. The selfhost
-// backend keeps logical global cells packed, so this changes only the order
-// in which bases are assigned; physical portal expansion remains in the ABI
-// codegen.
+// original backend keeps logical globals packed; LEFT_STACK also aligns
+// large bases within its spare address budget. Physical portal expansion
+// remains in the ABI codegen.
 // collect_file_declarations records this class before layout walks the list.
 // Nonzero tags remain aggregate globals for initializer lowering.
 const cell GLOBAL_LAYOUT_SCALAR = 0;
@@ -188,6 +190,26 @@ cell global_is_hot_token_buffer(NodeId global) {
     return node_tag(global) == GLOBAL_LAYOUT_TOKEN_BUFFER;
 }
 
+// Large pool regions start at slot zero; bank-sized regions also start at
+// page zero. Keep packed placement if padding would exhaust 24-bit addresses.
+void align_large_global(WideValue cells) {
+    if (!LEFT_STACK || (cells.mid == 0 && cells.high == 0)) { return; }
+    WideValue padding;
+    padding.low = 0 - stage7_static_cells.low;
+    if (cells.high != 0) {
+        padding.mid = 0 - stage7_static_cells.mid;
+        if (stage7_static_cells.low != 0) { padding.mid -= 1; }
+    }
+    if (wide_is_zero(padding)) { return; }
+    if (stage7_layout_spare.high == 0
+        && (padding.mid > stage7_layout_spare.mid
+            || (padding.mid == stage7_layout_spare.mid && padding.low > stage7_layout_spare.low))) {
+        return;
+    }
+    stage7_layout_spare = wide_subtract(stage7_layout_spare, padding);
+    stage7_static_cells = wide_add(stage7_static_cells, padding);
+}
+
 // Small aggregates use reverse declaration order like StaticLayout. Large
 // aggregates retain declaration order so hot selfhost workspaces stay near
 // their existing neighbors; portal traversal is decided later from the
@@ -198,6 +220,7 @@ void layout_global_group(cell group) {
         while (!node_is_null(global)) {
             if (global_matches_layout_group(global, group)
                 && global_is_hot_token_buffer(global) == LEFT_STACK) {
+                if (LEFT_STACK) { align_large_global(global_cells(global)); }
                 set_global_base(global, stage7_static_cells);
                 stage7_static_cells = wide_add(
                     stage7_static_cells, global_cells(global)
@@ -209,6 +232,7 @@ void layout_global_group(cell group) {
         while (!node_is_null(global)) {
             if (global_matches_layout_group(global, group)
                 && global_is_hot_token_buffer(global) != LEFT_STACK) {
+                if (LEFT_STACK) { align_large_global(global_cells(global)); }
                 set_global_base(global, stage7_static_cells);
                 stage7_static_cells = wide_add(
                     stage7_static_cells, global_cells(global)
@@ -1191,6 +1215,7 @@ void collect_file_declarations() {
         }
         node_set_tag(global, layout_tag);
         set_global_cells(global, cells);
+        if (LEFT_STACK) { stage7_static_cells = wide_add(stage7_static_cells, cells); }
         global = node_next(global);
     }
 
@@ -1198,6 +1223,11 @@ void collect_file_declarations() {
     // inline-selected (<256 cell) global before large portal-backed regions.
     // The original target instead puts its small objects at the high end.
     if (LEFT_STACK) {
+        stage7_layout_spare.low = 255;
+        stage7_layout_spare.mid = 255;
+        stage7_layout_spare.high = 255;
+        stage7_layout_spare = wide_subtract(stage7_layout_spare, stage7_static_cells);
+        stage7_static_cells = wide_from_cell(0);
         layout_global_group(2);
         layout_global_group(1);
         layout_global_group(0);

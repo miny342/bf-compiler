@@ -38,7 +38,34 @@ def main():
         path = work / (name + '.bf'); path.write_bytes(bf)
         return path
 
+    # Exercise real layout helpers at the 24-bit edge without allocating a
+    # near-16MiB tape or constructing a huge selector just to test padding.
+    arena = (ROOT / 'selfhost/stage2/compiler/06_arena.bfc').read_text()
+    arithmetic = arena[arena.index('struct WideValue {'):arena.index('WideValue wide_multiply_length(')]
+    semantic = (ROOT / 'selfhost/stage2/compiler/08_semantic.bfc').read_text()
+    align = semantic[semantic.index('void align_large_global('):].split('\n}\n', 1)[0] + '\n}\n'
+    layout_source = ('const cell LEFT_STACK=1;WideValue stage7_static_cells;WideValue stage7_layout_spare;'
+        'void fail(cell a,cell b){output(69);abort();}' + arithmetic + align +
+        'void check(cell l,cell m,cell h,cell sl,cell sm,cell sh,cell cl,cell cm,cell ch){'
+        'stage7_static_cells.low=l;stage7_static_cells.mid=m;stage7_static_cells.high=h;'
+        'stage7_layout_spare.low=sl;stage7_layout_spare.mid=sm;stage7_layout_spare.high=sh;'
+        'WideValue c;c.low=cl;c.mid=cm;c.high=ch;align_large_global(c);'
+        'output(stage7_static_cells.low);output(stage7_static_cells.mid);output(stage7_static_cells.high);'
+        'output(stage7_layout_spare.low);output(stage7_layout_spare.mid);output(stage7_layout_spare.high);}'
+        'void main(){'
+        'check(5,2,1,255,0,0,0,1,0);'   # page padding fits
+        'check(5,2,1,250,0,0,0,1,0);'   # one byte short: retain packed base
+        'check(5,2,1,255,255,0,0,0,1);' # bank padding
+        'check(5,2,1,251,253,0,0,0,1);' # exact bank padding budget
+        'check(1,255,255,0,0,0,0,1,0);'# near upper edge: no available padding
+        'check(5,2,1,255,255,0,16,0,0);'# small aggregate remains packed
+        'check(0,0,2,255,255,0,0,0,1);}' )
+    layout_expected = bytes([0,3,1,4,0,0, 5,2,1,250,0,0,
+        0,0,2,4,2,0, 0,0,2,0,0,0, 1,255,255,0,0,0,
+        5,2,1,255,255,0, 0,0,2,255,255,0])
+
     cases = [
+        ('alignment-budget', layout_source, [(b'', layout_expected)]),
         ('calls', calls['PROGRAM'], [(calls['fixture'](range(256)))]),
         ('pool-bases', '''cell[2][129] pad;cell[2][256][256] a;
             cell[2][256][256] b;cell[3][256] c;cell before;cell after;
@@ -61,6 +88,17 @@ def main():
               output(g[255]);output(marker);output(pad[0][0]);}}''',
          [(b''.join(bytes((1,s,v)) for s in [0,1,253,254,255]
                     for v in [0,1,127,255])+b'\0', None)]),
+        ('pool-aligned-digits', '''cell marker;cell[13][256] pad;
+            cell[3][256] a;cell[3][256] b;
+            void main(){marker=77;pad[0][0]=78;while(input()){
+              cell p=input();cell s=input();cell v=input();
+              a[p][s]=v;b[p][s]=v+1;output(a[p][s]);output(b[p][s]);
+              if(p != 2 || s < 254){cell[3] t;t[0]=v;t[1]=v+1;t[2]=v+2;
+              store(a[p][s],t);load(t,a[p][s]);output(t[0]);output(t[1]);output(t[2]);
+              store(b[p][s],t);load(t,b[p][s]);output(t[0]);output(t[1]);output(t[2]);
+              output(marker);output(pad[0][0]);}}}''',
+         [(b''.join(bytes((1,p,s,v)) for p in [0,1,2]
+                    for s in [0,254,255] for v in [0,1,255])+b'\0', None)]),
         ('local-aggregates', '''struct T{cell x;cell y;cell z;}void main(){T[4] a;T b;
             cell i=input();b.x=1;b.y=127;b.z=255;a[i]=b;
             b.x=0;b.y=0;b.z=0;b=a[i];output(b.x);output(b.y);output(b.z);
