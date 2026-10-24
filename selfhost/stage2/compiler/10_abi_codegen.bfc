@@ -117,8 +117,12 @@ cell emit_offset_instruction(cell position, NodeId instruction) {
     return position;
 }
 
+// Unlike raw portal headers, an ordinary bit context starts each instruction
+// with consumed packet scratch11..14 at zero and restores that invariant.
 cell emit_frame_booleanize(cell position, cell destination) {
-    position = emit_clear(position, FRAME_SCRATCH_0);
+    if (!BIT_PC_DISPATCH || !stage8_ordinary_context) {
+        position = emit_clear(position, FRAME_SCRATCH_0);
+    }
     position = emit_loop_open(position, destination);
     position = emit_clear(position, destination);
     position = emit_move_to(position, FRAME_SCRATCH_0);
@@ -129,7 +133,9 @@ cell emit_frame_booleanize(cell position, cell destination) {
 }
 
 cell emit_frame_not(cell position, cell destination) {
-    position = emit_constant(position, FRAME_SCRATCH_0, 1);
+    if (BIT_PC_DISPATCH && stage8_ordinary_context) {
+        position = emit_add_constant(position, FRAME_SCRATCH_0, 1);
+    } else { position = emit_constant(position, FRAME_SCRATCH_0, 1); }
     position = emit_loop_open(position, destination);
     position = emit_clear(position, destination);
     position = emit_clear(position, FRAME_SCRATCH_0);
@@ -139,7 +145,9 @@ cell emit_frame_not(cell position, cell destination) {
 }
 
 cell emit_frame_negate(cell position, cell destination) {
-    position = emit_clear(position, FRAME_SCRATCH_0);
+    if (!BIT_PC_DISPATCH || !stage8_ordinary_context) {
+        position = emit_clear(position, FRAME_SCRATCH_0);
+    }
     position = emit_transfer(position, destination, FRAME_SCRATCH_0, 1);
     position = emit_transfer(position, FRAME_SCRATCH_0, destination, 0);
     return position;
@@ -151,13 +159,15 @@ cell emit_frame_less(cell position, cell left, cell right, cell result) {
     }
     // Operands are data cells (>=16). Use existing private scratch 11..14 as
     // right | flag=1 | zero | left, consuming both operands only once.
-    position = emit_clear(position, FRAME_SCRATCH_0);
-    position = emit_clear(position, FRAME_SCRATCH_1);
-    position = emit_clear(position, FRAME_SCRATCH_2);
-    position = emit_clear(position, FRAME_SCRATCH_3);
+    if (!BIT_PC_DISPATCH || !stage8_ordinary_context) {
+        position = emit_clear(position, FRAME_SCRATCH_0);
+        position = emit_clear(position, FRAME_SCRATCH_1);
+        position = emit_clear(position, FRAME_SCRATCH_2);
+        position = emit_clear(position, FRAME_SCRATCH_3);
+    }
     position = emit_transfer(position, right, FRAME_SCRATCH_0, 0);
     position = emit_transfer(position, left, FRAME_SCRATCH_3, 0);
-    position = emit_constant(position, FRAME_SCRATCH_1, 1);
+    position = emit_add_constant(position, FRAME_SCRATCH_1, 1);
     position = emit_move_to(position, FRAME_SCRATCH_0);
     compiler_output!('['); compiler_output!('>'); compiler_output!('>'); compiler_output!('>');
     compiler_output!('['); compiler_output!('-'); compiler_output!('<'); compiler_output!(']');

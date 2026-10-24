@@ -24,6 +24,9 @@ ERRORS = [
     ("cell x;void x(){}void x(){}void main(){}", "GU"),
     ("const cell x=1;const cell x=2;struct x{cell v;}void main(){}", "GP"),
     ("macro x(){}cell x;void main(){}", "DS"),
+    # Constant promotion must not bypass the original enum operand checks.
+    ("enum E{A}void main(){E v=E::A;output(v==0);}", "FV"),
+    ("const cell Z=0;enum E{A}void main(){E v=E::A;output(v==Z);}", "FV"),
 ]
 PROGRAM = """
 const cell N=M+1;

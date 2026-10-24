@@ -34,12 +34,21 @@ def main():
                           f"output(a>{value});output(a>={value});"
                           f"output(a=={value});output(a!={value});")
     # Named constants and side effects retain their existing evaluation rules.
-    source = ("const cell C=255;cell hits;cell side(){hits+=1;return 1;}"
+    named = [("Z", 0), ("K", 16), ("C", 255)]
+    named_statements = "".join(f"output(a<{name});output(a<={name});"
+                               f"output(a>{name});output(a>={name});" for name, _ in named)
+    source = ("const cell C=255;const cell Z=0;const cell K=16;enum E{A,B}"
+              "cell hits;cell side(){hits+=1;return 1;}"
+              "cell[7] ignored(){hits+=99;cell[7] a;return a;}"
               "void main(){while(input()){cell a=input();cell b;"
               + "".join(statements)
               + "output(a+C);b=a;b+=C;output(b);output(a+side());output(hits);"
               + "output(side()<1);output(hits);"
-              + "output(side()>255);output(hits);output(side()<=255);output(hits);hits=0;}}")
+              + "output(side()>255);output(hits);output(side()<=255);output(hits);"
+              + named_statements
+              + "output(a<len(ignored()));output(a>=len(ignored()));output(hits);"
+              + "E mode=E::A;output(mode==E::A);output(mode!=E::B);"
+              + "{cell C=a;output(a<C);output(a>=C);}hits=0;}}")
     data = b"".join(bytes([1, a]) for a in range(256)) + b"\0"
     expected = bytearray()
     for a in range(256):
@@ -49,8 +58,11 @@ def main():
                              a < value, a <= value, a > value, a >= value,
                              a == value, a != value])
         expected.extend([(a+255) & 255, (a+255) & 255, (a+1) & 255, 1, 0, 2, 0, 3, 1, 4])
+        for _, value in named:
+            expected.extend([a < value, a <= value, a > value, a >= value])
+        expected.extend([a < 7, a >= 7, 4, 1, 1, 0, 1])
     small_data = bytes([1, 0, 1, 255, 0])
-    width = 256 * 11 + 10
+    width = 256 * 11 + 10 + len(named) * 4 + 7
     small_expected = expected[:width] + expected[-width:]
     flags = ["--enable-nibble-transfer"] if args.enable_nibble_transfer else []
     if args.enable_bit_dispatch:

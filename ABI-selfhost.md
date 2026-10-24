@@ -268,6 +268,9 @@ bounded countdownで消費し、定数用cellや汎用SLIDEへのoperand転送�
 `>=`は結果反転、`>`／`<=`は閾値+1と必要な反転で表す。閾値256の場合は左の評価を保って
 定数結果へ置き換える。公開CIRは予約済みRHS temporaryへのSetと既存Lessへ展開し、形式を変えない。
 
+型検査後、右辺が解決済みconst名・enum値・lenならparserと同じ即値表現へ置き換える。
+型の互換性を確認してから行い、local/global変数や副作用を持つ式は対象にしない。
+
 ## Dispatcherとpointer位置
 
 continuationのarena `NodeId`は24-bit handleであり、BFのPCは別途採番する2-byteのdispatch codeである。
@@ -317,6 +320,9 @@ listの分割scanや並べ替えは不要。leaf前にはheadとcurrent bitsが0
 古い括弧を閉じる際は原点を**移動後のoutgoing packet＋17**へ移し、そこでbit/head offsetを参照する。
 これらは右のzero windowへ着地し、最終tailの<17でoutgoing packet headに戻る。
 新しいPCの再実行は起きない。命令scratchは命令境界で0に戻す。
+通常bit contextの11..14はこの既知zeroを使い、Boolean化・NOT・negate・SLIDE比較の
+入口で重ねてclearしない。各演算の出口で必要な消費・clearは維持する。
+byte contextとraw portal headerはこの省略の対象外であり、従来通り初期化する。
 logical ID0は全bit=1としてroot saved resumeを初期化する。all-zero bitsは最大codeを表すが、
 head=0ならPCを解釈せず終了する。
 

@@ -1011,8 +1011,10 @@ NodeId analyze_ast_expression(NodeId expression) {
     if (kind == NODE_BINARY_EXPRESSION) {
         NodeId left = analyze_ast_expression(node_a(expression));
         NodeId right = cell_type;
+        NodeId right_expression;
         if (!binary_has_immediate(expression)) {
-            right = analyze_ast_expression(node_b(expression));
+            right_expression = node_b(expression);
+            right = analyze_ast_expression(right_expression);
         }
         cell operator = node_tag(expression);
         if (operator == AST_BINARY_EQUAL || operator == AST_BINARY_NOT_EQUAL) {
@@ -1023,6 +1025,16 @@ NodeId analyze_ast_expression(NodeId expression) {
         } else if (!types_equal(left, cell_type)
             || !types_equal(right, cell_type)) {
             fail('F', 'W');
+        }
+        // Validate both operand types before using the parser's immediate
+        // representation. Only these already-resolved forms have no effects.
+        if (!node_is_null(right_expression)) {
+            cell right_kind = node_kind(right_expression);
+            if ((right_kind == NODE_NAME_EXPRESSION && node_tag(right_expression) == RESOLVED_CONSTANT)
+                || right_kind == NODE_ENUM_EXPRESSION || right_kind == NODE_LEN_EXPRESSION) {
+                node_set_value(expression, node_value(right_expression));
+                node_set_b(expression, null_node());
+            }
         }
         return cell_type;
     }

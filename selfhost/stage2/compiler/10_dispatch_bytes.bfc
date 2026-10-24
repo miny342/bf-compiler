@@ -1,4 +1,7 @@
 // Default byte-PC countdown implementation; bit code is not parsed in this build.
+// Byte header scratch can be live between instructions; it is never eligible
+// for the consumed bit-packet's ordinary scratch initialization shortcut.
+const cell stage8_ordinary_context = 0;
 void balance_dispatch_ids() {
     cell width = dispatch_page_width(continuation_dispatch_id(last_continuation));
     if (width == 0) {
