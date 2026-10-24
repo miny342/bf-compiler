@@ -515,6 +515,20 @@ cell token_matches_name(NodeId name) {
     NodeId byte = node_a(name);
     cell index;
     cell remaining = token_length;
+    // Equal lengths bound both spans, including a final page/bank crossing.
+    // Compare fetched bytes locally; an early mismatch may read two extra
+    // identifier bytes but never reaches beyond either identifier.
+    cell[3] expected;
+    cell[3] actual;
+    while (remaining >= 3) {
+        load(expected, arena_cells[byte.bank][byte.page][byte.slot]);
+        load(actual, token_text[index]);
+        if (expected[0] != actual[0] || expected[1] != actual[1]
+            || expected[2] != actual[2]) { return 0; }
+        remaining -= 3;
+        index += 3;
+        if (remaining) { arena_advance_in_place!(byte, 3); }
+    }
     while (remaining) {
         if (arena_cell_read(byte) != token_text[index]) {
             return 0;
