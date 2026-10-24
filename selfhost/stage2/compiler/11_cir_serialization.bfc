@@ -158,6 +158,20 @@ void emit_cir_instruction(NodeId instruction) {
         compiler_output!(node_value(instruction));
         return;
     }
+    if (kind == IR_LESS_CONSTANT) {
+        // Keep CIR's existing two-cell comparison representation. The RHS
+        // slot was reserved during lowering even though BF needs no cell.
+        cell temporary = arena_read(instruction, FIELD_A_SLOT);
+        compiler_output!(CIR_RECORD_INSTRUCTION);
+        compiler_output!(IR_SET);
+        compiler_output!(temporary);
+        compiler_output!(instruction_source(instruction));
+        compiler_output!(CIR_RECORD_INSTRUCTION);
+        compiler_output!(IR_LESS);
+        compiler_output!(node_value(instruction));
+        compiler_output!(temporary);
+        return;
+    }
     if (kind == IR_ADD_CONSTANT) {
         // Preserve the wire format and its destructive-source semantics.
         cell temporary = arena_read(instruction, FIELD_A_SLOT);

@@ -31,6 +31,16 @@ cell ordinary_persistent_slot(cell slot) {
     if (slot == FRAME_VALUE) { return stage8_data_base + stage8_outbox_base; }
     return stage8_data_base + slot - FRAME_DATA_BASE;
 }
+// Hot move emission uses the mapping directly, avoiding two ordinary calls
+// and their argument/return transport for each persistent-to-persistent move.
+macro persistent_slot_into(slot, target) {
+    target = 0;
+    if (slot != 0) {
+        target = stage8_data_base;
+        if (slot == FRAME_VALUE) { target += stage8_outbox_base; }
+        else { target += slot - FRAME_DATA_BASE; }
+    }
+}
 cell emit_move_to(cell position, cell destination) {
     if (!stage8_ordinary_context) { return emit_raw_move(position, destination); }
     // Keep this classification at its only two uses: a helper call costs a
@@ -39,22 +49,26 @@ cell emit_move_to(cell position, cell destination) {
     cell to_scratch = destination != 0 && destination < FRAME_DATA_BASE && destination != FRAME_VALUE;
     if (from_scratch && to_scratch) { return emit_raw_move(position, destination); }
     if (!from_scratch && !to_scratch) {
-        position = emit_raw_move(ordinary_persistent_slot(position), ordinary_persistent_slot(destination));
+        cell from;cell to;
+        persistent_slot_into!(position, from);persistent_slot_into!(destination, to);
+        position = emit_raw_move(from, to);
     } else if (to_scratch) {
+        cell from;persistent_slot_into!(position, from);
         if (LEFT_STACK) {
-            emit_repeat_character('<', ordinary_persistent_slot(position));
+            emit_repeat_character('<', from);
             emit_repeat_character('<', stage8_frame_cells - destination);
         } else {
-            emit_repeat_character('>', stage8_frame_cells - ordinary_persistent_slot(position));
+            emit_repeat_character('>', stage8_frame_cells - from);
             emit_repeat_character('>', destination);
         }
     } else {
+        cell to;persistent_slot_into!(destination, to);
         if (LEFT_STACK) {
             emit_repeat_character('>', stage8_frame_cells - position);
-            emit_repeat_character('>', ordinary_persistent_slot(destination));
+            emit_repeat_character('>', to);
         } else {
             emit_repeat_character('<', position);
-            emit_repeat_character('<', stage8_frame_cells - ordinary_persistent_slot(destination));
+            emit_repeat_character('<', stage8_frame_cells - to);
         }
     }
     return destination;

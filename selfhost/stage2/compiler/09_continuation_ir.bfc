@@ -59,6 +59,9 @@ const cell IR_WIDE_OFFSET_SCALED = 43;
 const cell IR_WIDE_OFFSET_CONSTANT = 44;
 const cell IR_WIDE_ARRAY_LOAD_THREE = 45;
 const cell IR_WIDE_ARRAY_STORE_THREE = 46;
+// Consume an owned left value and compare it with an immediate threshold.
+// A_SLOT keeps the reserved RHS temporary for expansion to public CIR.
+const cell IR_LESS_CONSTANT = 47;
 cell lowering_batch_load;
 
 const cell VOID_RETURN_SLOT = 0xff;
@@ -676,6 +679,26 @@ void lower_ast_expression(NodeId expression, cell destination) {
         lower_ast_expression(node_a(expression), destination);
         cell right_slot = allocate_lowering_temp();
         if (binary_has_immediate(expression)) {
+            if (operator == AST_BINARY_LESS || operator == AST_BINARY_GREATER_EQUAL
+                || operator == AST_BINARY_GREATER || operator == AST_BINARY_LESS_EQUAL) {
+                cell limit = binary_immediate(expression);
+                cell invert = operator == AST_BINARY_GREATER_EQUAL || operator == AST_BINARY_GREATER;
+                if (operator == AST_BINARY_GREATER || operator == AST_BINARY_LESS_EQUAL) {
+                    // The left expression was evaluated above, including I/O.
+                    // Avoid wrapping the threshold 256 back to zero.
+                    if (limit == 255) {
+                        append_ir_instruction(IR_SET, destination, !invert);
+                        release_lowering_temp(right_slot);
+                        return;
+                    }
+                    limit += 1;
+                }
+                append_ir_instruction(IR_LESS_CONSTANT, destination, limit);
+                arena_write(lowering_instruction_tail, FIELD_A_SLOT, right_slot);
+                if (invert) { append_ir_instruction(IR_NOT, destination, 0); }
+                release_lowering_temp(right_slot);
+                return;
+            }
             if (operator == AST_BINARY_ADD || operator == AST_BINARY_SUBTRACT) {
                 cell value = binary_immediate(expression);
                 if (operator == AST_BINARY_SUBTRACT) { value = 0 - value; }

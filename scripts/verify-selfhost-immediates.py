@@ -38,7 +38,8 @@ def main():
               "void main(){while(input()){cell a=input();cell b;"
               + "".join(statements)
               + "output(a+C);b=a;b+=C;output(b);output(a+side());output(hits);"
-              + "output(side()<1);output(hits);hits=0;}}")
+              + "output(side()<1);output(hits);"
+              + "output(side()>255);output(hits);output(side()<=255);output(hits);hits=0;}}")
     data = b"".join(bytes([1, a]) for a in range(256)) + b"\0"
     expected = bytearray()
     for a in range(256):
@@ -47,9 +48,9 @@ def main():
                              (a+value) & 255, (a-value) & 255, a,
                              a < value, a <= value, a > value, a >= value,
                              a == value, a != value])
-        expected.extend([(a+255) & 255, (a+255) & 255, (a+1) & 255, 1, 0, 2])
+        expected.extend([(a+255) & 255, (a+255) & 255, (a+1) & 255, 1, 0, 2, 0, 3, 1, 4])
     small_data = bytes([1, 0, 1, 255, 0])
-    width = 256 * 11 + 6
+    width = 256 * 11 + 10
     small_expected = expected[:width] + expected[-width:]
     flags = ["--enable-nibble-transfer"] if args.enable_nibble_transfer else []
     if args.enable_bit_dispatch:

@@ -883,7 +883,7 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
         return emit_portal_resume(position, node_a(instruction));
     }
     if (PROFILE_BF_OUTPUT) {
-        if (kind >= IR_LESS && kind <= IR_NOT_EQUAL) {
+        if ((kind >= IR_LESS && kind <= IR_NOT_EQUAL) || kind == IR_LESS_CONSTANT) {
             emit_profile_category!(2);
         }
     }
@@ -979,6 +979,9 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
         } else {
             position = emit_frame_booleanize(position, destination);
         }
+    } else if (kind == IR_LESS_CONSTANT) {
+        position = emit_portal_less_constant(position, destination, FRAME_SCRATCH_0, source);
+        position = emit_transfer(position, FRAME_SCRATCH_0, destination, 0);
     } else if (kind == IR_LESS || kind == IR_GREATER_EQUAL) {
         position = emit_frame_less(position, destination, physical_frame_slot(source), destination);
         if (kind == IR_GREATER_EQUAL) {
@@ -999,7 +1002,7 @@ cell emit_ir_instruction(cell position, NodeId instruction) {
     // Carry the actual pointer to the next instruction. Loop open/close
     // already agree on their condition cell, including the skipped path.
     if (PROFILE_BF_OUTPUT) {
-        if (kind >= IR_LESS && kind <= IR_NOT_EQUAL) {
+        if ((kind >= IR_LESS && kind <= IR_NOT_EQUAL) || kind == IR_LESS_CONSTANT) {
             emit_profile_category!(0);
         }
     }
@@ -1100,11 +1103,9 @@ cell emit_return_terminator(cell position, NodeId continuation) {
         position = emit_clear(position, clear_index);
         clear_index += 1;
     }
-    clear_index = 0;
-    while (clear_index < stage8_outbox_cells) {
-        position = emit_clear(position, physical_frame_slot(stage8_outbox_base + clear_index));
-        clear_index += 1;
-    }
+    // Inboxes never overlap user locals. Each nonvoid call result is consumed
+    // once by its resume, or forwarded destructively by return f(...).
+    // Void calls write nothing. Thus this activation's inbox is already zero.
     if (!parser_has_fixed || wide_is_zero(stage8_current_fixed)) {
         position = emit_previous_context(position, frame_cells);
     }

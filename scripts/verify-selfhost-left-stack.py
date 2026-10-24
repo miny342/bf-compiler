@@ -67,6 +67,15 @@ def main():
     cases = [
         ('alignment-budget', layout_source, [(b'', layout_expected)]),
         ('calls', calls['PROGRAM'], [(calls['fixture'](range(256)))]),
+        ('outbox-width-reuse', '''cell[33] make(cell seed){cell[33] a;cell i;
+              while(i<33){a[i]=seed+i;i+=1;}return a;}
+            cell[33] forward(cell seed){return make(seed);}
+            cell scalar(cell seed){return seed+1;}void empty(cell unused){}
+            void main(){while(input()){cell seed=input();cell[33] a=forward(seed);
+              output(scalar(seed));empty(seed);cell i;while(i<33){output(a[i]);i+=1;}
+              a=make(seed+1);output(scalar(seed+1));i=0;
+              while(i<33){output(a[i]);i+=1;}}}''',
+         [(b''.join(bytes((1,n)) for n in [0,1,127,255])+b'\0', None)]),
         # Both arrays have relative base zero and the same capacity, but
         # belong to different roots. Shared wire identity must remain absolute.
         ('compact-root-identity', '''cell[256] a;cell[128][256] padding;cell[256] b;

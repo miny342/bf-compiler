@@ -250,9 +250,9 @@ returnが使用領域を消し、未使用paddingは最初からzeroを保つの
 scalar/aggregateとも受信側は一度だけ消費するzeroのinboxへ搬送する。
 outboxのoffsetは全frameで同じで、logical leafの番号が増えるほど右へ進む。
 
-その後はcalleeの`RETURN_PC`をcallerの`NEXT_PC`へmoveし、calleeのheader、関数ごとのlocal最大使用範囲、
-共通outboxをclearして
-pointerをcaller baseへ戻す。dispatcher末尾がcallerの`NEXT_PC`を`PC`へmoveする。
+その後はcalleeの`RETURN_PC`をcallerの`NEXT_PC`へmoveし、calleeのheaderと関数ごとのlocal最大使用範囲を
+clearしてpointerをcaller baseへ戻す。共通outboxは各resumeまたは直接returnが消費して0に戻すため、
+return時に再clearしない。dispatcher末尾がcallerの`NEXT_PC`を`PC`へmoveする。
 共通frame幅とそのpaddingの位置は変えない。return continuationのBには所有関数を記録し、
 lowering完了後のdescriptorから最大使用範囲を取得する。未使用paddingは一切書かない。
 resumeの`IR_COPY_ABI_VALUE`または`IR_COPY_OUTBOX`は結果をcaller-owned destinationへmoveする。
@@ -262,6 +262,11 @@ serializerでは従来の受信命令とreturnへ展開する。
 
 即値のlocal加減算は内部`IR_ADD_CONSTANT`で保持し、BFではwrap後の定数加算へ直接落とす。
 公開CIRでは保持しておいたtemporary slotへSetしてからAddする従来形式へ展開する。
+
+右即値の大小比較は内部`IR_LESS_CONSTANT`で閾値を保持する。BFは左のowned temporaryを
+bounded countdownで消費し、定数用cellや汎用SLIDEへのoperand転送を省く。
+`>=`は結果反転、`>`／`<=`は閾値+1と必要な反転で表す。閾値256の場合は左の評価を保って
+定数結果へ置き換える。公開CIRは予約済みRHS temporaryへのSetと既存Lessへ展開し、形式を変えない。
 
 ## Dispatcherとpointer位置
 
@@ -318,7 +323,8 @@ head=0ならPCを解釈せず終了する。
 callは引数を搬送してから、callerのFをcalleeのsaved resume/headとして使い、calleeのFへ
 entryを書く。保存copyのRestoreはfuture saved resumeの最初のbit laneへ借り、引数を復元して
 からPCを設定する。従来Restore offset9を使うと、小さいbではcalleeのparameterと重なる。
-returnはcalleeの使用local/outboxをclearし、saved resume/headを残してcallerの原点へ戻る。
+returnはcalleeの使用localをclearし、saved resume/headを残してcallerの原点へ戻る。
+outboxは受信moveまたは直接returnですべて消費済みなので再clearしない。
 そのsaved packetをそのままdispatchするので、resume→NEXT／NEXT→CURRENTのcopyは不要。
 Halt/Abortと未使用IDはoutgoing packetのhead=0で停止する。
 
