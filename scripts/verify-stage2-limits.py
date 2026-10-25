@@ -33,7 +33,7 @@ def main():
         sources = {}
         for entry in ("main", "compressed", "cir"):
             source = work / f"{entry}.bfc"
-            source.write_bytes(run([str(ROOT / "scripts/concat-stage2-compiler.sh"), entry]))
+            source.write_bytes(run([str(ROOT / "scripts/concat-stage2-compiler.sh"), entry, "--disable-bit-dispatch"]))
             sources[entry] = source
 
         # Calls and returns across both the function-ID and continuation-ID byte boundary.
@@ -72,9 +72,10 @@ def main():
         for data, code in invalid:
             for entry, source in sources.items():
                 prefix = HEADER if entry == "compressed" else b""
-                assert run([compiler, "--run-ir", str(source)], data) == (
-                    prefix + b"BFC_STAGE12_ERROR:" + code + b"\n"), (entry, code)
-            assert run(bf_command, data) == HEADER + b"BFC_STAGE12_ERROR:" + code + b"\n", code
+                actual = run([compiler, "--run-ir", str(source)], data)
+                assert actual.startswith(prefix + b"BFC_STAGE12_ERROR:" + code + b"\n"), (entry, code)
+                assert b"error: " in actual
+            assert run(bf_command, data).startswith(HEADER + b"BFC_STAGE12_ERROR:" + code + b"\n"), code
         print("Return-size truncation, main parameters and frame limits rejected in IR/BF.", flush=True)
 
         prelude = sources["compressed"].read_text().split("void main() {")[0]
@@ -97,9 +98,9 @@ def main():
         helper_bf.write_bytes(run([compiler, "--unlimited-tape", "--compressed-bf", str(helper)]))
         for which, code in enumerate((b"IB", b"IC", b"BP")):
             expected_error = b"BFC_STAGE12_ERROR:" + code + b"\n"
-            assert run([compiler, "--run-ir", str(helper)], bytes((which,))) == expected_error
+            assert run([compiler, "--run-ir", str(helper)], bytes((which,))).startswith(expected_error)
             assert run([interpreter, "--unlimited-tape", "--no-progress", str(helper_bf)],
-                       bytes((which,))) == expected_error
+                       bytes((which,))).startswith(expected_error)
         print("24-bit multiply, 16-bit dispatch and arena overflow checks passed.", flush=True)
 
         # Generate arithmetic BF directly: no large array portal or self-input needed.

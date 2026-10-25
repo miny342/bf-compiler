@@ -24,7 +24,7 @@ NodeId find_macro_by_name(NodeId name) {
             return node_next(name);
         }
         if (kind != NAME_DECLARATION_CONFLICT) {
-            fail('D', 'G');
+            fail_named!('D', 'G', name);
         }
     }
     NodeId definition = first_macro;
@@ -34,7 +34,7 @@ NodeId find_macro_by_name(NodeId name) {
         }
         definition = node_next(definition);
     }
-    fail('D', 'G');
+    fail_named!('D', 'G', name);
     return null_node();
 }
 
@@ -526,6 +526,7 @@ NodeId expand_macro_statement(NodeId statement) {
 }
 
 void expand_ast_macros() {
+    diagnostic_phase = DIAGNOSTIC_MACRO;
     macro_parameter_count = 0;
     macro_binding_count = 0;
     macro_scope_depth = 0;

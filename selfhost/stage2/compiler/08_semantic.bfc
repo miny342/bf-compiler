@@ -416,7 +416,7 @@ NodeId find_function_by_name(NodeId name) {
             return node_next(name);
         }
         if (kind != NAME_DECLARATION_CONFLICT) {
-            fail('E', 'H');
+            fail_named!('E', 'H', name);
         }
     }
     NodeId function = first_function;
@@ -426,7 +426,7 @@ NodeId find_function_by_name(NodeId name) {
         }
         function = node_next(function);
     }
-    fail('E', 'H');
+    fail_named!('E', 'H', name);
     return null_node();
 }
 
@@ -506,7 +506,7 @@ cell add_semantic_local(NodeId name, NodeId ty) {
     cell probe = first;
     while (probe < semantic_local_count) {
         if (node_equals(semantic_local_names[probe], name)) {
-            fail('E', 'L');
+            fail_named!('E', 'L', name);
         }
         probe += 1;
     }
@@ -558,7 +558,7 @@ NodeId unevaluated_expression_type(NodeId expression) {
         if (!node_is_null(find_constant_by_name_or_null(node_name(expression)))) {
             return cell_type;
         }
-        fail('E', 'P');
+        fail_named!('E', 'P', node_name(expression));
     }
     if (kind == NODE_CALL_EXPRESSION) {
         NodeId function = find_function_by_name(node_name(expression));
@@ -713,7 +713,7 @@ void resolve_type_layout(NodeId ty) {
     }
     cell kind = node_tag(ty);
     if (kind == TYPE_UNRESOLVED) {
-        fail('E', 'Y');
+        fail_named!('E', 'Y', node_name(ty));
     }
     arena_write(ty, FIELD_B_PAGE, TYPE_STATE_VISITING);
     if (kind == TYPE_CELL) {
@@ -842,7 +842,7 @@ NodeId find_struct_field(NodeId ty, NodeId name) {
         }
         field = node_next(field);
     }
-    fail('F', 'J');
+    fail_named!('F', 'J', name);
     return null_node();
 }
 
@@ -867,7 +867,7 @@ NodeId analyze_ast_expression(NodeId expression) {
     if (kind == NODE_ENUM_EXPRESSION) {
         NodeId ty = find_named_type_or_null(node_name(expression));
         if (node_is_null(ty) || node_tag(ty) != TYPE_ENUM) {
-            fail('F', 'L');
+            fail_named!('F', 'L', node_name(expression));
         }
         NodeId variant = node_a(ty);
         while (!node_is_null(variant)
@@ -875,7 +875,7 @@ NodeId analyze_ast_expression(NodeId expression) {
             variant = node_next(variant);
         }
         if (node_is_null(variant)) {
-            fail('F', 'M');
+            fail_named!('F', 'M', node_a(expression));
         }
         node_set_value(expression, node_value(variant));
         node_set_name(expression, ty);
@@ -905,7 +905,7 @@ NodeId analyze_ast_expression(NodeId expression) {
             }
             NodeId global = find_global_by_name_or_null(node_name(expression));
             if (node_is_null(global)) {
-                fail('F', 'N');
+                fail_named!('F', 'N', node_name(expression));
             }
             node_set_tag(expression, RESOLVED_GLOBAL);
             set_resolved_address(expression, global_base(global));
@@ -1234,13 +1234,13 @@ void collect_file_declarations() {
         NodeId declaration_name = node_name(constant);
         if (node_tag(declaration_name) == NODE_CONSTANT) {
             if (!node_equals(node_next(declaration_name), constant)) {
-                fail('G', 'O');
+                fail_named!('G', 'O', node_name(constant));
             }
         } else {
             NodeId earlier_constant = first_constant;
             while (!node_equals(earlier_constant, constant)) {
                 if (node_equals(node_name(earlier_constant), node_name(constant))) {
-                    fail('G', 'O');
+                    fail_named!('G', 'O', node_name(constant));
                 }
                 earlier_constant = node_next(earlier_constant);
             }
@@ -1345,7 +1345,7 @@ void collect_file_declarations() {
         NodeId declaration_name = node_name(function);
         if (node_tag(declaration_name) == NODE_FUNCTION) {
             if (!node_equals(node_next(declaration_name), function)) {
-                fail('G', 'V');
+                fail_named!('G', 'V', node_name(function));
             }
         } else {
             global = first_global;
@@ -1358,7 +1358,7 @@ void collect_file_declarations() {
             NodeId earlier = first_function;
             while (!node_equals(earlier, function)) {
                 if (node_equals(node_name(earlier), node_name(function))) {
-                    fail('G', 'V');
+                    fail_named!('G', 'V', node_name(function));
                 }
                 earlier = node_next(earlier);
             }
@@ -1413,11 +1413,13 @@ void collect_file_declarations() {
 }
 
 void analyze_ast_program() {
+    diagnostic_phase = DIAGNOSTIC_SEMANTIC;
+    semantic_current_function = null_node();
     collect_file_declarations();
     semantic_local_count = 0;
     semantic_next_slot = 0;
     semantic_scope_depth = 0;
-    semantic_current_function = main_function;
+    semantic_current_function = null_node();
     NodeId global = first_global;
     while (!node_is_null(global)) {
         if (!node_is_null(node_a(global))

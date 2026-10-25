@@ -137,6 +137,8 @@ cell token_is_reserved() {
 
 void consume(TokenKind expected) {
     if (token_kind != expected) {
+        diagnostic_has_expected = 1;
+        diagnostic_expected = expected;
         fail('A', 'Z');
     }
     next_token();

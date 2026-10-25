@@ -1,0 +1,29 @@
+// Formatting must work without initialized AST or arena records.
+void test_diagnostics() {
+    WideValue value;
+    reset_capture();
+    diagnostic_number(value);
+    expect_test(test_capture_length == 1 && test_capture[0] == '0', 'D');
+
+    value.low = 255; value.mid = 255; value.high = 255;
+    reset_capture();
+    diagnostic_number(value);
+    cell[8] expected = "16777215";
+    expect_test(test_capture_length == 8, 'D');
+    cell index;
+    while (index < 8) {
+        expect_test(test_capture[index] == expected[index], 'D');
+        index += 1;
+    }
+
+    value.low = 128; value.mid = 150; value.high = 152;
+    reset_capture();
+    diagnostic_number(value);
+    expect_test(test_capture_length == 8 && test_capture[0] == '1', 'D');
+    index = 1;
+    while (index < 8) {
+        expect_test(test_capture[index] == '0', 'D');
+        index += 1;
+    }
+    reset_capture();
+}

@@ -141,6 +141,7 @@ void capture_compiler_output(cell emitted) {
 }
 
 void main() {
+    test_diagnostics();
     test_arena_cold_and_reused();
     test_common();
     test_lexer();

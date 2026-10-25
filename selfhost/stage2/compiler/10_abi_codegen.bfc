@@ -1219,6 +1219,7 @@ void compile_program_stage12() {
     analyze_ast_program();
     lowering_batch_load = 1;
     lower_ast_program();
+    diagnostic_phase = DIAGNOSTIC_CODEGEN;
     prepare_array_portals();
     prepare_fixed_resumes();
     configure_dispatch_layout();

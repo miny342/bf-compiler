@@ -1,0 +1,347 @@
+// Diagnostics use stdout, like generated BF: there is no stderr intrinsic.
+// Retain the marker/code so consumers can reject a failed compilation.
+// Only lexer positions are retained; no per-AST-node source records are added.
+
+const cell DIAGNOSTIC_PARSE = 1;
+const cell DIAGNOSTIC_MACRO = 2;
+const cell DIAGNOSTIC_SEMANTIC = 3;
+const cell DIAGNOSTIC_LOWER = 4;
+const cell DIAGNOSTIC_CODEGEN = 5;
+
+cell diagnostic_phase;
+WideValue diagnostic_line;
+WideValue diagnostic_column;
+WideValue diagnostic_token_column;
+cell diagnostic_after_cr;
+cell diagnostic_position_overflow;
+cell diagnostic_lexical;
+cell diagnostic_has_expected;
+TokenKind diagnostic_expected;
+NodeId diagnostic_name;
+
+macro diagnostic_increment(value) {
+    value.low += 1;
+    if (value.low == 0) {
+        value.mid += 1;
+        if (value.mid == 0) {
+            value.high += 1;
+            if (value.high == 0) { diagnostic_position_overflow = 1; }
+        }
+    }
+}
+
+// Called before replacing the lookahead, including local lexer lookahead.
+// CRLF counts as one newline; columns count bytes, and tabs as one byte.
+macro diagnostic_advance(previous) {
+    if (previous == '\r') {
+        diagnostic_increment!(diagnostic_line);
+        diagnostic_column.low = 1;
+        diagnostic_column.mid = 0;
+        diagnostic_column.high = 0;
+        diagnostic_after_cr = 1;
+    } else if (previous == '\n') {
+        if (!diagnostic_after_cr) { diagnostic_increment!(diagnostic_line); }
+        diagnostic_column.low = 1;
+        diagnostic_column.mid = 0;
+        diagnostic_column.high = 0;
+        diagnostic_after_cr = 0;
+    } else {
+        diagnostic_increment!(diagnostic_column);
+        diagnostic_after_cr = 0;
+    }
+}
+
+void reset_diagnostics() {
+    diagnostic_phase = DIAGNOSTIC_PARSE;
+    diagnostic_line = wide_from_cell(1);
+    diagnostic_column = wide_from_cell(0);
+    diagnostic_after_cr = 0;
+    diagnostic_position_overflow = 0;
+    diagnostic_lexical = 0;
+    diagnostic_has_expected = 0;
+    diagnostic_name = null_node();
+    current_char = 0;
+}
+
+void diagnostic_number(WideValue value) {
+    // 10^7 down to 1, without division or an arena allocation.
+    cell[8] lows = "\x80\x40\xa0\x10\xe8\x64\x0a\x01";
+    cell[8] mids = "\x96\x42\x86\x27\x03\x00\x00\x00";
+    cell[8] highs = "\x98\x0f\x01\x00\x00\x00\x00\x00";
+    cell index;
+    cell printed;
+    while (index < 8) {
+        WideValue divisor;
+        divisor.low = lows[index];
+        divisor.mid = mids[index];
+        divisor.high = highs[index];
+        cell digit;
+        while (value.high > divisor.high
+            || (value.high == divisor.high && value.mid > divisor.mid)
+            || (value.high == divisor.high && value.mid == divisor.mid
+                && value.low >= divisor.low)) {
+            value = wide_subtract(value, divisor);
+            digit += 1;
+        }
+        if (digit || printed || index == 7) {
+            compiler_output!(digit + '0');
+            printed = 1;
+        }
+        index += 1;
+    }
+}
+
+void diagnostic_token(TokenKind kind) {
+    if (kind == TokenKind::Eof) { compiler_output_str!("end of input"); }
+    else if (kind == TokenKind::Identifier) { compiler_output_str!("identifier"); }
+    else if (kind == TokenKind::Number) { compiler_output_str!("number"); }
+    else if (kind == TokenKind::String) { compiler_output_str!("string literal"); }
+    else if (kind == TokenKind::LeftParen) { compiler_output_str!("("); }
+    else if (kind == TokenKind::RightParen) { compiler_output_str!(")"); }
+    else if (kind == TokenKind::LeftBrace) { compiler_output_str!("{"); }
+    else if (kind == TokenKind::RightBrace) { compiler_output_str!("}"); }
+    else if (kind == TokenKind::LeftBracket) { compiler_output_str!("["); }
+    else if (kind == TokenKind::RightBracket) { compiler_output_str!("]"); }
+    else if (kind == TokenKind::Comma) { compiler_output_str!(","); }
+    else if (kind == TokenKind::Semicolon) { compiler_output_str!(";"); }
+    else if (kind == TokenKind::Assign) { compiler_output_str!("="); }
+    else if (kind == TokenKind::EqualEqual) { compiler_output_str!("=="); }
+    else if (kind == TokenKind::Plus) { compiler_output_str!("+"); }
+    else if (kind == TokenKind::Minus) { compiler_output_str!("-"); }
+    else if (kind == TokenKind::PlusAssign) { compiler_output_str!("+="); }
+    else if (kind == TokenKind::MinusAssign) { compiler_output_str!("-="); }
+    else if (kind == TokenKind::Bang) { compiler_output_str!("!"); }
+    else if (kind == TokenKind::BangEqual) { compiler_output_str!("!="); }
+    else if (kind == TokenKind::Less) { compiler_output_str!("<"); }
+    else if (kind == TokenKind::LessEqual) { compiler_output_str!("<="); }
+    else if (kind == TokenKind::Greater) { compiler_output_str!(">"); }
+    else if (kind == TokenKind::GreaterEqual) { compiler_output_str!(">="); }
+    else if (kind == TokenKind::AmpAmp) { compiler_output_str!("&&"); }
+    else if (kind == TokenKind::PipePipe) { compiler_output_str!("||"); }
+    else if (kind == TokenKind::Dot) { compiler_output_str!("."); }
+    else if (kind == TokenKind::ColonColon) { compiler_output_str!("::"); }
+}
+
+void diagnostic_print_name(NodeId name) {
+    cell length = node_value(name);
+    cell index;
+    NodeId text = node_a(name);
+    while (index < length) {
+        compiler_output!(arena_cell_read(text));
+        index += 1;
+        if (index < length) { text = arena_advance(text, 1); }
+    }
+}
+
+void diagnostic_header(cell first, cell second) {
+    compiler_output_str!("BFC_STAGE12_ERROR:");
+    compiler_output!(first);
+    compiler_output!(second);
+    compiler_output!('\n');
+    if (diagnostic_phase == DIAGNOSTIC_PARSE && !diagnostic_position_overflow) {
+        compiler_output_str!("input:");
+        // Accepted tokens cannot contain physical newlines. Lookahead is
+        // accounted for before the next read, so the line stays unchanged
+        // throughout a token; only its starting column needs a snapshot.
+        diagnostic_number(diagnostic_line);
+        compiler_output!(':');
+        if (diagnostic_lexical) {
+            diagnostic_number(diagnostic_column);
+        } else {
+            diagnostic_number(diagnostic_token_column);
+        }
+        compiler_output_str!(": ");
+    }
+    compiler_output_str!("error: ");
+}
+
+void diagnostic_context() {
+    if (!node_is_null(diagnostic_name)) {
+        compiler_output_str!(": ");
+        diagnostic_print_name(diagnostic_name);
+    }
+    compiler_output!('\n');
+    if (diagnostic_phase == DIAGNOSTIC_PARSE && !diagnostic_lexical) {
+        if (diagnostic_has_expected) {
+            compiler_output_str!("expected ");
+            diagnostic_token(diagnostic_expected);
+            compiler_output_str!(" but found ");
+        } else {
+            compiler_output_str!("found ");
+        }
+        diagnostic_token(token_kind);
+        if (token_kind == TokenKind::Identifier) {
+            compiler_output_str!(" '");
+            cell index;
+            while (index < token_length) {
+                compiler_output!(token_text[index]);
+                index += 1;
+            }
+            compiler_output!('\'');
+        } else if (token_kind == TokenKind::Number) {
+            compiler_output!(' ');
+            WideValue value = wide_from_cell(token_value);
+            if (token_number_is_256) { value.mid = 1; }
+            diagnostic_number(value);
+        }
+        compiler_output!('\n');
+    } else if (diagnostic_phase == DIAGNOSTIC_SEMANTIC
+        && !node_is_null(semantic_current_function)) {
+        compiler_output_str!("in function ");
+        diagnostic_print_name(node_name(semantic_current_function));
+        compiler_output!('\n');
+    } else if (diagnostic_phase == DIAGNOSTIC_MACRO) {
+        compiler_output_str!("during macro expansion\n");
+    } else if (diagnostic_phase == DIAGNOSTIC_SEMANTIC) {
+        compiler_output_str!("during semantic analysis\n");
+    } else if (diagnostic_phase == DIAGNOSTIC_LOWER) {
+        compiler_output_str!("during CIR lowering\n");
+    } else if (diagnostic_phase == DIAGNOSTIC_CODEGEN) {
+        compiler_output_str!("during BF generation\n");
+    }
+}
+
+// Stable site codes share their text and failure path.
+void diagnostic_message(cell first, cell second) {
+    if (first == 'A') {
+        if (second == 'B') { compiler_output_str!("unterminated block comment"); return; }
+        if (second == 'C') { compiler_output_str!("unexpected slash; division is unsupported"); return; }
+        if (second == 'D') { compiler_output_str!("identifier exceeds 64 bytes"); return; }
+        if (second == 'E') { compiler_output_str!("expected a hexadecimal digit after 0x"); return; }
+        if (second == 'F') { compiler_output_str!("integer literal exceeds 256"); return; }
+        if (second == 'G') { compiler_output_str!("invalid suffix on hexadecimal literal"); return; }
+        if (second == 'H') { compiler_output_str!("integer literal exceeds 256"); return; }
+        if (second == 'I') { compiler_output_str!("invalid suffix on decimal literal"); return; }
+        if (second == 'J') { compiler_output_str!("expected two hexadecimal digits after escape"); return; }
+        if (second == 'K') { compiler_output_str!("expected two hexadecimal digits after escape"); return; }
+        if (second == 'L') { compiler_output_str!("unknown escape sequence"); return; }
+        if (second == 'M') { compiler_output_str!("unterminated character literal"); return; }
+        if (second == 'N') { compiler_output_str!("invalid character literal"); return; }
+        if (second == 'O') { compiler_output_str!("expected closing single quote"); return; }
+        if (second == 'P') { compiler_output_str!("string literal exceeds 256 bytes"); return; }
+        if (second == 'Q') { compiler_output_str!("unterminated string literal"); return; }
+        if (second == 'R') { compiler_output_str!("invalid byte in string literal"); return; }
+        if (second == 'S') { compiler_output_str!("expected &&; bitwise operators are unsupported"); return; }
+        if (second == 'T') { compiler_output_str!("expected ||; bitwise operators are unsupported"); return; }
+        if (second == 'U') { compiler_output_str!("expected ::"); return; }
+        if (second == 'V') { compiler_output_str!("unexpected source byte"); return; }
+        if (second == 'Z') { compiler_output_str!("unexpected token"); return; }
+    }
+    else if (first == 'B') {
+        if (second == 'V') { compiler_output_str!("expected a type"); return; }
+        if (second == 'W') { compiler_output_str!("void is not allowed here"); return; }
+        if (second == 'X') { compiler_output_str!("reserved keyword cannot be used as a type"); return; }
+        if (second == 'Y') { compiler_output_str!("array has more than 16 dimensions"); return; }
+        if (second == 'Z') { compiler_output_str!("inferred array length is not allowed here"); return; }
+    }
+    else if (first == 'C') {
+        if (second == 'A') { compiler_output_str!("inferred array must have one dimension"); return; }
+        if (second == 'B') { compiler_output_str!("expected an array length"); return; }
+        if (second == 'E') { compiler_output_str!("literal 256 is only allowed as an array length"); return; }
+        if (second == 'F') { compiler_output_str!("expected an enum variant name"); return; }
+        if (second == 'G') { compiler_output_str!("expected an expression"); return; }
+        if (second == 'H') { compiler_output_str!("expected a member name"); return; }
+        if (second == 'I') { compiler_output_str!("unexpected end of input in block"); return; }
+        if (second == 'J') { compiler_output_str!("expected a variable name"); return; }
+        if (second == 'K') { compiler_output_str!("assignment requires a variable or array element"); return; }
+        if (second == 'L') { compiler_output_str!("only a function or macro call can be a statement"); return; }
+        if (second == 'M') { compiler_output_str!("expected a parameter name"); return; }
+        if (second == 'N') { compiler_output_str!("function body must be a block"); return; }
+        if (second == 'O') { compiler_output_str!("expected a macro name"); return; }
+        if (second == 'P') { compiler_output_str!("expected a macro parameter name"); return; }
+        if (second == 'Q') { compiler_output_str!("duplicate macro parameter"); return; }
+        if (second == 'R') { compiler_output_str!("macro body must be a block"); return; }
+        if (second == 'S') { compiler_output_str!("constant type must be cell"); return; }
+        if (second == 'T') { compiler_output_str!("expected a constant name"); return; }
+        if (second == 'U') { compiler_output_str!("expected an enum name"); return; }
+        if (second == 'V') { compiler_output_str!("type is already defined"); return; }
+        if (second == 'W') { compiler_output_str!("enum must have a variant"); return; }
+        if (second == 'X') { compiler_output_str!("expected an enum variant name"); return; }
+        if (second == 'Y') { compiler_output_str!("expected a struct name"); return; }
+        if (second == 'Z') { compiler_output_str!("type is already defined"); return; }
+    }
+    else if (first == 'D') {
+        if (second == 'A') { compiler_output_str!("unexpected end of input in struct"); return; }
+        if (second == 'B') { compiler_output_str!("expected a field name"); return; }
+        if (second == 'C') { compiler_output_str!("struct must have a field"); return; }
+        if (second == 'D') { compiler_output_str!("expected a function or global name"); return; }
+        if (second == 'E') { compiler_output_str!("inferred array cannot be a return type"); return; }
+        if (second == 'F') { compiler_output_str!("global variable cannot have type void"); return; }
+        if (second == 'G') { compiler_output_str!("unknown macro"); return; }
+    }
+    else if (first == 'E') {
+        if (second == 'H') { compiler_output_str!("unknown function"); return; }
+        if (second == 'I') { compiler_output_str!("cyclic constant definition"); return; }
+        if (second == 'J') { compiler_output_str!("initializer is not a constant expression"); return; }
+        if (second == 'K') { compiler_output_str!("too many local bindings"); return; }
+        if (second == 'L') { compiler_output_str!("duplicate local variable"); return; }
+        if (second == 'M') { compiler_output_str!("local value exceeds the frame capacity"); return; }
+        if (second == 'N') { compiler_output_str!("local variables exceed the frame capacity"); return; }
+        if (second == 'O') { compiler_output_str!("block nesting exceeds 16 scopes"); return; }
+        if (second == 'P') { compiler_output_str!("unknown value"); return; }
+        if (second == 'U') { compiler_output_str!("len requires an array"); return; }
+        if (second == 'V') { compiler_output_str!("len result 256 cannot fit in a cell"); return; }
+        if (second == 'X') { compiler_output_str!("recursive type has no finite size"); return; }
+        if (second == 'Y') { compiler_output_str!("unknown type"); return; }
+    }
+    else if (first == 'F') {
+        if (second == 'E') { compiler_output_str!("enum requires exactly one zero variant"); return; }
+        if (second == 'J') { compiler_output_str!("unknown struct field"); return; }
+        if (second == 'K') { compiler_output_str!("len requires an array of at most 255 elements"); return; }
+        if (second == 'L') { compiler_output_str!("unknown enum type"); return; }
+        if (second == 'M') { compiler_output_str!("unknown enum variant"); return; }
+        if (second == 'N') { compiler_output_str!("unknown variable or constant"); return; }
+        if (second == 'O') { compiler_output_str!("indexing requires an array"); return; }
+        if (second == 'P') { compiler_output_str!("array index must have type cell"); return; }
+        if (second == 'Q') { compiler_output_str!("array index is out of bounds"); return; }
+        if (second == 'R') { compiler_output_str!("dynamic element size exceeds this storage mode"); return; }
+        if (second == 'S') { compiler_output_str!("dynamic index requires an addressable array"); return; }
+        if (second == 'T') { compiler_output_str!("field access requires a struct"); return; }
+        if (second == 'U') { compiler_output_str!("unary operator requires a cell"); return; }
+        if (second == 'V') { compiler_output_str!("equality requires matching cell or enum operands"); return; }
+        if (second == 'W') { compiler_output_str!("operator requires cell operands"); return; }
+        if (second == 'X') { compiler_output_str!("main cannot be called"); return; }
+        if (second == 'Y') { compiler_output_str!("function argument type mismatch"); return; }
+        if (second == 'Z') { compiler_output_str!("wrong number of function arguments"); return; }
+    }
+    else if (first == 'G') {
+        if (second == 'D') { compiler_output_str!("output requires a cell; output_str requires a string literal"); return; }
+        if (second == 'E') { compiler_output_str!("assignment target is not writable"); return; }
+        if (second == 'F') { compiler_output_str!("assignment type mismatch"); return; }
+        if (second == 'G') { compiler_output_str!("compound assignment requires cell operands"); return; }
+        if (second == 'H') { compiler_output_str!("discarding a non void function result is unsupported"); return; }
+        if (second == 'I') { compiler_output_str!("void function cannot return a value"); return; }
+        if (second == 'J') { compiler_output_str!("return value type mismatch"); return; }
+        if (second == 'K') { compiler_output_str!("if condition must have type cell"); return; }
+        if (second == 'L') { compiler_output_str!("while condition must have type cell"); return; }
+        if (second == 'N') { compiler_output_str!("inferred array needs a string initializer"); return; }
+        if (second == 'O') { compiler_output_str!("duplicate constant"); return; }
+        if (second == 'V') { compiler_output_str!("duplicate function"); return; }
+        if (second == 'Z') { compiler_output_str!("program must define void main with no parameters"); return; }
+    }
+    else if (first == 'H') {
+        if (second == 'A') { compiler_output_str!("global initializer type mismatch"); return; }
+        if (second == 'B') { compiler_output_str!("non void function may reach its end without returning"); return; }
+    }
+    else if (first == 'I') {
+        if (second == 'D') { compiler_output_str!("return value exceeds the frame capacity"); return; }
+    }
+    else if (first == 'J') {
+        if (second == 'F') { compiler_output_str!("unknown or duplicate function attribute"); return; }
+        if (second == 'G') { compiler_output_str!("fixed attribute is only allowed on functions"); return; }
+    }
+    else if (first == 'K') {
+        if (second == 'A') { compiler_output_str!("load or store width must be a literal from 1 to 255"); return; }
+    }
+    compiler_output_str!("compiler limit or internal invariant");
+}
+
+macro fail_named(first, second, name) {
+    diagnostic_name = name;
+    fail(first, second);
+}
+
+macro fail_lexical(first, second) {
+    diagnostic_lexical = 1;
+    fail(first, second);
+}

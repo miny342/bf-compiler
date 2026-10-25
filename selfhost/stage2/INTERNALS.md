@@ -20,6 +20,20 @@
 `main`／`compressed`／`profile`は出力形式、`cir`は公開CIR、`test`は旧parserも含む内部回帰用。
 ファイルの単純な全結合は選択実装が重複するため使わない。
 
+## 診断
+
+`01_diagnostics`が位置counter・code別の文面・token/name表示を管理する。
+lexerの`read_lex_character!`は入力を置換する前に`diagnostic_advance!`へ以前のlookaheadを渡す。
+entryの`read_character!`はI/Oだけを行う。identifier内は改行しないため、columnをlocalで更新して最後に書き戻す。
+lexer内のlocal lookaheadにも同じ契約を適用し、`next_token`はtrivia後の位置を保存する。
+`parse_ast_program`がcompile unitごとにcounterと診断状態をresetする。
+
+`fail`はmarker＋既存2文字code、文面、contextを出してabortする。
+`fail_lexical!`は現在の文字の位置、通常のparser失敗はtoken先頭を使う。
+`consume`は失敗時だけ期待tokenを登録する。`fail_named!`も失敗時だけ対象名を登録する。
+後段はphaseを切り替え、parserの最後の位置を意味解析エラーへ流用しない。
+ASTにsource位置を追加する場合は、macroの複製元・呼出箇所を区別する規約も別途必要になる。
+
 ## lexerの先読み状態
 
 `read_character!(place)`はentryで定義する入力macroで、読み取ったbyteを指定placeへ置く。

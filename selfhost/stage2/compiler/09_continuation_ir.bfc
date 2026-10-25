@@ -1537,6 +1537,7 @@ void visit_fixed_function(NodeId function) {
 }
 
 void lower_ast_program() {
+    diagnostic_phase = DIAGNOSTIC_LOWER;
     first_continuation = null_node();
     last_continuation = null_node();
     lowering_local_region = 0;

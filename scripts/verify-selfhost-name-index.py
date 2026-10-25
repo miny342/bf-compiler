@@ -68,16 +68,23 @@ def main():
     def compile_source(source):
         generated = run([*interpreter, stage2], source.encode())
         if args.reference_compiler:
-            assert generated == run([*interpreter, str(args.reference_compiler.resolve())],
-                                    source.encode())
+            reference = run([*interpreter, str(args.reference_compiler.resolve())], source.encode())
+            if b"BFC_STAGE12_ERROR:" in generated or b"BFC_STAGE12_ERROR:" in reference:
+                # Text can improve while the selected stable error code stays fixed.
+                assert generated.splitlines()[0] == reference.splitlines()[0]
+            else:
+                assert generated == reference
         return generated
 
     for i, left in enumerate(DEFINITIONS):
         for j, right in enumerate(DEFINITIONS):
             generated = compile_source(left + right + "void main(){}")
-            assert generated == ("@BFCRLE2;BFC_STAGE12_ERROR:" + CONFLICT_CODES[i][j] + "\n").encode(), (i, j)
+            assert generated.startswith(("@BFCRLE2;BFC_STAGE12_ERROR:" + CONFLICT_CODES[i][j] + "\n").encode()), (i, j)
+            assert b"error: " in generated
     for source, code in ERRORS:
-        assert compile_source(source) == ("@BFCRLE2;BFC_STAGE12_ERROR:" + code + "\n").encode()
+        actual = compile_source(source)
+        assert actual.startswith(("@BFCRLE2;BFC_STAGE12_ERROR:" + code + "\n").encode())
+        assert b"error: " in actual
 
     (ROOT / "tmp").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="selfhost-name-index-", dir=ROOT / "tmp") as directory:

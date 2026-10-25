@@ -1,13 +1,10 @@
 // エラー終了、文字分類、lexerで使う小さな算術補助。
 
 void fail(cell site_first, cell site_second) {
-    // None of these bytes are Brainfuck instructions.  The verification
-    // harness treats this marker as a compilation error. Each caller has a
-    // stable, unique pair of uppercase ASCII letters; search its fail call.
-    compiler_output_str!("BFC_STAGE12_ERROR:");
-    compiler_output!(site_first);
-    compiler_output!(site_second);
-    compiler_output!('\n');
+    // Keep a stable site code for internal errors without a specific message.
+    diagnostic_header(site_first, site_second);
+    diagnostic_message(site_first, site_second);
+    diagnostic_context();
     abort();
 }
 

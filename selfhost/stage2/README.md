@@ -15,6 +15,7 @@ Rust製backendとの共通点・違いと、CIR経由でどちらのABIになる
 - `compiler/00_definitions.bfc`: production定数、token型、global状態
 - `compiler/00_legacy_stage4.bfc`: 内部test専用の旧direct parser状態
 - `compiler/01_common.bfc`: エラー終了、文字分類、小さな算術補助
+- `compiler/01_diagnostics.bfc`: 診断文、入力位置、tokenと名前の表示
 - `compiler/02_lexer.bfc`: streaming字句解析
 - `compiler/03_symbols.bfc`: keyword判定とtoken消費
 - `compiler/03_legacy_symbols.bfc`: 内部test専用の旧scalar symbol table
@@ -260,15 +261,31 @@ local宣言を開始するnominal型定義がそのfunctionより前に現れる
 frameへmaterializeできる239 cell以下の値だけに対応する。旧第4段階direct parserは内部回帰test用に
 残している。
 
-エラーは`BFC_STAGE12_ERROR:AA`のように、呼び出し箇所を示す英大文字2文字と改行を付けて
-出力する。圧縮entryでは先頭の`@BFCRLE2;`に続いてこの診断が出る。例えば`AA`の場所は
-`rg -n "fail\('A', 'A'\)" selfhost/stage2/compiler`で検索できる。各`fail`呼び出しには
-固有の`fail('A', 'A')`形式のIDを割り当て、既存IDは行の移動やcallの追加で振り直さない。
+エラーは内部codeに続けて原因を表示する。例えば次の入力では、足りない`;`の次のtokenを指す。
+
+```text
+BFC_STAGE12_ERROR:AZ
+input:3:2: error: unexpected token
+expected ; but found identifier 'output'
+```
+
+lexer/parserの位置は1始まりの行とbyte列（tabも1byte）で、CRLFは一つの改行として数える。
+24bitの位置counterを使い、表現範囲を超えた場合は位置を省く。入力はstdinなのでファイル名は`input`と表示する。
+意味解析では未知の変数・関数・型・fieldなどの名前と、解析中の関数を表示する。
+ASTに位置を保存していないため、解析後のエラーにEOFの行・列を表示することはしない。
+macro/CIR lowering/BF生成の内部エラーにもphaseまたは内部codeを残す。
+
+診断も標準出力へ書く。圧縮entryでは先頭の`@BFCRLE2;`に続いて表示され、
+生成中のエラーでは既出のBFに続くことがある。`BFC_STAGE12_ERROR`を含む出力は生成物として扱わない。
+内部codeと既存のmarkerによるエラー検出は維持する。
+例えば`AA`の場所は`rg -n "'A', 'A'" selfhost/stage2/compiler`で検索できる。
+`fail`／`fail_named!`／`fail_lexical!`のIDは、行の移動やcallの追加で振り直さない。
+診断文は`01_diagnostics.bfc`の`diagnostic_message`へまとめる。
 新しい箇所には未使用の組を使う（`AA`〜`ZZ`の676通り）。削除したIDも過去のログのために
 再利用しない。初回は`AA`〜`IA`の209組を使用した。`EF`・`EG`・`GX`は処理削除に伴い廃止し、
 `IB`は256倍の24-bit overflow、`IC`はdispatch ID overflow、`ID`は戻り値サイズ超過に使用する。
 次の追加は`IE`から始める。
-既存の`BFC_STAGE12_ERROR`によるエラー検出はそのまま利用できる。
+`scripts/verify-selfhost-diagnostics.py`で不正入力の診断とnative/RLE-onlyの一致を検証できる。
 
 Continuationにはarena上の`NodeId`とは別に1始まりの密な16-bit dispatch IDを割り当てる。
 既定bit-PCは必要幅内でIDのbit順を反転してbinary treeで選択する。
