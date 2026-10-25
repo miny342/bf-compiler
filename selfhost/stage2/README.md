@@ -41,17 +41,22 @@ BF上で動くBFC製コンパイラの入力は1本のbyte streamなので、セ
 `scripts/concat-stage2-compiler.sh main`がproduction sourceを連結し、各ファイル境界へ改行を補う。
 byte/bitのmoduleは同じinterfaceを実装するため、全ファイルを単純にcatせずこのscriptを使う。
 
-### bit dispatcherを試す
+### 既定targetと互換target
 
-`--enable-bit-dispatch`で、最大16bit・必要幅だけのPC列と破壊的bit treeを使う。
-nibble搬送と併用する場合は次のようにsourceを作る。
+既定は256KiBの左向きstackとbit dispatcher。最大16bit・必要幅だけのPC列と破壊的bit treeを使う。
+追加flagなしでこのtargetを選ぶ。nibble搬送は独立しており、既定OFF。
 
 ```sh
-scripts/concat-stage2-compiler.sh profile --enable-nibble-transfer --enable-bit-dispatch > tmp/compiler-bit.bfc
+scripts/concat-stage2-compiler.sh profile > tmp/compiler-left-bit.bfc
+scripts/concat-stage2-compiler.sh profile --enable-nibble-transfer > tmp/compiler-left-bit-nibble.bfc
+scripts/concat-stage2-compiler.sh profile --disable-left-stack > tmp/compiler-right-bit.bfc
+scripts/concat-stage2-compiler.sh profile --disable-bit-dispatch > tmp/compiler-right-byte.bfc
 ```
 
-このflagはselfhostのBF backend用で、Rust compilerのCLIへ渡すflagではない。
-通常版はbyte countdownのまま。bit版は通常frameの常設PCをsaved resume＋zeroへ詰め、
+これらはselfhostのBF backend用で、Rust compilerのCLIへ渡すflagではない。
+`--stack-kib=N`で左stackの容量を変えられる。`--enable-left-stack`／`--enable-bit-dispatch`も互換のため残す。
+左stackの有効化はbitも有効にし、bitの無効化はstackを右向きに戻す。指定順に適用する。
+bit版は通常frameの常設PCをsaved resume＋zeroへ詰め、
 current/next PCとscratchをfree frontier packetへ共用する。portalは別の64-cell header（14bit以上は128-cell）を使う。
 PCを必要幅内で反転してone-first treeを生成し、packet headを唯一のelse guardへ共用する。
 配置は[ABI-selfhost.md](../../ABI-selfhost.md#選択式bit-pc-dispatcher)を参照。
@@ -266,7 +271,8 @@ frameへmaterializeできる239 cell以下の値だけに対応する。旧第4�
 既存の`BFC_STAGE12_ERROR`によるエラー検出はそのまま利用できる。
 
 Continuationにはarena上の`NodeId`とは別に1始まりの密な16-bit dispatch IDを割り当てる。
-BF出力前に、継続数`N > 256`ならpage幅を`ceil(sqrt(N + 1))`へ均衡化し、
+既定bit-PCは必要幅内でIDのbit順を反転してbinary treeで選択する。
+互換byte-PCではBF出力前に、継続数`N > 256`ならpage幅を`ceil(sqrt(N + 1))`へ均衡化し、
 dispatch IDをpage/slotへ再符号化する。0は予約し、IDの昇順と関数境界は維持する。
 profile headerも再符号化後のIDを使うため、異なる版のprofileは関数名で比較する。
 CIR出力はこのBF専用の再符号化を行わない。
@@ -275,7 +281,8 @@ aggregate materializationを含まないif/whileを同じcontinuation内のBF lo
 dispatcherへの往復を省く。条件とelse flagのtemporaryをbodyから予約し、239-cell上限へ
 収まらない場合は従来のcontinuationへ戻す。公開CIR出力でもversion 2のlocal loop命令として
 保持し、Rust adapterが`FrameInstruction::Loop`へ変換する。従来のversion 1も読み込み可能。
-ABI backendはhigh byteのpage選択とpage内low byteの両方を破壊的countdownでdispatchし、
+以下のcountdown規約は`--disable-bit-dispatch`で選ぶ互換byte-PCに適用する。
+byte backendはhigh byteのpage選択とpage内low byteの両方を破壊的countdownでdispatchし、
 caseごとのPC copy/restoreと定数比較を行わない。call先のPCは移動先contextの`NextPc`へ設定し、
 dispatch cycle末までは`Pc`を0に保つ。
 dispatcherとarray portalのcountdownでは段の間に原点への往復を挟まず、`[-[-...`を生成する。
@@ -290,7 +297,7 @@ BFでは16-bit continuation ID、CIRでは別途採番する16-bit関数IDへ変
 
 | 対象 | 現在の表現・残す制限 |
 | --- | --- |
-| BF frame | 管理領域16 cell + local/temporary/outbox。幅とslotが1 byteなので合計255 cellまで |
+| BF frame | 既定bit-PCはhead＋saved resume bits＋zero＋local/temporary/outbox。左stackの幅は最小96、最大255 cell。互換byte-PCの管理領域は16 cell |
 | BF dispatch ID | 1〜65,535。0は予約し、overflowを拒否する |
 | global base・型サイズ・field offset | 24 bit。加算・乗算のoverflowを拒否する |
 | 動的projection | localは16 bit。globalは必要な場合だけ24 bit。global全体サイズ・物理配置も24 bitへ収まる必要がある |

@@ -10,18 +10,20 @@ logical global address、frame幅、PC、CIRは変更しない。既定ではscr
 `cir` entryはこのBF backendを通らず、Rust `--cir-input`へ渡した後のBFにはRust ABIが適用される。
 BFC製コンパイラをRustの`--run-ir`で実行する場合も、直接生成するBFには本仕様が適用される。
 
-以下の16-cell header／byte PCの記述は既定構成である。ソース連結時の
-`--enable-bit-dispatch`は[bit PC版](#選択式bit-pc-dispatcher)へ切り替える。通常frameは復帰PC＋zeroへ詰め、portal headerは別に拡張する。
+既定は[bit PC版](#選択式bit-pc-dispatcher)と[有限左向きstack](#有限左向きstackと二つのglobal-pool)。
+以下の16-cell header／右向きstack／byte PCの説明は、`--disable-bit-dispatch`で選べる互換構成の基準である。
+`--disable-left-stack`はbit-PCを保って右向きstackへ切り替える。
+bit版の通常frameは復帰PC＋zeroへ詰め、portal headerは別に拡張する。
 byte/bitの実装は`10_dispatch_bytes.bfc`／`10_dispatch_bits.bfc`の一方だけを連結する。
-`cir` entryはどちらも含まず、同flagで公開CIRの配置・形式は変わらない。
+`cir` entryはどちらも含まない。bit-PC自体は公開CIRの形式を変更しない。
 
 主な実装箇所は次のとおり。
 
 - [08_semantic.bfc](selfhost/stage2/compiler/08_semantic.bfc): 型layout、logical global base、parameter/local slot。
 - [09_continuation_ir.bfc](selfhost/stage2/compiler/09_continuation_ir.bfc): temporary、引数snapshot、call/return、global initializer。
 - [10_abi_codegen.bfc](selfhost/stage2/compiler/10_abi_codegen.bfc): uniform frame、header、dispatch、call/return、inline array access。
-- [10_dispatch_bytes.bfc](selfhost/stage2/compiler/10_dispatch_bytes.bfc): 既定byte PCの配置・設定・countdown。
-- [10_dispatch_bits.bfc](selfhost/stage2/compiler/10_dispatch_bits.bfc): 選択式bit PCの配置・設定・bit tree。
+- [10_dispatch_bytes.bfc](selfhost/stage2/compiler/10_dispatch_bytes.bfc): 互換byte PCの配置・設定・countdown。
+- [10_dispatch_bits.bfc](selfhost/stage2/compiler/10_dispatch_bits.bfc): 既定bit PCの配置・設定・bit tree。
 - [10_portal_codegen.bfc](selfhost/stage2/compiler/10_portal_codegen.bfc): global page配置、共有accessor、request/resume。
 
 ## Uniform frame
@@ -292,7 +294,7 @@ codegenの`position`は現在context baseからのoffsetである。frameを変�
 
 ### 選択式bit PC dispatcher
 
-`--enable-bit-dispatch`では、密なdispatch ID 1..65,535を再balancingせず、必要幅内でbitを反転して表す。
+既定のbit-PCでは、密なdispatch ID 1..65,535を再balancingせず、必要幅内でbitを反転して表す。
 これはBF内部のPC表現だけで、公開CIRとprofileのlogical IDは反転しない。
 最大IDを`n`、`b = ceil(log2(n + 1))`（1..16）とすると、通常activationは次の配置になる。
 
@@ -341,9 +343,9 @@ accessor entryの後ろのzero windowが最大33cell先まで必要なため、�
 site resumeは選択した幅のheaderをclearしてcallerへ戻す。PC列はbase pageに残し、page間には運ばない。
 このheader拡張は通常のcall stackに加算しない。nibbleで借りる3/4はPCと重ならない。
 
-`--enable-nibble-transfer`とは独立したflagで、併用できる。既定はbyteを維持する。
+`--enable-nibble-transfer`とは独立しており、併用できる。byte-PCは明示選択した場合のみ使う。
 BFCDBG2ではbit dispatcherに`@P5;`、stable keyに`abi.dispatch.bits`を使い、
-既定の`@P1;`／`abi.dispatch.countdown`も維持する。
+互換byte版の`@P1;`／`abi.dispatch.countdown`も維持する。
 
 ## 動的aggregate access
 
@@ -497,10 +499,11 @@ bank indexも同じcountdown分解を使い、選択済みbit幅に収まる有�
 この経路のpacketはnibble flagにかかわらずnibbleを使う。容量だけでの選択なので、
 大きな配列の先頭だけを使う場合に速くなる保証はない。
 
-## 実験的な有限・左向きstackと二つのglobal pool
+## 有限左向きstackと二つのglobal pool
 
-`concat-stage2-compiler.sh --enable-left-stack`で選択する既定OFFのtarget。
+`concat-stage2-compiler.sh`の既定target。`--enable-left-stack`でも明示選択できる。
 同時にbit-PCを選択する。`--stack-kib=N`で1〜16383 KiBを指定でき、省略時は256 KiB。
+`--disable-left-stack`で右向きstackへ、`--disable-bit-dispatch`で右向きstack＋byte-PCへ戻す。
 Rust製backend自体の配置は変えない。生成BFの実行には予約容量とglobal領域を収容できるテープが必要。
 
 ```text

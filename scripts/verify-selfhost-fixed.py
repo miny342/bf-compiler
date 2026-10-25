@@ -19,10 +19,13 @@ def main():
     parser.add_argument('--interpreter', type=Path, required=True)
     parser.add_argument('--enable-nibble-transfer', action='store_true')
     parser.add_argument('--byte-dispatch', action='store_true')
+    parser.add_argument('--disable-left-stack', action='store_true')
     args = parser.parse_args()
     compiler = str(args.compiler.resolve())
     interpreter = str(args.interpreter.resolve())
-    flags = [] if args.byte_dispatch else ['--enable-bit-dispatch']
+    flags = ['--disable-bit-dispatch'] if args.byte_dispatch else []
+    if args.disable_left_stack:
+        flags.append('--disable-left-stack')
     if args.enable_nibble_transfer:
         flags.append('--enable-nibble-transfer')
 

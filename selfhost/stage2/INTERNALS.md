@@ -15,7 +15,8 @@
 5. `10_abi_codegen`と選択した`10_dispatch_bytes`／`10_dispatch_bits`がBFを生成する。
    `09_bf_serialization`が圧縮出力を担う。公開CIRは`11_cir_serialization`へ進む。
 
-`concat-stage2-compiler.sh`はbyte／bitの実装を一方だけ選ぶ。関数名の書換えは行わない。
+`concat-stage2-compiler.sh`は既定で左stack＋bitを選び、byte／bitの実装を一方だけ連結する。
+`--disable-left-stack`は右stack＋bit、`--disable-bit-dispatch`は右stack＋byteを選ぶ。関数名の書換えは行わない。
 `main`／`compressed`／`profile`は出力形式、`cir`は公開CIR、`test`は旧parserも含む内部回帰用。
 ファイルの単純な全結合は選択実装が重複するため使わない。
 

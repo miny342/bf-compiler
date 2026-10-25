@@ -23,8 +23,9 @@ def main():
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         return result
 
+    # These low-level portal fixtures assert legacy right-stack bank offsets.
     source = run([str(ROOT / "scripts/concat-stage2-compiler.sh"), "profile",
-                  "--enable-bit-dispatch", "--enable-nibble-transfer"]).stdout.decode()
+                  "--enable-bit-dispatch", "--disable-left-stack", "--enable-nibble-transfer"]).stdout.decode()
     prefix = source.rsplit("void main() {", 1)[0]
     (ROOT / "tmp").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="selfhost-bit-dispatch-", dir=ROOT / "tmp") as directory:

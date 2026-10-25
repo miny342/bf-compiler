@@ -193,12 +193,18 @@ def main():
     parser.add_argument("--interpreter", required=True, type=Path)
     parser.add_argument("--selfhost-compiler", type=Path)
     parser.add_argument("--enable-nibble-transfer", action="store_true")
-    parser.add_argument("--enable-bit-dispatch", action="store_true")
+    dispatch = parser.add_mutually_exclusive_group()
+    dispatch.add_argument("--enable-bit-dispatch", action="store_true", dest="enable_bit_dispatch")
+    dispatch.add_argument("--disable-bit-dispatch", action="store_false", dest="enable_bit_dispatch")
+    parser.set_defaults(enable_bit_dispatch=True)
+    parser.add_argument("--disable-left-stack", action="store_true")
     args = parser.parse_args()
     compiler, interpreter = str(args.compiler.resolve()), str(args.interpreter.resolve())
     flags = ["--enable-nibble-transfer"] if args.enable_nibble_transfer else []
-    if args.enable_bit_dispatch:
-        flags.append("--enable-bit-dispatch")
+    if not args.enable_bit_dispatch:
+        flags.append("--disable-bit-dispatch")
+    if args.disable_left_stack:
+        flags.append("--disable-left-stack")
 
     def run(command, data=b""):
         result = subprocess.run(command, input=data, capture_output=True, cwd=ROOT, timeout=300)

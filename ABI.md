@@ -146,12 +146,12 @@ mainの終了はroot contextの`ACTIVE`を0にしてtrampolineを終了する。
 | 項目 | Rust backend（既定） | selfhost BF backend |
 | --- | --- | --- |
 | 確保単位 | head 1＋data 16の17-cell chunk | 全関数共通の`W`-cell frame |
-| frame幅 | 関数ごとに異なるchunk数 | `W = 16 + max(slots) + max(aggregate return cells)`、最大255 |
-| header位置 | frame末尾のcontext chunk | frame先頭の16 cell |
-| `ACTIVE` / `VALUE` | context headから`+2` / `+1` | frame baseから`+0` / `+7` |
-| 使用中領域の走査 | 各chunkのhead flag | 各frameの`ACTIVE` |
+| frame幅 | 関数ごとに異なるchunk数 | bit幅`b`、最大local/temporary`M`、共通outbox`O`から`W = max(96, b+2+M+O)`、最大255 |
+| header位置 | frame末尾のcontext chunk | frame先頭のhead＋必要幅saved resume＋zero |
+| `ACTIVE` / `VALUE` | context headから`+2` / `+1` | headが稼働flag、返値は共通outbox |
+| 使用中領域の走査 | 各chunkのhead flag | 各frameのhead、stackは既定で左向き |
 | local aggregate | regionごとのportalとchunked payload（scalar化されたものを除く） | 通常のframe dataに連続配置 |
-| global portal | aggregate rootごと、256 payload cellごと | 必要なprogramのみ、global論理空間全体の256-cell pageごと |
+| global portal | aggregate rootごと、256 payload cellごと | compact/heapの各root内の256-cell pageごと |
 | outbox | 関数ごとの容量、context下でchunk番号が増えるほど左へ伸びる | 全関数共通の容量・offset、data末尾で右へ伸びる |
 
 変更時は、共通する意味が変わる場合にこの文書を更新し、物理配置・helper規約の変更は該当する

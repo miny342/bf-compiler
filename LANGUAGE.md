@@ -638,7 +638,7 @@ Rust frontendでは明示指定関数のfunction inlineを抑え、CIR最適化�
 
 これは性能評価中の実験であり、通常selfhost sourceには指定を追加していない。
 Rust BF backendはstatic frame有効時に要求を利用する。selfhost BF backendは
-`--enable-bit-dispatch`連結時にのみ固定配置を実装し、byte-PCでは通常の動的frameで実行する。
+既定のbit-PCで固定配置を実装し、明示選択したbyte-PCでは通常の動的frameで実行する。
 Rust `--disable-static-frames`も配置要求を無効にできる。`--run-ir`では配置は実行方法に影響しない。
 公開binary CIRはversion 2の属性recordで要求を保持する。
 
@@ -1081,10 +1081,11 @@ production連結から旧direct parser専用sourceも除外した。加えてsca
 現self-host workloadはこの制約内に収まる。frame自体が上限を超える構成が必要になった時点で、
 frame layoutのcapacity policyもtarget設定へ分離する。
 
-### 実験的なselfhost有限stack target
+### selfhost有限stack target
 
-selfhost sourceの連結時に`--enable-left-stack`を指定すると、bit-PCと左向きに成長する
-有限stackを使うBFを生成する。容量は`--stack-kib=N`（1〜16383 KiB、省略時256 KiB）。
+selfhost sourceの連結は、既定でbit-PCと左向きに成長する有限stackを使うBFを生成する。
+容量は`--stack-kib=N`（1〜16383 KiB、省略時256 KiB）。
+`--disable-left-stack`で右向きstack＋bit-PC、`--disable-bit-dispatch`で右向きstack＋byte-PCを選べる。
 これはRust製backendのCLI optionではなく、BFC製BF backendのtarget選択である。
 容量超過はテープ左端超過として停止し、右側のglobal領域をstackで上書きしない。
 interpreterの`--unlimited-tape`で右端を外しても、このstack予約は有限のまま。

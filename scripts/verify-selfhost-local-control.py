@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 RLE_ONLY = ["--disable-clear", "--disable-scan", "--disable-transfer",
             "--disable-countdown", "--disable-compare", "--disable-remote-transfer"]
-PROFILE = re.compile(rb"@BFCDBG2;|@ENDDBG;|@F[0-9a-fA-F]{4}:[0-9a-fA-F]*;|@C[0-9a-fA-F]{4};|@P[0-4];")
+PROFILE = re.compile(rb"@BFCDBG2;|@ENDDBG;|@F[0-9a-fA-F]{4}:[0-9a-fA-F]*;|@C[0-9a-fA-F]{4};|@P[0-5];")
 
 
 def expand(data):

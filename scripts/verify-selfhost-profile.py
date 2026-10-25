@@ -11,7 +11,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-MARKERS = re.compile(rb"@BFCDBG2;|@ENDDBG;|@F[0-9a-fA-F]{4}:[0-9a-fA-F]+;|@C[0-9a-fA-F]{4};|@P[0-4];")
+MARKERS = re.compile(rb"@BFCDBG2;|@ENDDBG;|@F[0-9a-fA-F]{4}:[0-9a-fA-F]+;|@C[0-9a-fA-F]{4};|@P[0-5];")
 
 
 def run(command, data=b""):

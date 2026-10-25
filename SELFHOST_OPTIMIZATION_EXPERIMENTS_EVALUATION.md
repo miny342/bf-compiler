@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-25: selfhostの既定targetを256KiB左stack＋bit-PCへ変更。nibbleは既定OFFを維持、--disable-left-stackで右stack＋bit、--disable-bit-dispatchで右stack＋byteへ戻せる。旧明示設定との生成BF一致・stage2→3固定点・内部test/公開CIR/容量超過/回帰・workspace tests/fmt/clippyを確認。Rust backendは変更なし。評価: optimize_logs/SELFHOST_DEFAULT_TARGETS_EVALUATION_20261025.md。
+
 2026-10-22: selfhostのcontinuation IDを3cell NodeId viewで一括read/writeし、lowering中のID cache・24bit＋byte専用wide_add_cell・kind直接writeを採用。自己入力bit+nibble RLE815.21億→796.18億（−2.334%）、通常byte1745.90億→1688.39億（−3.294%）、両native op／展開BF／圧縮BFも減少。旧入力生成BF完全一致、4設定memory・固定点・公開CIR・wide各98,304ケース・内部test・fixed・16bit PC/全256bank・fmt/clippy確認。評価: optimize_logs/SELFHOST_ID_BATCH_AND_BYTE_ADD_EVALUATION_20261022.md。
 
 2026-10-20: selfhost保守性の整理を採用。IRレコード操作・用途別field、BF slot／wire packet配置・寿命を独立moduleへ集約し、raw移動本文をmacro共有してconcatの関数名置換を廃止。4構成の同一旧入力生成BFがbyte一致、自己入力RLEはbit+nibble -0.064%／byte +0.530%で小幅差を許容。CIR・16bit PC／座標・内部test・両固定点・fmt/clippy確認。評価: optimize_logs/SELFHOST_RECORD_LAYOUT_REFACTOR_20261020.md。

@@ -14,10 +14,19 @@ void test_stage7_globals() {
         && arena_read(node_b(array_global), FIELD_C_PAGE) == 4, 'M');
 
     analyze_ast_program();
-    expect_test(stage7_static_cells.low == 5
-        && stage7_static_cells.mid == 0 && stage7_static_cells.high == 0
-        && arena_read(array_global, FIELD_C_PAGE) == 0
-        && arena_read(scalar_global, FIELD_C_PAGE) == 4, 'N');
+    if (LEFT_STACK) {
+        // Scalar at compact offset 0, array starts at the next page.
+        expect_test(stage7_static_cells.low == 4
+            && stage7_static_cells.mid == 1 && stage7_static_cells.high == 0
+            && arena_read(array_global, FIELD_C_PAGE) == 0
+            && arena_read(array_global, FIELD_C_SLOT) == 1
+            && arena_read(scalar_global, FIELD_C_PAGE) == 0, 'N');
+    } else {
+        expect_test(stage7_static_cells.low == 5
+            && stage7_static_cells.mid == 0 && stage7_static_cells.high == 0
+            && arena_read(array_global, FIELD_C_PAGE) == 0
+            && arena_read(scalar_global, FIELD_C_PAGE) == 4, 'N');
+    }
 
     NodeId main = node_next(first_function);
     NodeId local = node_a(node_b(main));
@@ -57,26 +66,45 @@ void test_stage7_global_layout() {
     NodeId last = node_next(token_buffer);
 
     analyze_ast_program();
-    // Large aggregate first; the hot 64-cell token buffer remains at the
-    // large-region tail; small aggregates follow in reverse declaration
-    // order; scalars remain declaration-ordered at the anchor side.
-    expect_test(stage7_static_cells.low == 104
-        && stage7_static_cells.mid == 0 && stage7_static_cells.high == 0
-        && arena_read(large, FIELD_C_PAGE) == 0
-        && arena_read(token_buffer, FIELD_C_PAGE) == 32
-        && arena_read(small_array, FIELD_C_PAGE) == 96
-        && arena_read(small, FIELD_C_PAGE) == 100
-        && arena_read(first, FIELD_C_PAGE) == 102
-        && arena_read(last, FIELD_C_PAGE) == 103, 'G');
+    if (LEFT_STACK) {
+        // Named scalar/struct globals are packed first. Arrays are placed
+        // in declaration order at page-aligned compact offsets.
+        expect_test(stage7_static_cells.low == 64
+            && stage7_static_cells.mid == 3 && stage7_static_cells.high == 0
+            && arena_read(first, FIELD_C_PAGE) == 0
+            && arena_read(small, FIELD_C_PAGE) == 1
+            && arena_read(last, FIELD_C_PAGE) == 3
+            && arena_read(large, FIELD_C_PAGE) == 0
+            && arena_read(large, FIELD_C_SLOT) == 1
+            && arena_read(small_array, FIELD_C_PAGE) == 0
+            && arena_read(small_array, FIELD_C_SLOT) == 2
+            && arena_read(token_buffer, FIELD_C_PAGE) == 0
+            && arena_read(token_buffer, FIELD_C_SLOT) == 3, 'G');
+        expect_test(global_matches_layout_group(large, 1)
+            && global_matches_layout_group(token_buffer, 1)
+            && !global_is_hot_token_buffer(token_buffer), 'G');
+    } else {
+        // Large aggregate first; the hot 64-cell token buffer remains at the
+        // large-region tail; small aggregates follow in reverse declaration
+        // order; scalars remain declaration-ordered at the anchor side.
+        expect_test(stage7_static_cells.low == 104
+            && stage7_static_cells.mid == 0 && stage7_static_cells.high == 0
+            && arena_read(large, FIELD_C_PAGE) == 0
+            && arena_read(token_buffer, FIELD_C_PAGE) == 32
+            && arena_read(small_array, FIELD_C_PAGE) == 96
+            && arena_read(small, FIELD_C_PAGE) == 100
+            && arena_read(first, FIELD_C_PAGE) == 102
+            && arena_read(last, FIELD_C_PAGE) == 103, 'G');
+        expect_test(global_matches_layout_group(large, 0)
+            && !global_matches_layout_group(large, 1)
+            && !global_is_hot_token_buffer(large), 'G');
+        expect_test(global_matches_layout_group(token_buffer, 0)
+            && global_is_hot_token_buffer(token_buffer), 'G');
+    }
     expect_test(global_matches_layout_group(first, 2)
         && !global_matches_layout_group(first, 0)
         && !global_matches_layout_group(first, 1), 'G');
-    expect_test(global_matches_layout_group(large, 0)
-        && !global_matches_layout_group(large, 1)
-        && !global_is_hot_token_buffer(large), 'G');
     expect_test(global_matches_layout_group(small, 1)
         && global_matches_layout_group(small_array, 1)
         && !global_matches_layout_group(small, 0), 'G');
-    expect_test(global_matches_layout_group(token_buffer, 0)
-        && global_is_hot_token_buffer(token_buffer), 'G');
 }

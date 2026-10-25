@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 RLE_ONLY = ["--disable-clear", "--disable-scan", "--disable-transfer",
             "--disable-countdown", "--disable-compare", "--disable-remote-transfer"]
-PROFILE = re.compile(rb"@BFCDBG2;|@ENDDBG;|@F[0-9a-fA-F]{4}:[0-9a-fA-F]*;|@C[0-9a-fA-F]{4};|@P[0-4];")
+PROFILE = re.compile(rb"@BFCDBG2;|@ENDDBG;|@F[0-9a-fA-F]{4}:[0-9a-fA-F]*;|@C[0-9a-fA-F]{4};|@P[0-5];")
 
 
 def normalized(data):
@@ -85,11 +85,14 @@ def check(args, work, compiler, interpreter):
         assert result.returncode == 0, (command, result.stderr.decode(errors="replace")[-2000:])
         return result
 
-    def concat(entry, enabled):
+    def concat(entry, enabled, legacy=False):
         command = [str(ROOT / "scripts/concat-stage2-compiler.sh"), entry]
         if enabled:
             command.append("--enable-nibble-transfer")
-        path = work / f"{entry}-{int(enabled)}.bfc"
+        if legacy:
+            command.append("--disable-bit-dispatch")
+        suffix = "-legacy-byte" if legacy else ""
+        path = work / f"{entry}-{int(enabled)}{suffix}.bfc"
         path.write_bytes(run(command).stdout)
         assert path.read_bytes().count(f"const cell NIBBLE_BF_TRANSFER = {int(enabled)};".encode()) == 1
         return path
@@ -108,7 +111,9 @@ def check(args, work, compiler, interpreter):
     sources = {enabled: concat("profile", enabled) for enabled in (False, True)}
     # Exercise the decomposition with dirty scratch and every possible byte.
     harness = work / "split.bfc"
-    harness.write_text(sources[True].read_text().rsplit("void main() {", 1)[0] + """
+    # This low-level harness deliberately uses byte ABI scratch indices.
+    # Functional fixtures below still exercise the default left/bit target.
+    harness.write_text(concat("profile", True, legacy=True).read_text().rsplit("void main() {", 1)[0] + """
 void main(){
 output('@');output('B');output('F');output('C');output('R');output('L');output('E');output('2');output(';');
 cell position;position=emit_constant(position,21,1);position=emit_loop_open(position,21);
