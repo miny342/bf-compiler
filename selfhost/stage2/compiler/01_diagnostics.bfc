@@ -32,7 +32,7 @@ macro diagnostic_increment(value) {
 
 // Called before replacing the lookahead, including local lexer lookahead.
 // CRLF counts as one newline; columns count bytes, and tabs as one byte.
-macro diagnostic_advance(previous) {
+void diagnostic_advance(cell previous) {
     if (previous == '\r') {
         diagnostic_increment!(diagnostic_line);
         diagnostic_column.low = 1;

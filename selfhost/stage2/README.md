@@ -281,6 +281,7 @@ macro/CIR lowering/BF生成の内部エラーにもphaseまたは内部codeを�
 例えば`AA`の場所は`rg -n "'A', 'A'" selfhost/stage2/compiler`で検索できる。
 `fail`／`fail_named!`／`fail_lexical!`のIDは、行の移動やcallの追加で振り直さない。
 診断文は`01_diagnostics.bfc`の`diagnostic_message`へまとめる。
+位置の更新も`diagnostic_advance`関数で共有し、読込箇所ごとのカウンタ分岐の展開を避ける。
 新しい箇所には未使用の組を使う（`AA`〜`ZZ`の676通り）。削除したIDも過去のログのために
 再利用しない。初回は`AA`〜`IA`の209組を使用した。`EF`・`EG`・`GX`は処理削除に伴い廃止し、
 `IB`は256倍の24-bit overflow、`IC`はdispatch ID overflow、`ID`は戻り値サイズ超過に使用する。

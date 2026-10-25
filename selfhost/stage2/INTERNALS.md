@@ -23,7 +23,8 @@
 ## 診断
 
 `01_diagnostics`が位置counter・code別の文面・token/name表示を管理する。
-lexerの`read_lex_character!`は入力を置換する前に`diagnostic_advance!`へ以前のlookaheadを渡す。
+lexerの`read_lex_character!`は入力を置換する前に共有関数`diagnostic_advance`へ以前のlookaheadを渡す。
+カウンタ分岐を全読込箇所へmacro展開すると自己コンパイル費用が増えるため、この本体は共有する。
 entryの`read_character!`はI/Oだけを行う。identifier内は改行しないため、columnをlocalで更新して最後に書き戻す。
 lexer内のlocal lookaheadにも同じ契約を適用し、`next_token`はtrivia後の位置を保存する。
 `parse_ast_program`がcompile unitごとにcounterと診断状態をresetする。

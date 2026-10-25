@@ -1,7 +1,7 @@
 // input()から1 byteずつ読み進めるstreaming lexer。
 
 macro read_lex_character(destination) {
-    diagnostic_advance!(destination);
+    diagnostic_advance(destination);
     read_character!(destination);
 }
 
