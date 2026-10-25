@@ -1,0 +1,148 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "BFC",
+  "scopeName": "source.bfc",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#enum" },
+    { "include": "#declarations" },
+    { "include": "#attributes" },
+    { "include": "#keywords" },
+    { "include": "#expressions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.bfc", "begin": "//", "end": "$" },
+        { "name": "comment.block.bfc", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.bfc",
+          "begin": "\"",
+          "end": "\"|(?=$)",
+          "patterns": [
+            { "name": "constant.character.escape.bfc", "match": "\\\\(?:[nrt0\\\\'\"]|x[0-9A-Fa-f]{2})" },
+            { "name": "invalid.illegal.escape.bfc", "match": "\\\\." }
+          ]
+        },
+        {
+          "name": "string.quoted.single.bfc",
+          "begin": "'",
+          "end": "'|(?=$)",
+          "patterns": [
+            { "name": "constant.character.escape.bfc", "match": "\\\\(?:[nrt0\\\\']|x[0-9A-Fa-f]{2})" },
+            { "name": "invalid.illegal.escape.bfc", "match": "\\\\." }
+          ]
+        }
+      ]
+    },
+    "enum": {
+      "begin": "\\b(enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "beginCaptures": {
+        "1": { "name": "storage.type.enum.bfc" },
+        "2": { "name": "entity.name.type.enum.bfc" }
+      },
+      "end": "(?<=\\})",
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.bfc" } },
+          "end": "\\}",
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.bfc" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#expressions" },
+            { "name": "constant.other.enum.bfc", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.struct.bfc" },
+            "2": { "name": "entity.name.type.struct.bfc" }
+          }
+        },
+        {
+          "match": "\\b(macro)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.macro.bfc" },
+            "2": { "name": "entity.name.function.preprocessor.bfc" }
+          }
+        },
+        {
+          "match": "\\b(const)\\s+(cell)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.bfc" },
+            "2": { "name": "storage.type.bfc" },
+            "3": { "name": "variable.other.constant.bfc" }
+          }
+        }
+      ]
+    },
+    "attributes": {
+      "begin": "\\b(attribute)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "storage.modifier.attribute.bfc" },
+        "2": { "name": "punctuation.section.parens.begin.bfc" }
+      },
+      "end": "\\)",
+      "endCaptures": { "0": { "name": "punctuation.section.parens.end.bfc" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "name": "support.constant.attribute.bfc", "match": "\\bfixed\\b" },
+        { "name": "punctuation.separator.bfc", "match": "," }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "storage.type.bfc", "match": "\\b(?:cell|void|enum|struct|macro)\\b" },
+        { "name": "storage.modifier.bfc", "match": "\\b(?:const|attribute)\\b" },
+        { "name": "keyword.control.bfc", "match": "\\b(?:if|else|while|return|abort)\\b" },
+        { "name": "support.function.builtin.bfc", "match": "\\b(?:input|output|output_str|load|store|len)\\b" }
+      ]
+    },
+    "expressions": {
+      "patterns": [
+        { "name": "constant.numeric.hex.bfc", "match": "\\b0[xX][0-9A-Fa-f]+\\b" },
+        { "name": "constant.numeric.decimal.bfc", "match": "\\b[0-9]+\\b" },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "entity.name.type.enum.bfc" },
+            "2": { "name": "punctuation.accessor.bfc" },
+            "3": { "name": "constant.other.enum.bfc" }
+          }
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(!)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.preprocessor.bfc" },
+            "2": { "name": "entity.name.function.preprocessor.bfc" }
+          }
+        },
+        { "name": "entity.name.function.bfc", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b(?=\\s*\\()" },
+        { "name": "entity.name.type.bfc", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b(?=\\s*(?:\\[[^\\]\\r\\n]*\\]\\s*)*[A-Za-z_][A-Za-z0-9_]*\\b)" },
+        { "name": "variable.other.member.bfc", "match": "(?<=\\.)[A-Za-z_][A-Za-z0-9_]*\\b" },
+        { "name": "keyword.operator.bfc", "match": "\\+=|-=|==|!=|<=|>=|&&|\\|\\||[=+!<>-]" },
+        { "name": "punctuation.section.block.begin.bfc", "match": "\\{" },
+        { "name": "punctuation.section.block.end.bfc", "match": "\\}" },
+        { "name": "punctuation.section.parens.begin.bfc", "match": "\\(" },
+        { "name": "punctuation.section.parens.end.bfc", "match": "\\)" },
+        { "name": "punctuation.section.brackets.begin.bfc", "match": "\\[" },
+        { "name": "punctuation.section.brackets.end.bfc", "match": "\\]" },
+        { "name": "punctuation.separator.bfc", "match": "[,;]" },
+        { "name": "punctuation.accessor.bfc", "match": "\\." }
+      ]
+    }
+  }
+}

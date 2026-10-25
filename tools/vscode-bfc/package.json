@@ -1,0 +1,32 @@
+{
+  "name": "bfc-language",
+  "displayName": "BFC Language",
+  "description": "Syntax highlighting and basic editing support for the BFC language.",
+  "version": "0.1.1",
+  "publisher": "bfcompiler-local",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "extensionKind": ["ui"],
+  "contributes": {
+    "languages": [{
+      "id": "bfc",
+      "aliases": ["BFC", "bfc"],
+      "extensions": [".bfc"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "bfc",
+      "scopeName": "source.bfc",
+      "path": "./syntaxes/bfc.tmLanguage.json"
+    }]
+  },
+  "scripts": {
+    "test": "node --test --test-isolation=none test/grammar.test.cjs",
+    "package": "npm test && vsce package --no-dependencies --allow-missing-repository --skip-license"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "3.6.2",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.2.0"
+  }
+}
