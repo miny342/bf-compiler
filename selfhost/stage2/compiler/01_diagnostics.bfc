@@ -120,6 +120,7 @@ void diagnostic_token(TokenKind kind) {
     else if (kind == TokenKind::PipePipe) { compiler_output_str!("||"); }
     else if (kind == TokenKind::Dot) { compiler_output_str!("."); }
     else if (kind == TokenKind::ColonColon) { compiler_output_str!("::"); }
+    else if (kind == TokenKind::Colon) { compiler_output_str!(":"); }
 }
 
 void diagnostic_print_name(NodeId name) {
@@ -332,6 +333,14 @@ void diagnostic_message(cell first, cell second) {
     }
     else if (first == 'K') {
         if (second == 'A') { compiler_output_str!("load or store width must be a literal from 1 to 255"); return; }
+    }
+    else if (first == 'L') {
+        if (second == 'A') { compiler_output_str!("expected a struct initializer field name"); return; }
+        if (second == 'B') { compiler_output_str!("duplicate struct initializer field"); return; }
+        if (second == 'C') { compiler_output_str!("unknown struct initializer field"); return; }
+        if (second == 'D') { compiler_output_str!("struct literal requires a struct type"); return; }
+        if (second == 'E') { compiler_output_str!("struct initializer field type mismatch"); return; }
+        if (second == 'F') { compiler_output_str!("macro parameter cannot name a struct literal type"); return; }
     }
     compiler_output_str!("compiler limit or internal invariant");
 }

@@ -152,7 +152,7 @@ struct Node {
 - 自身を直接または配列・別structを経由して再帰的に含む定義はコンパイルエラーとする。
 - 宣言時のinitializerを省略すると、すべてのleaf cellを0で初期化する。
 - 同じnominal struct型同士の代入、値渡し、returnを認める。
-- struct全体の比較、算術、論理演算、destructuring、struct literalは持たない。
+- struct全体の比較、算術、論理演算、destructuringは持たない。
 
 fieldは`.`で参照する。fieldを含むplaceは代入先にもできる。
 
@@ -161,6 +161,28 @@ Node node;
 node.kind = NodeKind::Literal;
 node.left.page = 0;
 ```
+
+### struct literal（selfhost frontend）
+
+selfhostコンパイラでは、明示したstruct型の値をfield名付きで構築できる。
+Rust frontendはこの構文をまだ受理しない。selfhostからの公開CIR出力は既存命令だけを使い、
+RustのCIR入力・IR実行・BF生成へ渡せる。
+
+```c
+Node node = Node { kind: NodeKind::Literal, value: 65 };
+Node empty = Node {};
+```
+
+省略fieldのすべてのleaf cellは0になる。指定fieldの式は記述順に1回ずつ評価する。
+fieldの型は宣言と一致する必要があり、入れ子のstructや配列値も渡せる。
+fieldの重複・未知のfield・struct以外の型はエラー。末尾の`,`を認める。
+field名の省略記法や既存値からのupdate記法は持たない。
+
+代入は既存の値渡しと同じsnapshot規則に従うため、`p = Pair { a: p.b, b: p.a };`で
+fieldを交換できる。callの引数・return・global initializerでも使用できる。
+literal自体は書込み可能なplaceではなく、既存のframe容量制限も変えない。
+macro内でも使用でき、field labelはmacro parameterへの置換対象にしない。
+`len(S { ... }.array)`はinitializerを実行しないが、全fieldを型検査する。
 
 ### 配列
 

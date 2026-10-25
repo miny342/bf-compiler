@@ -51,7 +51,14 @@ cell macro_validation_name_is_parameter(NodeId name) {
 
 void validate_macro_expression_names(NodeId expression) {
     cell kind = node_kind(expression);
-    if (kind == NODE_CALL_EXPRESSION) {
+    if (kind == NODE_STRUCT_LITERAL) {
+        if (macro_validation_name_is_parameter(node_name(expression))) { fail('L', 'F'); }
+        NodeId initializer = node_a(expression);
+        while (!node_is_null(initializer)) {
+            validate_macro_expression_names(node_a(initializer));
+            initializer = node_next(initializer);
+        }
+    } else if (kind == NODE_CALL_EXPRESSION) {
         if (macro_validation_name_is_parameter(node_name(expression))) {
             fail('D', 'H');
         }
@@ -272,6 +279,21 @@ NodeId clone_macro_expression(NodeId expression, cell preserve_names) {
         node_set_value(result, node_value(expression));
         node_set_a(result, node_a(expression));
         node_set_name(result, node_name(expression));
+    } else if (kind == NODE_STRUCT_LITERAL) {
+        node_set_name(result, node_name(expression));
+        NodeId initializer = node_a(expression);
+        NodeId first;
+        NodeId last;
+        while (!node_is_null(initializer)) {
+            NodeId cloned = allocate_node(NODE_STRUCT_INITIALIZER);
+            node_set_name(cloned, node_name(initializer));
+            node_set_a(cloned, clone_macro_expression(node_a(initializer), preserve_names));
+            if (node_is_null(first)) { first = cloned; }
+            else { node_set_next(last, cloned); }
+            last = cloned;
+            initializer = node_next(initializer);
+        }
+        node_set_a(result, first);
     } else if (kind == NODE_NAME_EXPRESSION) {
         node_set_name(result, node_name(expression));
         if (!preserve_names

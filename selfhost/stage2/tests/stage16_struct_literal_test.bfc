@@ -1,0 +1,20 @@
+cell[] stage16_struct_literal_source = "struct S{cell a;cell b;}void main(){S s=S{b:2,a:1,};output(s.a);}";
+
+void test_stage16_struct_literals() {
+    expect_test(node_cell_count(NODE_STRUCT_LITERAL) == 15
+        && node_cell_count(NODE_STRUCT_INITIALIZER) == 15, 'L');
+    reset_test_input(18);
+    parse_ast_program();
+    NodeId declaration = node_a(node_b(first_function));
+    NodeId literal = node_a(declaration);
+    NodeId second_field = node_a(literal);
+    NodeId first_field = node_next(second_field);
+    expect_test(node_kind(literal) == NODE_STRUCT_LITERAL
+        && node_kind(second_field) == NODE_STRUCT_INITIALIZER
+        && literal_value(node_a(second_field)) == 2
+        && literal_value(node_a(first_field)) == 1, 'L');
+    analyze_ast_program();
+    expect_test(node_tag(expression_type(literal)) == TYPE_STRUCT
+        && struct_field_offset(node_b(second_field)).low == 1
+        && struct_field_offset(node_b(first_field)).low == 0, 'L');
+}

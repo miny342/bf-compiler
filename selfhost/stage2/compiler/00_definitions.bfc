@@ -41,7 +41,8 @@ enum TokenKind {
     PipePipe,
     Dot,
     ColonColon,
-    String
+    String,
+    Colon
 }
 
 cell current_char;

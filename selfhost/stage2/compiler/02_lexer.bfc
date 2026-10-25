@@ -325,11 +325,12 @@ void next_token() {
         character -= 12; // ':'
         if (character == 0) {
             read_lex_character!(current_char);
-            if (current_char != ':') {
-                fail_lexical!('A', 'U');
+            if (current_char == ':') {
+                token_kind = TokenKind::ColonColon;
+                read_lex_character!(current_char);
+            } else {
+                token_kind = TokenKind::Colon;
             }
-            token_kind = TokenKind::ColonColon;
-            read_lex_character!(current_char);
             return;
         }
         character -= 1; // ';'

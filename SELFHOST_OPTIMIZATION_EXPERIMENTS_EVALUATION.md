@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-26: selfhost frontendへstruct literalを機能追加。省略fieldゼロ・記述順評価・snapshot・macro/公開CIR対応、Rust実装は未変更。自己入力RLE既定＋2.081%／nibble＋1.885%、固定旧入力＋0.102%で旧BF一致。constructor置換は小幅で本体未採用。3設定と2試作の固定点・正常15/不正15case・内部/診断/名前解決/CIR・workspace tests/fmt/clippy確認。評価: optimize_logs/SELFHOST_STRUCT_LITERAL_EVALUATION_20261026.md。
+
 2026-10-25: 診断位置更新diagnostic_advanceを共有関数へ変更。自己入力RLE1587.74→1369.77億（−13.73%）、nibble ON909.40→799.73億（−12.06%）、圧縮BF−4.57%/−5.92%。同じ旧入力のBF不変・実行RLE−0.188%、frame117維持。8/4cell状態持ち回り等5版比較・固定点・診断/24bit境界/公開CIR・内部test・workspace tests/fmt/clippy確認。構造体版は比較用保存。評価: optimize_logs/SELFHOST_POSITION_STATE_EVALUATION_20261025.md。
 
 2026-10-25: selfhost診断を機能追加として採用。24bit行/byte列、expected/found、名前/関数/phaseと108種類の文面を追加し既存codeを維持。AST位置recordは増やさず、同一旧入力RLE＋2.13%・生成BF完全一致、自己入力RLE＋29.21%・圧縮BF＋9.99%の追加費用を記録。正常BF/CIR・固定点・native/RLE診断・既存診断優先順・内部test・workspace tests/fmt/clippyを確認。評価: optimize_logs/SELFHOST_DIAGNOSTICS_EVALUATION_20261025.md。

@@ -235,6 +235,7 @@ production実装を変えずに次をBF上で検証できる。
 - payloadなし`enum`、nominal `struct`、任意要素型・多次元の固定長配列
 - enumの`Type::Variant`、struct fieldの`.`、定数添字の多段projection
 - 型が一致するaggregate initializer、全体代入、値渡し、値返し
+- selfhost frontend専用の`Type { field: expression, ... }`（省略fieldは0、記述順評価）
 - local/globalのaggregate要素と多次元配列に対する動的な多段projection
 - 文字列リテラル、直接文字列initializerによる`cell[]`長さ推論、compile-time `len`
 - file-scopeの`const cell`、forward定数参照、定数名を使う配列長
@@ -248,6 +249,17 @@ production実装を変えずに次をBF上で検証できる。
 - 短絡評価する`&&`と`||`
 - `if`、`else`、`while`
 - ASCII空白、行コメント、blockコメント
+
+struct literalは既存のSet／Copyとaggregate loweringへ落とし、公開CIRの形式は変更しない。
+Rust frontendは未対応のため、compiler本体の実装にはこの構文を使わず、従来どおり
+Rustの`--run-ir`からbootstrapできる状態を保つ。新構文を使った入力はselfhostから
+BFまたは公開CIRへコンパイルする。
+
+```sh
+python3 scripts/verify-selfhost-struct-literals.py \
+  --compiler target/release/bfc --interpreter target/release/bf-interpreter \
+  --selfhost-compiler tmp/compiler-profile.bf --cir-compiler tmp/compiler-cir.bf
+```
 
 production経路には、identifier 64 byte、block nesting 16段、uniform
 frameのlocal/temporary/outbox合計239 cell、localは16-bit・large globalは24-bit dynamic offset、packed AST/IR arena

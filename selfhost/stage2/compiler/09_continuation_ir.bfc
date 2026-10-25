@@ -467,8 +467,45 @@ void lower_dynamic_aggregate(
     release_lowering_temp(offset_low);
 }
 
+void lower_struct_literal(NodeId expression, cell destination) {
+    // Defaults are written only for omitted fields. Supplied expressions
+    // overwrite their whole field, and retain the source evaluation order.
+    NodeId field = node_a(expression_type(expression));
+    while (!node_is_null(field)) {
+        NodeId initializer = node_a(expression);
+        while (!node_is_null(initializer) && !node_equals(node_b(initializer), field)) {
+            initializer = node_next(initializer);
+        }
+        if (node_is_null(initializer)) {
+            cell offset = struct_field_offset(field).low;
+            cell cells = bounded_type_cells(node_a(field));
+            cell index;
+            while (index < cells) {
+                append_ir_instruction(IR_SET, destination + offset + index, 0);
+                index += 1;
+            }
+        }
+        field = node_next(field);
+    }
+    NodeId initializer = node_a(expression);
+    while (!node_is_null(initializer)) {
+        field = node_b(initializer);
+        cell slot = destination + struct_field_offset(field).low;
+        if (type_is_aggregate(node_a(field))) {
+            lower_aggregate_expression(node_a(initializer), slot, bounded_type_cells(node_a(field)));
+        } else {
+            lower_ast_expression(node_a(initializer), slot);
+        }
+        initializer = node_next(initializer);
+    }
+}
+
 void lower_aggregate_expression(NodeId expression, cell destination, cell length) {
     cell kind = node_kind(expression);
+    if (kind == NODE_STRUCT_LITERAL) {
+        lower_struct_literal(expression, destination);
+        return;
+    }
     if (kind == NODE_STRING_EXPRESSION) {
         NodeId byte = node_a(expression);
         cell index;

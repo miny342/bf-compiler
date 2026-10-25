@@ -547,6 +547,9 @@ void leave_semantic_scope() {
 
 NodeId unevaluated_expression_type(NodeId expression) {
     cell kind = node_kind(expression);
+    if (kind == NODE_STRUCT_LITERAL) {
+        return struct_literal_type(expression);
+    }
     if (kind == NODE_STRING_EXPRESSION) {
         return expression_type(expression);
     }
@@ -846,8 +849,44 @@ NodeId find_struct_field(NodeId ty, NodeId name) {
     return null_node();
 }
 
+NodeId struct_literal_type(NodeId expression) {
+    NodeId ty = find_named_type_or_null(node_name(expression));
+    if (node_is_null(ty) || node_tag(ty) != TYPE_STRUCT) {
+        fail_named!('L', 'D', node_name(expression));
+    }
+    return ty;
+}
+
+NodeId analyze_struct_literal(NodeId expression) {
+    NodeId ty = struct_literal_type(expression);
+    NodeId initializer = node_a(expression);
+    while (!node_is_null(initializer)) {
+        NodeId name = node_name(initializer);
+        NodeId field = node_a(ty);
+        while (!node_is_null(field) && !node_equals(node_name(field), name)) {
+            field = node_next(field);
+        }
+        if (node_is_null(field)) { fail_named!('L', 'C', name); }
+        NodeId earlier = node_a(expression);
+        while (!node_equals(earlier, initializer)) {
+            if (node_equals(node_name(earlier), name)) { fail_named!('L', 'B', name); }
+            earlier = node_next(earlier);
+        }
+        NodeId value_type = analyze_ast_expression(node_a(initializer));
+        NodeId expected_type = node_a(field);
+        if (!types_equal(value_type, expected_type)) { fail_named!('L', 'E', name); }
+        node_set_b(initializer, field);
+        initializer = node_next(initializer);
+    }
+    node_set_name(expression, ty);
+    return ty;
+}
+
 NodeId analyze_ast_expression(NodeId expression) {
     cell kind = node_kind(expression);
+    if (kind == NODE_STRUCT_LITERAL) {
+        return analyze_struct_literal(expression);
+    }
     if (kind == NODE_LITERAL_EXPRESSION || kind == NODE_INPUT_EXPRESSION) {
         return cell_type;
     }
@@ -1420,6 +1459,14 @@ void analyze_ast_program() {
     semantic_next_slot = 0;
     semantic_scope_depth = 0;
     semantic_current_function = null_node();
+    // len first needs only the declared operand type to resolve constants.
+    // Validate its complete operand once layouts and call descriptors exist;
+    // doing so while resolving the constant can create false dependencies.
+    NodeId constant = first_constant;
+    while (!node_is_null(constant)) {
+        if (!types_equal(analyze_ast_expression(node_a(constant)), cell_type)) { fail('E', 'J'); }
+        constant = node_next(constant);
+    }
     NodeId global = first_global;
     while (!node_is_null(global)) {
         if (!node_is_null(node_a(global))

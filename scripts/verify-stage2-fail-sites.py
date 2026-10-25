@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADER = b"@BFCRLE2;"
 # Existing equivalent paths share a diagnostic code. Reject new collisions.
 SHARED_SITES = {"DG": 2, "DP": 2, "JG": 5, "EH": 2, "KB": 2, "GD": 2,
-                "GO": 2, "GS": 2, "GV": 2, "BM": 2, "BT": 2}
+                "GO": 2, "GS": 2, "GV": 2, "BM": 2, "BT": 2, "EJ": 2}
+# EJ covers both constant evaluation and deferred type checking of len operands.
 
 
 def main():

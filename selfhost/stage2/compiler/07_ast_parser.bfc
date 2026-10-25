@@ -319,6 +319,36 @@ NodeId parse_ast_call(NodeId name) {
     return call;
 }
 
+NodeId parse_ast_struct_literal(NodeId name) {
+    NodeId result = allocate_node(NODE_STRUCT_LITERAL);
+    node_set_name(result, name);
+    consume(TokenKind::LeftBrace);
+    NodeId first;
+    NodeId last;
+    while (token_kind != TokenKind::RightBrace) {
+        if (token_kind != TokenKind::Identifier || token_is_reserved()) {
+            fail('L', 'A');
+        }
+        NodeId initializer = allocate_node(NODE_STRUCT_INITIALIZER);
+        node_set_name(initializer, intern_token_name());
+        next_token();
+        consume(TokenKind::Colon);
+        node_set_a(initializer, parse_ast_expression());
+        if (node_is_null(first)) { first = initializer; }
+        else { node_set_next(last, initializer); }
+        last = initializer;
+        if (token_kind != TokenKind::Comma) {
+            consume(TokenKind::RightBrace);
+            node_set_a(result, first);
+            return result;
+        }
+        next_token();
+    }
+    next_token();
+    node_set_a(result, first);
+    return result;
+}
+
 NodeId parse_ast_primary() {
     if (token_kind == TokenKind::Number) {
         if (token_number_is_256) {
@@ -382,6 +412,9 @@ NodeId parse_ast_primary() {
         }
         NodeId name = intern_token_name();
         next_token();
+        if (token_kind == TokenKind::LeftBrace) {
+            return parse_ast_struct_literal(name);
+        }
         if (token_kind == TokenKind::Bang) {
             next_token();
             NodeId invocation = parse_ast_call(name);

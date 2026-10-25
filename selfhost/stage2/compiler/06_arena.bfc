@@ -183,6 +183,9 @@ const cell NODE_LOAD_STATEMENT = 38;
 const cell NODE_STORE_STATEMENT = 39;
 // Scalar IR uses NEXT, A, TAG, VALUE and one source byte, but no B/C handle.
 const cell NODE_SCALAR_INSTRUCTION = 40;
+const cell NODE_STRUCT_LITERAL = 41;
+// NAME is the source field name, A its expression, B the resolved field.
+const cell NODE_STRUCT_INITIALIZER = 42;
 
 const cell TYPE_UNRESOLVED = 0;
 const cell TYPE_CELL = 1;
@@ -370,7 +373,8 @@ cell node_cell_count(cell kind) {
         || kind == NODE_ENUM_VARIANT || kind == NODE_STRUCT_FIELD
         || kind == NODE_ENUM_EXPRESSION || kind == NODE_STRING_EXPRESSION
         || kind == NODE_CONSTANT || kind == NODE_MACRO_DEFINITION
-        || kind == NODE_MACRO_PARAMETER || kind == NODE_MACRO_INVOCATION) { return 15; }
+        || kind == NODE_MACRO_PARAMETER || kind == NODE_MACRO_INVOCATION
+        || kind == NODE_STRUCT_LITERAL || kind == NODE_STRUCT_INITIALIZER) { return 15; }
     if (kind == NODE_NAME_RECORD || kind == NODE_LEN_EXPRESSION) { return 9; }
     if (kind == NODE_PARAMETER || kind == NODE_DECLARATION) { return 16; }
     if (kind == NODE_CALL_ARGUMENT) { return 10; }

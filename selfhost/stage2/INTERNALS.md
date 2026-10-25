@@ -75,6 +75,19 @@ opcode・destination・sourceを連続配置する。`append_ir_instruction`とB
 offsetを表すNAME fieldと混同しない。array/global/offset命令は従来の18cell viewを使う。
 literal string用のAや公開CIR用のA_SLOTも10cell内に収まる。
 
+struct literalとfield initializerはそれぞれ15cell。literalのNAMEはparse時の型名から
+semantic後の型handleへ変わり、Aは記述順のinitializer list。initializerのNAMEはfield名、
+Aは値式、Bはsemanticで解決したfield宣言、NEXTは次のinitializerである。
+macro複製時は型名・field labelを保ち、値式だけを通常のhygiene規則で複製する。
+loweringは省略fieldだけにzeroを書き、その後、指定fieldを記述順にlowerする。
+新しいIR opcodeや公開CIR recordは追加しない。
+
+定数解決中の`len`はoperandの宣言型だけで長さを求める。
+`const N = len(S { ... }.other)`でSの別fieldがNを配列長に使う場合もあるため、
+この時点でliteral全fieldのlayoutや値式を検査しない。
+全宣言のlayoutとfunction descriptorが揃ってから、constant initializer全体を型検査する。
+非評価operand内の未知fieldや不正なcallもそこで拒否し、実行はしない。
+
 `NODE_CALL_ARGUMENT`も10cellで、7/8/9を搬送セル数・送信元local・送信先localの
 一括viewとして使う。7は宣言kindではなく、scalarなら1、aggregateなら実幅である。
 A_SLOT5はsourceのpreserve。通常call／fixed call／公開CIRで同じ意味を使う。
