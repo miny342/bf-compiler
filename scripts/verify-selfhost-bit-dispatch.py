@@ -128,6 +128,45 @@ def main():
         check("wide-coordinates", bf, b"", bytes((173, 81, 91)) + bytes([1] * 17 + [0]) + bytes(19))
         print("255-cell frame, scratch beyond 255, saved PC/zero/outbox separation passed", flush=True)
 
+        # Scratch is in the frontier only for an ordinary matching stride.
+        # Independent raw marker placement catches an extra/missing frame jump,
+        # including VALUE, whose abstract ABI number otherwise looks scratch-like.
+        saved_prefix = prefix
+        for declaration in ('const cell LEFT_STACK = 0;', "const cell STACK_NEXT = '>';",
+                            "const cell STACK_PREVIOUS = '<';"):
+            assert saved_prefix.count(declaration) == 1, declaration
+        for left in (False, True):
+            prefix = saved_prefix.replace('const cell LEFT_STACK = 0;',
+                                          'const cell LEFT_STACK = ' + str(int(left)) + ';')
+            if left:
+                prefix = prefix.replace("const cell STACK_NEXT = '>';", "const cell STACK_NEXT = '<';")
+                prefix = prefix.replace("const cell STACK_PREVIOUS = '<';", "const cell STACK_PREVIOUS = '>';")
+            bf = build("frontier-entry", """output_str("@BFCRLE2;");
+                stage8_pc_bits=16;stage8_data_base=18;stage8_frame_cells=255;
+                stage8_outbox_base=235;stage8_outbox_cells=1;
+                emit_repeat_65536('>');cell position;cell test;
+                while(test<12){cell width=255;if(test>=6){width=254;}
+                    position=emit_raw_move(position,0);
+                    position=emit_constant(position,0,11);
+                    emit_repeat_character(STACK_NEXT,width);
+                    position=emit_constant(0,0,22);
+                    emit_repeat_character(STACK_PREVIOUS,width);position=0;
+                    cell slot;cell selected=test;if(selected>=6){selected-=6;}
+                    if(selected==1){slot=FRAME_PC_LOW;}
+                    else if(selected==2){slot=FRAME_VALUE;}
+                    else if(selected==3){slot=FRAME_RESTORE;}
+                    else if(selected==4){slot=FRAME_SCRATCH_3;}
+                    else if(selected==5){slot=physical_frame_slot(236);}
+                    set_dispatch_context!(1);
+                    position=emit_move_to(position,slot);
+                    position=emit_next_context(position,width);compiler_output!('.');
+                    set_dispatch_context!(0);
+                    emit_repeat_character(STACK_PREVIOUS,width);compiler_output!('.');
+                    position=0;test+=1;}""")
+            check("frontier-entry", bf, b"", bytes([22,11])*12)
+        prefix = saved_prefix
+        print("Left/right frontier entry, scratch/VALUE/local and stride mismatch passed", flush=True)
+
         # First/last persistent cells -> opposite callee local -> outbox.
         # Displacements can exceed 255; bit-mode Restore is at W+1.
         for preserve, caller, callee in ((p, s, d) for p in (0, 1)

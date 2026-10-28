@@ -207,6 +207,7 @@ cell emit_dispatch_program(cell position) {
 }
 
 cell dispatch_persistent_offset(cell slot) { return slot; }
+cell emit_goto_pc(cell position, NodeId id) { return emit_next_pc(position, id, 0); }
 cell emit_move_to(cell position, cell destination) {
     emit_linear_move!(position, destination);
     return destination;

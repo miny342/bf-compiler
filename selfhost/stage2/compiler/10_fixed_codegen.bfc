@@ -187,7 +187,7 @@ cell emit_fixed_call(cell position, NodeId continuation) {
     position = emit_pc_bits(position, 1,
         continuation_dispatch_id(node_a(node_c(callee))));
     position = emit_raw_move(position, 0);
-    emit_repeat_character(STACK_PREVIOUS, stage8_frame_cells);
+    // The bit dispatch leaf accepts this outgoing packet directly.
     set_dispatch_context!(1);
     return 0;
 }

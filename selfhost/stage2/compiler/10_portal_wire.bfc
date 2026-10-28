@@ -207,6 +207,11 @@ cell emit_wire_request(cell position, NodeId continuation) {
     if (portal_is_span(kind)) { count = 3; }
     position = emit_add_constant(position, WIRE_WIDTH, count);
     position = emit_wire_save_pc(position, continuation_dispatch_id(node_b(continuation)));
+    if (BIT_PC_DISPATCH) {
+        // Request lanes and the saved return PC are already in this packet.
+        emit_new_packet_pc!(position, continuation_dispatch_id(node_next(instruction)));
+        return position;
+    }
     position = emit_wire_leave(position);
     return emit_next_pc(position, continuation_dispatch_id(node_next(instruction)), 0);
 }
@@ -247,7 +252,8 @@ cell emit_wire_body(cell position, NodeId continuation) {
     NodeId accessor = first_portal_accessor;
     if (ir_is_wide_array(kind) || (LEFT_STACK && stage12_wide_portals)) { cell skip = 4; while (skip) { accessor = node_next(accessor); skip -= 1; } }
     if (!portal_is_load(kind)) { accessor = node_next(accessor); }
-    position = emit_wire_enter(position);
+    // A bit dispatch wire leaf starts at the request packet itself.
+    if (!BIT_PC_DISPATCH) { position = emit_wire_enter(position); }
     position = emit_wire_packet_to_global(position, distance);
     position = emit_add_constant(position, 0, 1);
     position = emit_portal_call_pc(position, continuation_dispatch_id(accessor),

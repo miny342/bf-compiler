@@ -170,7 +170,13 @@ void main() { cell n = input(); if (n < 250) { output(hot(n)); } else { output(c
                 ancestor = parents[ancestor]
             if ancestor == cold["id"]:
                 assert site["counters"]["fast_operations"] == 0, site
-        for key in ("abi.dispatch.countdown", "abi.frame.compare", "abi.call", "abi.return"):
+        profile_bf = paths["profile"].read_bytes()
+        if b"@P5;" in profile_bf:
+            dispatcher_key = "abi.dispatch.bits"
+        else:
+            assert b"@P1;" in profile_bf, "missing dispatcher profile marker"
+            dispatcher_key = "abi.dispatch.countdown"
+        for key in (dispatcher_key, "abi.frame.compare", "abi.call", "abi.return"):
             assert any(s["stable_key"] == key and s["counters"]["fast_operations"] > 0 for s in sites), key
 
         if args.benchmark:

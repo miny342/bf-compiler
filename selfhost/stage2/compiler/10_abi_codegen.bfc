@@ -187,6 +187,13 @@ cell emit_frame_less(cell position, cell left, cell right, cell result) {
 }
 
 cell emit_next_context(cell position, cell frame_cells) {
+    // Ordinary bit scratch is already in the next activation. The shortcut
+    // needs matching strides; raw portal coordinates use the general path.
+    if (BIT_PC_DISPATCH && stage8_ordinary_context
+        && frame_cells == stage8_frame_cells && position != 0
+        && position < FRAME_DATA_BASE && position != FRAME_VALUE) {
+        return emit_raw_move(position, 0);
+    }
     position = emit_move_to(position, 0);
     emit_repeat_character(STACK_NEXT, frame_cells);
     return 0;
@@ -1116,7 +1123,9 @@ cell emit_return_terminator(cell position, NodeId continuation) {
     // Inboxes never overlap user locals. Each nonvoid call result is consumed
     // once by its resume, or forwarded destructively by return f(...).
     // Void calls write nothing. Thus this activation's inbox is already zero.
-    if (!parser_has_fixed || wide_is_zero(stage8_current_fixed)) {
+    // Bit Return stays at its saved packet; the leaf does not change frames.
+    if (!BIT_PC_DISPATCH
+        && (!parser_has_fixed || wide_is_zero(stage8_current_fixed))) {
         position = emit_previous_context(position, frame_cells);
     }
     return position;
@@ -1134,7 +1143,7 @@ cell emit_continuation_terminator(cell position, NodeId continuation) {
     } else if (kind == TERM_GOTO) {
         NodeId target = node_name(continuation);
         NodeId target_id = continuation_dispatch_id(target);
-        position = emit_next_pc(position, target_id, 0);
+        position = emit_goto_pc(position, target_id);
     } else if (kind == TERM_BRANCH) {
         NodeId then_target = node_name(continuation);
         NodeId else_target = node_b(continuation);

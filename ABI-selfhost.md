@@ -331,10 +331,19 @@ head=0ならPCを解釈せず終了する。
 callは引数を搬送してから、callerのFをcalleeのsaved resume/headとして使い、calleeのFへ
 entryを書く。保存copyのRestoreはfuture saved resumeの最初のbit laneへ借り、引数を復元して
 からPCを設定する。従来Restore offset9を使うと、小さいbではcalleeのparameterと重なる。
-returnはcalleeの使用localをclearし、saved resume/headを残してcallerの原点へ戻る。
+returnはcalleeの使用localをclearし、saved resume/headを残してそのpacketのheadで終了する。
 outboxは受信moveまたは直接returnですべて消費済みなので再clearしない。
 そのsaved packetをそのままdispatchするので、resume→NEXT／NEXT→CURRENTのcopyは不要。
 Halt/Abortと未使用IDはoutgoing packetのhead=0で停止する。
+
+bit版のCall、Return、Gotoと共有wireへのrequestは、bodyの出口をoutgoing packet headに合わせる。
+dispatcher leafはそこから直接`>17`を出し、古い分岐の括弧を閉じる。
+Branch、Halt、Abortは通常activationのheadでbodyを終え、leaf側でfrontierへ移動する。
+`emit_next_pc`はBranch等の途中でも使うためactivationへ戻る規約を保ち、終端Gotoは
+`emit_goto_pc`を使う。Call引数copy後のordinary scratchは既に未来callee内にあるので、
+frame幅が一致すればその位置からheadへ直接合わせる。
+共有wire bodyのdispatch entryもrequest packetを原点とし、caller headを経由しない。
+byte-PCのbody出口規約、portal accessorのpage header上のpacket配置は維持する。
 
 portalは別protocolで、b<=13は64-cell、b>=14は128-cell page headerを使う。0..15は従来の要求・page/payload scratch、
 16にはsite resume packet（head＋最大16bit）、33にはaccessor entry packetを置く。

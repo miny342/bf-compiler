@@ -20,6 +20,13 @@ const cell FRAME_SCRATCH_3 = 14;
 const cell FRAME_DATA_BASE = 16;
 const cell NIBBLE_STATIC_CELLS = 7;
 
+// Bit terminals hand off at the outgoing packet head. Byte callers do not use this.
+macro emit_new_packet_pc(position, id) {
+    position = emit_packet_one(emit_raw_move(position, 0), 0);
+    position = emit_pc_bits(position, 1, id);
+    position = emit_raw_move(position, 0);
+}
+
 
 // Shared wire owns a transient packet immediately beyond the active caller.
 // No persistent local frame space is reserved for these cells.
