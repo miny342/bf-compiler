@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-30: sizeof／offsetofの本体利用を2案で評価（置換版は未採用）。NodeIdからfield定数25個を導出すると自己入力RLEはnibble OFF＋0.402%／ON＋0.395%、packed nodeのschemaと確保サイズまで導出すると＋0.992%／＋1.065%。両案・両設定で生成compiler BFは基準と全byte一致、native時間の単発差は判定せず。適用可能patchを保存し、Rust直bootstrap維持のため本体は未置換。評価: optimize_logs/SELFHOST_LAYOUT_QUERIES_EVALUATION_20261030.md「本体コードで使った場合の費用」。
+
 2026-10-30: selfhost frontendへsizeof(Type)／offsetof(Type, field)を機能追加。論理cell数・直接field offsetを定数化、256以上はCE、macro/公開CIR対応。nibble ONの自己入力RLE＋1.142%・固定旧入力＋0.305%（旧BF一致）、圧縮BF＋1.241%／展開BF＋0.562%。正常6・不正22例、struct/診断/内部回帰、profile有無の固定点を確認。Rust未変更。評価: optimize_logs/SELFHOST_LAYOUT_QUERIES_EVALUATION_20261030.md。
 
 2026-10-26: selfhost frontendへstruct literalを機能追加。省略fieldゼロ・記述順評価・snapshot・macro/公開CIR対応、Rust実装は未変更。自己入力RLE既定＋2.081%／nibble＋1.885%、固定旧入力＋0.102%で旧BF一致。constructor置換は小幅で本体未採用。3設定と2試作の固定点・正常15/不正15case・内部/診断/名前解決/CIR・workspace tests/fmt/clippy確認。評価: optimize_logs/SELFHOST_STRUCT_LITERAL_EVALUATION_20261026.md。
