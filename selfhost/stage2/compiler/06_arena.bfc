@@ -186,6 +186,9 @@ const cell NODE_SCALAR_INSTRUCTION = 40;
 const cell NODE_STRUCT_LITERAL = 41;
 // NAME is the source field name, A its expression, B the resolved field.
 const cell NODE_STRUCT_INITIALIZER = 42;
+// A is a type handle, NAME a direct field name for offsetof (TAG=1).
+// VALUE caches the checked cell-sized result; B is unused.
+const cell NODE_LAYOUT_EXPRESSION = 43;
 
 const cell TYPE_UNRESOLVED = 0;
 const cell TYPE_CELL = 1;
@@ -374,7 +377,8 @@ cell node_cell_count(cell kind) {
         || kind == NODE_ENUM_EXPRESSION || kind == NODE_STRING_EXPRESSION
         || kind == NODE_CONSTANT || kind == NODE_MACRO_DEFINITION
         || kind == NODE_MACRO_PARAMETER || kind == NODE_MACRO_INVOCATION
-        || kind == NODE_STRUCT_LITERAL || kind == NODE_STRUCT_INITIALIZER) { return 15; }
+        || kind == NODE_STRUCT_LITERAL || kind == NODE_STRUCT_INITIALIZER
+        || kind == NODE_LAYOUT_EXPRESSION) { return 15; }
     if (kind == NODE_NAME_RECORD || kind == NODE_LEN_EXPRESSION) { return 9; }
     if (kind == NODE_PARAMETER || kind == NODE_DECLARATION) { return 16; }
     if (kind == NODE_CALL_ARGUMENT) { return 10; }

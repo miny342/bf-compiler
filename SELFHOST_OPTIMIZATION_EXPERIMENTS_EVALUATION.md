@@ -1,5 +1,7 @@
 # Selfhost 最適化実験の評価
 
+2026-10-30: selfhost frontendへsizeof(Type)／offsetof(Type, field)を機能追加。論理cell数・直接field offsetを定数化、256以上はCE、macro/公開CIR対応。nibble ONの自己入力RLE＋1.142%・固定旧入力＋0.305%（旧BF一致）、圧縮BF＋1.241%／展開BF＋0.562%。正常6・不正22例、struct/診断/内部回帰、profile有無の固定点を確認。Rust未変更。評価: optimize_logs/SELFHOST_LAYOUT_QUERIES_EVALUATION_20261030.md。
+
 2026-10-26: selfhost frontendへstruct literalを機能追加。省略fieldゼロ・記述順評価・snapshot・macro/公開CIR対応、Rust実装は未変更。自己入力RLE既定＋2.081%／nibble＋1.885%、固定旧入力＋0.102%で旧BF一致。constructor置換は小幅で本体未採用。3設定と2試作の固定点・正常15/不正15case・内部/診断/名前解決/CIR・workspace tests/fmt/clippy確認。評価: optimize_logs/SELFHOST_STRUCT_LITERAL_EVALUATION_20261026.md。
 
 2026-10-25: 診断位置更新diagnostic_advanceを共有関数へ変更。自己入力RLE1587.74→1369.77億（−13.73%）、nibble ON909.40→799.73億（−12.06%）、圧縮BF−4.57%/−5.92%。同じ旧入力のBF不変・実行RLE−0.188%、frame117維持。8/4cell状態持ち回り等5版比較・固定点・診断/24bit境界/公開CIR・内部test・workspace tests/fmt/clippy確認。構造体版は比較用保存。評価: optimize_logs/SELFHOST_POSITION_STATE_EVALUATION_20261025.md。

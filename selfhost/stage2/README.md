@@ -247,6 +247,7 @@ production実装を変えずに次をBF上で検証できる。
 - 単項および二項の`+`、`-`
 - 単項`!`、`==`、`!=`、`<`、`<=`、`>`、`>=`
 - 短絡評価する`&&`と`||`
+- 型の論理cell数`sizeof(Type)`・直接fieldの位置`offsetof(Type, field)`（結果0〜255、selfhost frontendのみ）
 - `if`、`else`、`while`
 - ASCII空白、行コメント、blockコメント
 
@@ -257,6 +258,17 @@ BFまたは公開CIRへコンパイルする。
 
 ```sh
 python3 scripts/verify-selfhost-struct-literals.py \
+  --compiler target/release/bfc --interpreter target/release/bf-interpreter \
+  --selfhost-compiler tmp/compiler-profile.bf --cir-compiler tmp/compiler-cir.bf
+```
+
+`sizeof`／`offsetof`も既存の定数Set等へ落とすため、公開CIRの形式は変更しない。
+型指定専用で、`sizeof(cell[256])`等の256以上の結果はコンパイルエラーになる。
+詳細は[言語仕様](../../LANGUAGE.md#sizeofoffsetofselfhost-frontend)を参照。
+Rust frontendでは未対応のため、bootstrap対象のcompiler sourceには使用しない。
+
+```sh
+python3 scripts/verify-selfhost-layout-queries.py \
   --compiler target/release/bfc --interpreter target/release/bf-interpreter \
   --selfhost-compiler tmp/compiler-profile.bf --cir-compiler tmp/compiler-cir.bf
 ```

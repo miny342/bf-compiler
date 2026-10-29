@@ -95,6 +95,21 @@ cell token_is_len() {
         && token_text[2] == 'n';
 }
 
+cell token_is_sizeof() {
+    return token_length == 6
+        && token_text[0] == 's' && token_text[1] == 'i'
+        && token_text[2] == 'z' && token_text[3] == 'e'
+        && token_text[4] == 'o' && token_text[5] == 'f';
+}
+
+cell token_is_offsetof() {
+    return token_length == 8
+        && token_text[0] == 'o' && token_text[1] == 'f'
+        && token_text[2] == 'f' && token_text[3] == 's'
+        && token_text[4] == 'e' && token_text[5] == 't'
+        && token_text[6] == 'o' && token_text[7] == 'f';
+}
+
 cell token_is_macro() {
     return token_length == 5
         && token_text[0] == 'm' && token_text[1] == 'a'
@@ -131,7 +146,7 @@ cell token_is_reserved() {
         || token_is_load() || token_is_store()
         || token_is_if() || token_is_else() || token_is_while()
         || token_is_return() || token_is_enum() || token_is_struct()
-        || token_is_const() || token_is_len()
+        || token_is_const() || token_is_len() || token_is_sizeof() || token_is_offsetof()
         || token_is_macro() || token_is_abort() || token_is_attribute();
 }
 

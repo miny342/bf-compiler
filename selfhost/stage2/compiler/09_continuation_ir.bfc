@@ -587,7 +587,8 @@ void lower_ast_expression(NodeId expression, cell destination) {
         append_ir_instruction(IR_SET, destination, literal_value(expression));
         return;
     }
-    if (kind == NODE_ENUM_EXPRESSION || kind == NODE_LEN_EXPRESSION) {
+    if (kind == NODE_ENUM_EXPRESSION || kind == NODE_LEN_EXPRESSION
+        || kind == NODE_LAYOUT_EXPRESSION) {
         append_ir_instruction(IR_SET, destination, node_value(expression));
         return;
     }
@@ -796,7 +797,8 @@ cell local_cfg_expression(NodeId expression, cell budget) {
     if (node_is_null(expression)) { return 1; }
     cell kind = node_kind(expression);
     if (kind == NODE_LITERAL_EXPRESSION || kind == NODE_ENUM_EXPRESSION
-        || kind == NODE_LEN_EXPRESSION || kind == NODE_INPUT_EXPRESSION
+        || kind == NODE_LEN_EXPRESSION || kind == NODE_LAYOUT_EXPRESSION
+        || kind == NODE_INPUT_EXPRESSION
         || kind == NODE_NAME_EXPRESSION) { return 1; }
     if (kind == NODE_INDEX_EXPRESSION || kind == NODE_FIELD_EXPRESSION) {
         cell storage = node_tag(expression);
@@ -1018,7 +1020,8 @@ void lower_local_cfg_statement(NodeId statement) {
 cell direct_assignment_kind(NodeId expression, cell destination, cell cells) {
     cell kind = node_kind(expression);
     if (kind == NODE_LITERAL_EXPRESSION || kind == NODE_ENUM_EXPRESSION
-        || kind == NODE_LEN_EXPRESSION || kind == NODE_INPUT_EXPRESSION
+        || kind == NODE_LEN_EXPRESSION || kind == NODE_LAYOUT_EXPRESSION
+        || kind == NODE_INPUT_EXPRESSION
         || kind == NODE_CALL_EXPRESSION || kind == NODE_STRING_EXPRESSION) {
         return 1;
     }
@@ -1186,6 +1189,7 @@ void lower_ast_statement(NodeId statement) {
         }
         if (expression_kind == NODE_ENUM_EXPRESSION
             || expression_kind == NODE_LEN_EXPRESSION
+            || expression_kind == NODE_LAYOUT_EXPRESSION
             || (expression_kind == NODE_NAME_EXPRESSION
                 && node_tag(expression) == RESOLVED_CONSTANT)) {
             append_ir_instruction(IR_OUTPUT_CONSTANT, slot, node_value(expression));

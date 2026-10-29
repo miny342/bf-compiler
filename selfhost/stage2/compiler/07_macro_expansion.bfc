@@ -51,7 +51,17 @@ cell macro_validation_name_is_parameter(NodeId name) {
 
 void validate_macro_expression_names(NodeId expression) {
     cell kind = node_kind(expression);
-    if (kind == NODE_STRUCT_LITERAL) {
+    if (kind == NODE_LAYOUT_EXPRESSION) {
+        NodeId ty = node_a(expression);
+        while (node_tag(ty) == TYPE_ARRAY) {
+            if (macro_validation_name_is_parameter(node_name(ty))) { fail('M', 'D'); }
+            ty = node_a(ty);
+        }
+        if (macro_validation_name_is_parameter(node_name(ty))
+            || macro_validation_name_is_parameter(node_name(expression))) {
+            fail('M', 'D');
+        }
+    } else if (kind == NODE_STRUCT_LITERAL) {
         if (macro_validation_name_is_parameter(node_name(expression))) { fail('L', 'F'); }
         NodeId initializer = node_a(expression);
         while (!node_is_null(initializer)) {
@@ -300,6 +310,10 @@ NodeId clone_macro_expression(NodeId expression, cell preserve_names) {
             || node_tag(expression) == MACRO_DEFINITION_SITE_NAME) {
             node_set_tag(result, MACRO_DEFINITION_SITE_NAME);
         }
+    } else if (kind == NODE_LAYOUT_EXPRESSION) {
+        node_set_tag(result, node_tag(expression));
+        node_set_a(result, node_a(expression));
+        node_set_name(result, node_name(expression));
     } else if (kind == NODE_ENUM_EXPRESSION) {
         node_set_name(result, node_name(expression));
         node_set_a(result, node_a(expression));

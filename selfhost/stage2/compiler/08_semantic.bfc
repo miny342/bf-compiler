@@ -379,7 +379,8 @@ struct ConstantValue {
 NodeId expression_type(NodeId expression) {
     cell kind = node_kind(expression);
     if (kind == NODE_LITERAL_EXPRESSION || kind == NODE_INPUT_EXPRESSION
-        || kind == NODE_LEN_EXPRESSION || kind == NODE_UNARY_EXPRESSION
+        || kind == NODE_LEN_EXPRESSION || kind == NODE_LAYOUT_EXPRESSION
+        || kind == NODE_UNARY_EXPRESSION
         || kind == NODE_BINARY_EXPRESSION) {
         return cell_type;
     }
@@ -592,7 +593,8 @@ NodeId unevaluated_expression_type(NodeId expression) {
         }
         return ty;
     }
-    if (kind == NODE_LEN_EXPRESSION || kind == NODE_LITERAL_EXPRESSION
+    if (kind == NODE_LEN_EXPRESSION || kind == NODE_LAYOUT_EXPRESSION
+        || kind == NODE_LITERAL_EXPRESSION
         || kind == NODE_INPUT_EXPRESSION || kind == NODE_UNARY_EXPRESSION
         || kind == NODE_BINARY_EXPRESSION) {
         return cell_type;
@@ -604,6 +606,11 @@ NodeId unevaluated_expression_type(NodeId expression) {
 ConstantValue evaluate_constant_expression(NodeId expression) {
     ConstantValue result;
     cell kind = node_kind(expression);
+    if (kind == NODE_LAYOUT_EXPRESSION) {
+        result.known = 1;
+        result.value = resolve_layout_expression(expression);
+        return result;
+    }
     if (kind == NODE_LITERAL_EXPRESSION) {
         result.known = 1;
         result.value = literal_value(expression);
@@ -882,8 +889,29 @@ NodeId analyze_struct_literal(NodeId expression) {
     return ty;
 }
 
+// Both constant initializers and runtime expression positions use this path.
+// Resolve before narrowing so 256 and wide offsets never silently wrap.
+cell resolve_layout_expression(NodeId expression) {
+    NodeId ty = node_a(expression);
+    resolve_type_layout(ty);
+    WideValue value;
+    if (node_tag(expression) == 0) {
+        value = type_cells(ty);
+    } else {
+        if (node_tag(ty) != TYPE_STRUCT) { fail('M', 'B'); }
+        value = struct_field_offset(find_struct_field(ty, node_name(expression)));
+    }
+    if (value.mid != 0 || value.high != 0) { fail('M', 'C'); }
+    node_set_value(expression, value.low);
+    return value.low;
+}
+
 NodeId analyze_ast_expression(NodeId expression) {
     cell kind = node_kind(expression);
+    if (kind == NODE_LAYOUT_EXPRESSION) {
+        cell value = resolve_layout_expression(expression);
+        return cell_type;
+    }
     if (kind == NODE_STRUCT_LITERAL) {
         return analyze_struct_literal(expression);
     }
@@ -1070,7 +1098,8 @@ NodeId analyze_ast_expression(NodeId expression) {
         if (!node_is_null(right_expression)) {
             cell right_kind = node_kind(right_expression);
             if ((right_kind == NODE_NAME_EXPRESSION && node_tag(right_expression) == RESOLVED_CONSTANT)
-                || right_kind == NODE_ENUM_EXPRESSION || right_kind == NODE_LEN_EXPRESSION) {
+                || right_kind == NODE_ENUM_EXPRESSION || right_kind == NODE_LEN_EXPRESSION
+                || right_kind == NODE_LAYOUT_EXPRESSION) {
                 node_set_value(expression, node_value(right_expression));
                 node_set_b(expression, null_node());
             }

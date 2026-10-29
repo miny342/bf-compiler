@@ -341,6 +341,37 @@ cell columns = len(pages[0]);      // 内側の長さ
 エラーとする。したがって長さ256の配列にも型としての長さは存在するが、`len(array256)`を
 `cell`値へ変換できない。`len`は通常のfunctionではなく、値を読み出さない。
 
+### `sizeof`／`offsetof`（selfhost frontend）
+
+selfhostコンパイラでは、型の論理cell数を`sizeof(Type)`、structの直接のfieldの
+先頭offsetを`offsetof(Type, field)`で取得できる。結果はcompile-timeの`cell`定数であり、
+定数初期化子や通常の式で使用できる。
+
+```c
+struct NodeId { cell bank; cell page; cell slot; }
+const cell NodeCells = sizeof(NodeId);       // 3
+const cell SlotOffset = offsetof(NodeId, slot); // 2（0始まり）
+const cell BufferCells = sizeof(cell[16]);   // 16
+cell[NodeCells] bytes;
+```
+
+`sizeof`のoperandは非voidの明示型であり、変数や一般の式ではない。`cell`・enumは1、
+structはfieldのcell数の合計、配列は要素型のcell数と長さの積になる。長さ0の配列の
+サイズは0。物理BF配置のpadding、frame flag、portal用領域は含めない。
+
+`offsetof`はstruct型と直接のfield名だけを受け取る。入れ子のfield pathや添字は受け取らない。
+結果は宣言順で先行するfieldの論理cell数の合計とし、未知の型・fieldやstruct以外の型は
+コンパイルエラー。型はソース内の後方で定義されていてもよい。
+
+両演算とも、結果そのものが256以上ならコンパイルエラーにする。後続の演算で値を小さく
+しても認めない（例：`sizeof(cell[256]) - 1`）。一方、型全体のサイズが256以上でも、
+`offsetof`の結果が255以下なら使用できる。`void`や長さ推論の`cell[]`は指定できない。
+型layoutと定数の依存循環もエラーとする。
+
+macro内でも使用できるが、型名・配列長の定数名・field名の位置にmacro parameterを
+置くことはできない。macroは型parameterを導入せず、これらの名前は定義側の型・定数・fieldを
+指す。`sizeof`／`offsetof`はselfhost frontendで予約する。Rust frontendへの追加は行っていない。
+
 ### compile-time定数
 
 file scopeに`cell`のcompile-time定数を定義できる。
@@ -409,6 +440,8 @@ input()
 function(arguments)
 receiver.function(arguments)
 len(array)
+sizeof(Type)            // selfhost frontend
+offsetof(Type, field)   // selfhost frontend
 (expression)
 ```
 
@@ -490,7 +523,7 @@ left || right
 
 | 優先順位 | 演算子 | 結合方向 |
 | --- | --- | --- |
-| 1 | `()`、`[]`、`.`、function/method call、`input()`、`len()` | 左から右 |
+| 1 | `()`、`[]`、`.`、function/method call、`input()`、`len()`、selfhostの`sizeof()`／`offsetof()` | 左から右 |
 | 2 | 単項`+`、単項`-`、`!` | 右から左 |
 | 3 | 二項`+`、二項`-` | 左から右 |
 | 4 | `<`、`<=`、`>`、`>=` | 左から右 |
@@ -872,7 +905,8 @@ abort() -> never returns
 libraryは、必要なbyteを先に`output`してから`abort`する。
 
 `input`、`output`、literal専用の`output_str`、`load`／`store`、statement形式の`abort`をruntime組み込み操作とする。`len`は
-compile-time演算である。stack、clear、copy、実行時bufferの文字列出力、format、arena、多倍長算術などは
+compile-time演算であり、selfhost frontendの`sizeof`／`offsetof`も同様である。
+stack、clear、copy、実行時bufferの文字列出力、format、arena、多倍長算術などは
 通常のfunction、macro、代入、aggregate、ループで表現する。
 
 ## プログラムの実行

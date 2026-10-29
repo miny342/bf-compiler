@@ -334,6 +334,12 @@ void diagnostic_message(cell first, cell second) {
     else if (first == 'K') {
         if (second == 'A') { compiler_output_str!("load or store width must be a literal from 1 to 255"); return; }
     }
+    else if (first == 'M') {
+        if (second == 'A') { compiler_output_str!("expected a field name in offsetof"); return; }
+        if (second == 'B') { compiler_output_str!("offsetof requires a struct type"); return; }
+        if (second == 'C') { compiler_output_str!("sizeof or offsetof result exceeds 255 cells"); return; }
+        if (second == 'D') { compiler_output_str!("macro parameter cannot name a layout type or field"); return; }
+    }
     else if (first == 'L') {
         if (second == 'A') { compiler_output_str!("expected a struct initializer field name"); return; }
         if (second == 'B') { compiler_output_str!("duplicate struct initializer field"); return; }

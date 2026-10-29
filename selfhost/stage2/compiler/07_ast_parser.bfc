@@ -395,6 +395,24 @@ NodeId parse_ast_primary() {
         return result;
     }
     if (token_kind == TokenKind::Identifier) {
+        if (token_is_sizeof() || token_is_offsetof()) {
+            NodeId result = allocate_node(NODE_LAYOUT_EXPRESSION);
+            cell is_offset = token_is_offsetof();
+            node_set_tag(result, is_offset);
+            next_token();
+            consume(TokenKind::LeftParen);
+            node_set_a(result, parse_ast_complete_type(0, 0));
+            if (is_offset) {
+                consume(TokenKind::Comma);
+                if (token_kind != TokenKind::Identifier || token_is_reserved()) {
+                    fail('M', 'A');
+                }
+                node_set_name(result, intern_token_name());
+                next_token();
+            }
+            consume(TokenKind::RightParen);
+            return result;
+        }
         if (token_is_input()) {
             NodeId result = allocate_node(NODE_INPUT_EXPRESSION);
             next_token();
