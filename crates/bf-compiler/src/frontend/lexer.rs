@@ -26,6 +26,8 @@ pub(crate) enum TokenKind {
     Store,
     OutputStr,
     Len,
+    Sizeof,
+    Offsetof,
     Identifier(String),
     Number(u16),
     Character(u8),
@@ -110,6 +112,8 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, FrontendError> {
                     "store" => TokenKind::Store,
                     "output_str" => TokenKind::OutputStr,
                     "len" => TokenKind::Len,
+                    "sizeof" => TokenKind::Sizeof,
+                    "offsetof" => TokenKind::Offsetof,
                     _ => TokenKind::Identifier(text.to_owned()),
                 };
                 tokens.push(Token {

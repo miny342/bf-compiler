@@ -133,8 +133,26 @@ impl<'a> SemanticBuilder<'a> {
         self.resolve_runtime_declarations()?;
         let items = self.program.items.clone();
         for item in &items {
-            if let ast::TopLevelItem::Function(function) = item {
-                self.resolve_statement_types(&function.body)?;
+            match item {
+                ast::TopLevelItem::Function(function) => {
+                    self.resolve_statement_types(&function.body)?
+                }
+                ast::TopLevelItem::Global(global) => {
+                    if let Some(value) = &global.initializer {
+                        self.resolve_expression_types(value)?;
+                    }
+                }
+                ast::TopLevelItem::Constant(constant) => {
+                    self.resolve_expression_types(&constant.initializer)?
+                }
+                ast::TopLevelItem::Enum(definition) => {
+                    for variant in &definition.variants {
+                        if let Some(value) = &variant.discriminant {
+                            self.resolve_expression_types(value)?;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -254,6 +272,10 @@ impl<'a> SemanticBuilder<'a> {
         expression: &ast::Expression,
     ) -> Result<u8, FrontendError> {
         match &expression.kind {
+            ast::ExpressionKind::LayoutQuery { ty, field } => {
+                let ty = self.resolve_type(ty)?;
+                layout_query_value(&self.types, ty, field.as_ref(), expression.offset)
+            }
             ast::ExpressionKind::Literal(value) => Ok(*value),
             ast::ExpressionKind::Name(name) => match self.names.get(&name.text).copied() {
                 Some(TopSymbol::Constant(index)) => self.resolve_constant(index),
@@ -312,6 +334,10 @@ impl<'a> SemanticBuilder<'a> {
         expression: &ast::Expression,
     ) -> Result<TypeId, FrontendError> {
         match &expression.kind {
+            ast::ExpressionKind::LayoutQuery { .. } => {
+                self.evaluate_constant_expression(expression)?;
+                Ok(TypeId::CELL)
+            }
             ast::ExpressionKind::Literal(_) | ast::ExpressionKind::Input => Ok(TypeId::CELL),
             ast::ExpressionKind::Unary { operand, .. } => {
                 if self.constant_operand_type(operand)? != TypeId::CELL {
@@ -506,7 +532,9 @@ impl<'a> SemanticBuilder<'a> {
                         .map(|right| evaluate_binary(*operator, left, right))),
                 }
             }
-            ast::ExpressionKind::Len(_) => self.evaluate_constant_expression(expression).map(Some),
+            ast::ExpressionKind::Len(_) | ast::ExpressionKind::LayoutQuery { .. } => {
+                self.evaluate_constant_expression(expression).map(Some)
+            }
             ast::ExpressionKind::StringLiteral(_)
             | ast::ExpressionKind::EnumVariant { .. }
             | ast::ExpressionKind::Input
@@ -813,18 +841,88 @@ impl<'a> SemanticBuilder<'a> {
                 initializer,
             } => {
                 self.resolve_declaration_type(ty, initializer.as_ref(), name.offset)?;
+                if let Some(value) = initializer {
+                    self.resolve_expression_types(value)?;
+                }
             }
             ast::StatementKind::If {
+                condition,
                 then_branch,
                 else_branch,
-                ..
             } => {
+                self.resolve_expression_types(condition)?;
                 self.resolve_statement_types(then_branch)?;
                 if let Some(else_branch) = else_branch {
                     self.resolve_statement_types(else_branch)?;
                 }
             }
-            ast::StatementKind::While { body, .. } => self.resolve_statement_types(body)?,
+            ast::StatementKind::While { condition, body } => {
+                self.resolve_expression_types(condition)?;
+                self.resolve_statement_types(body)?;
+            }
+            ast::StatementKind::Assignment { target, value, .. } => {
+                self.resolve_expression_types(target)?;
+                self.resolve_expression_types(value)?;
+            }
+            ast::StatementKind::Load {
+                destination,
+                source,
+                ..
+            }
+            | ast::StatementKind::Store {
+                destination,
+                source,
+                ..
+            } => {
+                self.resolve_expression_types(destination)?;
+                self.resolve_expression_types(source)?;
+            }
+            ast::StatementKind::Output(value)
+            | ast::StatementKind::OutputString(value)
+            | ast::StatementKind::Call(value)
+            | ast::StatementKind::Return(Some(value)) => self.resolve_expression_types(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    // Query-only array types may not occur in a declaration. Intern them before
+    // the immutable function analyzer, also checking queries in unevaluated arms.
+    fn resolve_expression_types(
+        &mut self,
+        expression: &ast::Expression,
+    ) -> Result<(), FrontendError> {
+        match &expression.kind {
+            ast::ExpressionKind::LayoutQuery { .. } => {
+                self.evaluate_constant_expression(expression)?;
+            }
+            ast::ExpressionKind::Call { arguments, .. } => {
+                for value in arguments {
+                    self.resolve_expression_types(value)?;
+                }
+            }
+            ast::ExpressionKind::MethodCall {
+                receiver,
+                arguments,
+                ..
+            } => {
+                self.resolve_expression_types(receiver)?;
+                for value in arguments {
+                    self.resolve_expression_types(value)?;
+                }
+            }
+            ast::ExpressionKind::Field { base, .. } => self.resolve_expression_types(base)?,
+            ast::ExpressionKind::Len(value) | ast::ExpressionKind::Unary { operand: value, .. } => {
+                self.resolve_expression_types(value)?
+            }
+            ast::ExpressionKind::Index {
+                base: left,
+                index: right,
+            }
+            | ast::ExpressionKind::Binary { left, right, .. } => {
+                self.resolve_expression_types(left)?;
+                self.resolve_expression_types(right)?;
+            }
             _ => {}
         }
         Ok(())
@@ -1556,6 +1654,12 @@ impl<'a> FunctionAnalyzer<'a> {
                     expression.offset,
                 ));
             }
+            ast::ExpressionKind::LayoutQuery { ty, field } => {
+                let ty = self.resolve_ast_type(ty)?;
+                let value =
+                    layout_query_value(self.context.types, ty, field.as_ref(), expression.offset)?;
+                (HirExpressionKind::Literal(value), TypeId::CELL)
+            }
             ast::ExpressionKind::Len(operand) => {
                 let operand = self.analyze_expression(operand)?;
                 let TypeKind::Array { length, .. } = self.context.types.kind(operand.ty) else {
@@ -1795,6 +1899,33 @@ fn project_expression(
 enum Flow {
     FallsThrough,
     Stops,
+}
+
+fn layout_query_value(
+    types: &TypeTable,
+    ty: TypeId,
+    field: Option<&ast::Name>,
+    offset: usize,
+) -> Result<u8, FrontendError> {
+    let value = if let Some(field) = field {
+        let TypeKind::Struct { fields } = types.kind(ty) else {
+            return Err(FrontendError::at(offset, "offsetof requires a struct type"));
+        };
+        fields
+            .iter()
+            .find(|candidate| candidate.name == field.text)
+            .ok_or_else(|| {
+                FrontendError::at(
+                    field.offset,
+                    format!("unknown struct field {:?}", field.text),
+                )
+            })?
+            .cell_offset
+    } else {
+        types.cells(ty)
+    };
+    u8::try_from(value)
+        .map_err(|_| FrontendError::at(offset, "sizeof or offsetof result exceeds 255 cells"))
 }
 
 fn require_type(

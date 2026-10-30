@@ -341,9 +341,9 @@ cell columns = len(pages[0]);      // 内側の長さ
 エラーとする。したがって長さ256の配列にも型としての長さは存在するが、`len(array256)`を
 `cell`値へ変換できない。`len`は通常のfunctionではなく、値を読み出さない。
 
-### `sizeof`／`offsetof`（selfhost frontend）
+### `sizeof`／`offsetof`
 
-selfhostコンパイラでは、型の論理cell数を`sizeof(Type)`、structの直接のfieldの
+型の論理cell数を`sizeof(Type)`、structの直接のfieldの
 先頭offsetを`offsetof(Type, field)`で取得できる。結果はcompile-timeの`cell`定数であり、
 定数初期化子や通常の式で使用できる。
 
@@ -370,7 +370,7 @@ structはfieldのcell数の合計、配列は要素型のcell数と長さの積�
 
 macro内でも使用できるが、型名・配列長の定数名・field名の位置にmacro parameterを
 置くことはできない。macroは型parameterを導入せず、これらの名前は定義側の型・定数・fieldを
-指す。`sizeof`／`offsetof`はselfhost frontendで予約する。Rust frontendへの追加は行っていない。
+指す。`sizeof`／`offsetof`はRust・selfhost両frontendで予約する。
 
 ### compile-time定数
 
@@ -440,8 +440,8 @@ input()
 function(arguments)
 receiver.function(arguments)
 len(array)
-sizeof(Type)            // selfhost frontend
-offsetof(Type, field)   // selfhost frontend
+sizeof(Type)
+offsetof(Type, field)
 (expression)
 ```
 
@@ -523,7 +523,7 @@ left || right
 
 | 優先順位 | 演算子 | 結合方向 |
 | --- | --- | --- |
-| 1 | `()`、`[]`、`.`、function/method call、`input()`、`len()`、selfhostの`sizeof()`／`offsetof()` | 左から右 |
+| 1 | `()`、`[]`、`.`、function/method call、`input()`、`len()`、`sizeof()`／`offsetof()` | 左から右 |
 | 2 | 単項`+`、単項`-`、`!` | 右から左 |
 | 3 | 二項`+`、二項`-` | 左から右 |
 | 4 | `<`、`<=`、`>`、`>=` | 左から右 |
@@ -905,7 +905,7 @@ abort() -> never returns
 libraryは、必要なbyteを先に`output`してから`abort`する。
 
 `input`、`output`、literal専用の`output_str`、`load`／`store`、statement形式の`abort`をruntime組み込み操作とする。`len`は
-compile-time演算であり、selfhost frontendの`sizeof`／`offsetof`も同様である。
+compile-time演算であり、`sizeof`／`offsetof`も同様である。
 stack、clear、copy、実行時bufferの文字列出力、format、arena、多倍長算術などは
 通常のfunction、macro、代入、aggregate、ループで表現する。
 

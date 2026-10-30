@@ -675,6 +675,23 @@ impl Parser {
                     offset: token.offset,
                 })
             }
+            TokenKind::Sizeof | TokenKind::Offsetof => {
+                let is_offset = token.kind == TokenKind::Offsetof;
+                self.advance();
+                self.expect(TokenKind::LeftParen, "expected '(' after layout query")?;
+                let ty = self.parse_type(false, false)?;
+                let field = if is_offset {
+                    self.expect(TokenKind::Comma, "expected ',' before offsetof field")?;
+                    Some(self.parse_name("expected a field name in offsetof")?)
+                } else {
+                    None
+                };
+                self.expect(TokenKind::RightParen, "expected ')' after layout query")?;
+                Ok(Expression {
+                    kind: ExpressionKind::LayoutQuery { ty, field },
+                    offset: token.offset,
+                })
+            }
             TokenKind::Len => {
                 self.advance();
                 self.expect(TokenKind::LeftParen, "expected '(' after 'len'")?;

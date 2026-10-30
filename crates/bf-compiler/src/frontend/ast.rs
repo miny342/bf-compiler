@@ -203,6 +203,10 @@ pub(crate) enum ExpressionKind {
         index: Box<Expression>,
     },
     Len(Box<Expression>),
+    LayoutQuery {
+        ty: Type,
+        field: Option<Name>,
+    },
     Unary {
         operator: UnaryOperator,
         operand: Box<Expression>,

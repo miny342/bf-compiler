@@ -9,3 +9,6 @@ mod attributes;
 
 #[path = "language/memory_intrinsics.rs"]
 mod memory_intrinsics;
+
+#[path = "language/layout_queries.rs"]
+mod layout_queries;

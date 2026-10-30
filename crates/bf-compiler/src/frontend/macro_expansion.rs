@@ -400,6 +400,15 @@ impl Expander {
                 base: Box::new(self.instantiate_expression(base, environment)?),
                 index: Box::new(self.instantiate_expression(index, environment)?),
             },
+            ExpressionKind::LayoutQuery { ty, field } => {
+                if let Some(field) = field {
+                    self.reject_parameter_in_non_expression_name(field, environment, "field name")?;
+                }
+                ExpressionKind::LayoutQuery {
+                    ty: self.instantiate_type(ty, environment)?,
+                    field: field.as_ref().map(definition_name),
+                }
+            }
             ExpressionKind::Len(value) => {
                 ExpressionKind::Len(Box::new(self.instantiate_expression(value, environment)?))
             }
