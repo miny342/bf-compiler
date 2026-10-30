@@ -657,8 +657,20 @@ impl AbiEmitter<'_> {
         self.wide_jump(RETURN_PAGE_HIGH, 15, -16 * page, &back)?;
         let mut back = result.clone();
         back.push(RETURN_BANK_HIGH);
-        self.wide_jump(RETURN_BANK_LOW, 15, -bank, &back)?;
-        self.wide_jump(RETURN_BANK_HIGH, 15, -16 * bank, &result)?;
+        // The return index came from a valid outgoing bank. Do not emit
+        // unreachable long-distance branches up to the full 24-bit limit.
+        self.wide_jump(
+            RETURN_BANK_LOW,
+            ((a.cells - 1) / 65536).min(15) as u8,
+            -bank,
+            &back,
+        )?;
+        self.wide_jump(
+            RETURN_BANK_HIGH,
+            ((a.cells - 1) / 1048576) as u8,
+            -16 * bank,
+            &result,
+        )?;
         self.move_to(0);
         Ok(())
     }
