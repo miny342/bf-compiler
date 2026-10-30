@@ -546,8 +546,14 @@ fn boolean_vector_transfer_preserves_guards_and_logical_counters() {
 
 #[test]
 fn byte_decomposition_preserves_guards_for_every_byte() {
+    for left in [false, true] {
+        check_byte_decomposition_guards(left);
+    }
+}
+
+fn check_byte_decomposition_guards(left: bool) {
     let program = crate::lower_source("void main() {}").unwrap();
-    let config = AbiConfig::default();
+    let config = AbiConfig::default().with_left_stack(left);
     let layouts = build_layouts(&program, config).unwrap();
     let static_layout = StaticLayout::new(config, program.globals()).unwrap();
     let portal = PortalPlan::new(&program).unwrap();

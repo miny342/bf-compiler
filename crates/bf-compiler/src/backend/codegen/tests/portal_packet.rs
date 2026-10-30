@@ -39,7 +39,7 @@ fn packet_markers_transfer_all_byte_values_both_directions_and_restore_zero_guar
                     e.move_to(src + i as isize);
                     e.emit_operation(AnnotatedBfOperation::Input);
                 }
-                e.slide_array_packet_from_markers(src, dst, marker, width);
+                e.slide_packet_from_markers(src, dst, marker, width);
                 for i in 0..width {
                     for pos in [dst + i as isize, src + i as isize, marker + i as isize] {
                         e.move_to(pos);

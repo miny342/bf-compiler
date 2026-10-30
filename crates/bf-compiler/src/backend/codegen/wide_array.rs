@@ -374,12 +374,18 @@ impl Plan {
             scan_banks,
         })
     }
-    pub fn buffer_cells(&self) -> usize {
-        self.accessors
+    pub fn buffer_cells(&self, config: AbiConfig) -> usize {
+        // Wide metadata uses physical cells, including internal header heads.
+        // The left-stack header already covers LOW..DATA; adding the old
+        // right-header gap again would waste two chunks on every global page.
+        let end = self
+            .accessors
             .iter()
-            .map(|a| 34 + 2 * a.width)
+            .map(|a| (DATA - config.wide_portal_bias()) as usize + 2 * a.width)
             .max()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        let extra = end.saturating_sub(config.array_header_chunks() * config.stride());
+        extra.div_ceil(config.stride()) * config.chunk_cells()
     }
 }
 
@@ -390,7 +396,8 @@ impl AbiEmitter<'_> {
             .and_then(|p| p.contexts.get(&a.function))
             .copied();
         self.frontier_origin = true;
-        let root = self.static_layout.aggregate_base_head(a.region)?;
+        let root = self.static_layout.aggregate_base_head(a.region)?
+            - self.config.wide_portal_bias() as usize;
         for (n, target) in [LOW, MID, BANK].into_iter().enumerate() {
             let source = self
                 .layout(a.function)?
@@ -592,8 +599,45 @@ impl AbiEmitter<'_> {
                 e.emit_consuming_case(FLAG, |e| {
                     let delta = isize::from(v) * stride;
                     if delta != 0 {
-                        for &field in carried {
-                            e.move_static_value(field, field + delta, 1);
+                        let slide =
+                            e.nibble_transfer && e.wide_array.is_some_and(|plan| plan.scan_banks);
+                        if slide {
+                            let mut fields = carried
+                                .iter()
+                                .copied()
+                                .filter(|&field| field != counter)
+                                .collect::<Vec<_>>();
+                            fields.sort_unstable();
+                            fields.dedup();
+                            let mut index = 0;
+                            while index < fields.len() {
+                                let first = fields[index];
+                                let mut end = index + 1;
+                                while end < fields.len() && fields[end] == fields[end - 1] + 1 {
+                                    end += 1;
+                                }
+                                let width = end - index;
+                                // Slide existing contiguous lanes directly. A
+                                // separate byte-valued packing buffer would add
+                                // two full transfers per byte. The consumed bit
+                                // workspace supplies only local loop markers.
+                                if slide
+                                    && (2..=8).contains(&width)
+                                    && (first + width as isize <= BITS
+                                        || first >= BITS + width as isize)
+                                {
+                                    e.slide_packet_from_markers(first, first + delta, BITS, width);
+                                } else {
+                                    for &field in &fields[index..end] {
+                                        e.move_static_value(field, field + delta, 1);
+                                    }
+                                }
+                                index = end;
+                            }
+                        } else {
+                            for &field in carried {
+                                e.move_static_value(field, field + delta, 1);
+                            }
                         }
                         e.migrate_context(delta);
                     }
@@ -858,7 +902,8 @@ impl AbiEmitter<'_> {
 
     fn wide_payload(&mut self, a: Accessor, slot: usize) -> Result<(), AbiCodegenError> {
         for i in 0..a.width {
-            let target = aggregate_element_physical_offset(slot + i, self.config)? as isize;
+            let target = aggregate_element_physical_offset(slot + i, self.config)? as isize
+                + self.config.wide_portal_bias();
             let input = DATA + i as isize;
             let output = DATA + a.width as isize + i as isize;
             match a.operation {

@@ -1491,9 +1491,7 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn route_location(&self, index: usize) -> Result<Location, AbiCodegenError> {
         Ok(Location::Relative(
-            self.layout(self.program.main())?
-                .frame
-                .route_offset(index)?
+            crate::FrameLayout::route_lane_offset(self.config, GLOBAL_ROUTE_NIBBLE_CELLS, index)?
                 + self.bit_route_bias,
         ))
     }

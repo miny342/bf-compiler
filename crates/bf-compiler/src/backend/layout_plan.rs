@@ -6,7 +6,7 @@ use crate::{
     Address, AggregateRegion, ContinuationProgram, FrameInstruction, FrameSlot, FunctionId,
     Terminator,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(crate) const GLOBAL_ROUTE_NIBBLE_CELLS: usize = 16;
 
@@ -55,7 +55,7 @@ pub(crate) fn build_layouts_with_regions(
     config: AbiConfig,
     regions: Option<&RegionPlan>,
 ) -> Result<HashMap<FunctionId, FunctionLayout>, FrameLayoutError> {
-    build_layouts_for_codegen(program, config, regions, false, false, false)
+    build_layouts_for_codegen(program, config, regions, false, &HashSet::new(), false)
 }
 
 /// Apply optional physical guards after compact planning. Inlining cost
@@ -65,15 +65,35 @@ pub(crate) fn build_layouts_for_codegen(
     config: AbiConfig,
     regions: Option<&RegionPlan>,
     inplace_compare: bool,
-    boundary_nibbles: bool,
+    boundary_nibbles: &HashSet<FunctionId>,
     static_frames: bool,
 ) -> Result<HashMap<FunctionId, FunctionLayout>, FrameLayoutError> {
-    let mut layouts = build_layouts_with_route(
-        program,
-        config,
-        regions,
-        has_global_portal(program) || boundary_nibbles,
-    )?;
+    // Return payloads use a caller-independent prefix. Keep that prefix for
+    // functions receiving call results; leaf functions without transport can reclaim
+    // the route chunk in the left layout. Keep the established right layout
+    // and legacy shared portals uniform: their return transport benefits from
+    // callee-local scratch even when that leaf has no outgoing transfers.
+    let uniform_route =
+        has_global_portal(program) || (!config.left_stack() && !boundary_nibbles.is_empty());
+    let mut route_functions = boundary_nibbles.clone();
+    if !route_functions.is_empty() {
+        route_functions.insert(program.main());
+        route_functions.extend(
+            program
+                .continuations()
+                .iter()
+                .filter_map(|c| c.terminator().callee().is_some().then_some(c.function())),
+        );
+        route_functions.extend(
+            program
+                .functions()
+                .iter()
+                .filter_map(|f| (f.outbox_cells() != 0).then_some(f.id())),
+        );
+    }
+    let mut layouts = build_layouts_with_route_selection(program, config, regions, |function| {
+        uniform_route || route_functions.contains(&function)
+    })?;
     if inplace_compare {
         let mut operands: HashMap<FunctionId, BTreeSet<usize>> = HashMap::new();
         // Extra truth banks would widen dynamic activations and every scan
@@ -151,27 +171,32 @@ fn collect_compare_slots(body: &[FrameInstruction], slots: &mut BTreeSet<usize>)
 }
 
 pub(crate) fn has_global_portal(program: &ContinuationProgram) -> bool {
-    program.continuations().iter().any(|continuation| {
-        matches!(
-            continuation.terminator(),
-            Terminator::ArrayLoad {
-                array: AggregateRegion::Global(_),
-                ..
-            } | Terminator::ArrayStore {
-                array: AggregateRegion::Global(_),
-                ..
-            } | Terminator::AggregateLoad {
-                source: AggregateRegion::Global(_),
-                ..
-            } | Terminator::AggregateStore {
-                destination: AggregateRegion::Global(_),
-                ..
-            } | Terminator::AggregateExchange {
-                region: AggregateRegion::Global(_),
-                ..
-            }
-        )
-    })
+    program
+        .continuations()
+        .iter()
+        .any(|c| is_global_portal(c.terminator()))
+}
+
+fn is_global_portal(terminator: &Terminator) -> bool {
+    matches!(
+        terminator,
+        Terminator::ArrayLoad {
+            array: AggregateRegion::Global(_),
+            ..
+        } | Terminator::ArrayStore {
+            array: AggregateRegion::Global(_),
+            ..
+        } | Terminator::AggregateLoad {
+            source: AggregateRegion::Global(_),
+            ..
+        } | Terminator::AggregateStore {
+            destination: AggregateRegion::Global(_),
+            ..
+        } | Terminator::AggregateExchange {
+            region: AggregateRegion::Global(_),
+            ..
+        }
+    )
 }
 
 pub(crate) fn build_layouts_with_route(
@@ -180,13 +205,22 @@ pub(crate) fn build_layouts_with_route(
     regions: Option<&RegionPlan>,
     global_portal: bool,
 ) -> Result<HashMap<FunctionId, FunctionLayout>, FrameLayoutError> {
-    let route_cells = if global_portal {
-        GLOBAL_ROUTE_NIBBLE_CELLS
-    } else {
-        0
-    };
+    build_layouts_with_route_selection(program, config, regions, |_| global_portal)
+}
+
+fn build_layouts_with_route_selection(
+    program: &ContinuationProgram,
+    config: AbiConfig,
+    regions: Option<&RegionPlan>,
+    needs_route: impl Fn(FunctionId) -> bool,
+) -> Result<HashMap<FunctionId, FunctionLayout>, FrameLayoutError> {
     let mut layouts = HashMap::with_capacity(program.functions().len());
     for function in program.functions() {
+        let route_cells = if needs_route(function.id()) {
+            GLOBAL_ROUTE_NIBBLE_CELLS
+        } else {
+            0
+        };
         let branch_temporaries = program
             .continuations()
             .iter()
@@ -331,6 +365,48 @@ mod tests {
     };
 
     #[test]
+    fn boundary_routes_do_not_widen_transport_free_left_stack_leaves() {
+        let program = crate::lower_source_with_options(
+            "cell leaf(cell n){return n+1;}cell caller(cell n){return leaf(n);}
+             void main(){output(caller(input()));}",
+            crate::ContinuationOptimizationOptions {
+                inline_functions: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .0;
+        let named = |name| {
+            program
+                .functions()
+                .iter()
+                .find(|f| f.name() == Some(name))
+                .unwrap()
+                .id()
+        };
+        let caller = named("caller");
+        let leaf = named("leaf");
+        for left in [false, true] {
+            let config = AbiConfig::default()
+                .with_bit_pc(true)
+                .with_frontier(true)
+                .with_left_stack(left);
+            let layouts = build_layouts_for_codegen(
+                &program,
+                config,
+                None,
+                false,
+                &HashSet::from([caller]),
+                false,
+            )
+            .unwrap();
+            assert_eq!(layouts[&leaf].frame.route_chunks(), usize::from(!left));
+            assert_eq!(layouts[&caller].frame.route_chunks(), 1);
+            assert_eq!(layouts[&program.main()].frame.route_chunks(), 1);
+        }
+    }
+
+    #[test]
     fn frontier_portals_reserve_snapshots_only_for_multi_cell_operations() {
         let function = FunctionId::new(0);
         let aggregate = crate::FrameAggregateId::new(0);
@@ -378,7 +454,8 @@ mod tests {
             .unwrap();
             let config = AbiConfig::default().with_bit_pc(true).with_frontier(true);
             let layouts =
-                build_layouts_for_codegen(&program, config, None, false, false, false).unwrap();
+                build_layouts_for_codegen(&program, config, None, false, &HashSet::new(), false)
+                    .unwrap();
             assert_eq!(
                 layouts[&function].portal_temporary_cells,
                 if cells == 1 { 0 } else { 3 }
@@ -421,9 +498,15 @@ mod tests {
             vec![Continuation::new(entry, function, body, Terminator::Halt)],
         )
         .unwrap();
-        let layouts =
-            build_layouts_for_codegen(&program, AbiConfig::default(), None, true, false, true)
-                .unwrap();
+        let layouts = build_layouts_for_codegen(
+            &program,
+            AbiConfig::default(),
+            None,
+            true,
+            &HashSet::new(),
+            true,
+        )
+        .unwrap();
         assert!(
             layouts[&function]
                 .frame

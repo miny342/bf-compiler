@@ -321,3 +321,17 @@ fn left_portal_staging_preserves_live_caller_slots() {
     expected.extend_from_slice(&input[..33]);
     check(&source, &input, &expected);
 }
+
+#[test]
+fn left_nibble_portals_and_transport_free_leaf_results_use_the_same_caller_prefix() {
+    check(
+        "struct P{cell a;cell b;cell c;}cell[2][256][256] arena;
+         P make(cell n){return P{a:n,b:n+1,c:n+2};}
+         cell bump(cell n){return n+3;}
+         void main(){cell bank=input();cell n=input();arena[bank][0][0]=n;
+           P p=make(n);output(p.a);output(p.b);output(p.c);output(bump(n));
+           output(arena[bank][0][0]);}",
+        &[1, 255],
+        &[255, 0, 1, 2, 255],
+    );
+}

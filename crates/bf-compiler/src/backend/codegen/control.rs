@@ -475,7 +475,7 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         let callee_frame = self.layout(callee)?.frame.clone();
         let caller_delta = -(callee_frame.frame_chunks() as isize * self.config.stack_stride());
-        let caller_value = Location::Relative(caller_delta + callee_frame.scalar_result_offset());
+        let caller_value = Location::Relative(caller_delta + self.common_scalar_result_offset());
         let restore = Location::Relative(callee_frame.function_scratch_offset(AbiField::Restore));
 
         match value {

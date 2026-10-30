@@ -45,6 +45,15 @@ impl<'a> AbiEmitter<'a> {
         }
     }
 
+    /// A callee cannot derive its caller's result prefix from its own route
+    /// reservation: transport-free leaves may omit that scratch chunk.
+    pub(super) fn common_scalar_result_offset(&self) -> isize {
+        self.layout(self.program.main())
+            .expect("main layout")
+            .frame
+            .scalar_result_offset()
+    }
+
     pub(super) fn common_outbox_offset(&self, index: usize) -> isize {
         self.layout(self.program.main())
             .expect("main layout")
@@ -481,6 +490,34 @@ impl<'a> AbiEmitter<'a> {
         Ok(())
     }
 
+    /// Keep markers next to the source, so the moving loop contains only the
+    /// transfer's one distant round trip. Unlike a destination-guarded mover,
+    /// reaching/leaving the loop guard needs no additional distant moves.
+    pub(super) fn slide_packet_from_markers(
+        &mut self,
+        source: isize,
+        destination: isize,
+        marker: isize,
+        width: usize,
+    ) {
+        debug_assert!(source.abs_diff(destination) > width);
+        debug_assert!(source.abs_diff(marker) > width);
+        debug_assert!(destination.abs_diff(marker) > width);
+        for i in 0..width {
+            self.move_to(marker + i as isize);
+            self.adjust(1);
+        }
+        self.move_to(marker);
+        let body = self.capture_infallible(|e| {
+            e.adjust(255);
+            e.move_static_value(source, destination, 1);
+            e.move_to(marker + 1);
+        });
+        self.emit_loop(body);
+        self.position = marker + width as isize;
+        self.move_to(0);
+    }
+
     pub(super) fn move_static_value(&mut self, source: isize, destination: isize, factor: u8) {
         self.move_to(source);
         let body = self.capture_infallible(|emitter| {
@@ -503,15 +540,79 @@ impl<'a> AbiEmitter<'a> {
         low: isize,
         high: isize,
     ) {
-        // A 32-cell direct budget preserves the RLE benefit for nearby scalar
-        // operands without copying long frame/global distances 255 times.
-        let counter = if source.abs_diff(zero) > 32 {
-            self.move_static_value(source, zero, 1);
-            zero
-        } else {
-            source
-        };
-        self.emit_nibble_countdown_level(counter, low, high, 0);
+        // Nearby sources retain the single-pass countdown. Distant left-stack
+        // sources already need a byte bridge; reuse its counter with a 64-case
+        // table rather than emitting low-digit updates 255 times. The right
+        // layout keeps its existing countdown: table guards did not pay there.
+        if source.abs_diff(zero) <= 32 {
+            self.emit_nibble_countdown_level(source, low, high, 0);
+            return;
+        }
+        self.move_static_value(source, zero, 1);
+        if !self.config.left_stack() {
+            self.emit_nibble_countdown_level(zero, low, high, 0);
+            return;
+        }
+        let flag = zero + 2;
+        debug_assert!(![zero, flag, 2 * flag - zero].contains(&low));
+        debug_assert!(![zero, flag, 2 * flag - zero].contains(&high));
+        self.move_to(zero);
+        let body = self.capture_infallible(|e| {
+            e.move_to(flag);
+            e.adjust(1);
+            e.move_to(zero);
+            e.emit_shared_nibble_table(zero, low, high, flag, 0);
+            e.position = flag;
+            e.move_to(zero);
+        });
+        self.emit_loop(body);
+    }
+
+    /// Each complete group of 64 consumes its selector and adds four to high.
+    /// The last partial group writes both digits once. Equally spaced zero guards
+    /// merge the selected/nonselected countdown exits without restoring data.
+    fn emit_shared_nibble_table(
+        &mut self,
+        data: isize,
+        low: isize,
+        high: isize,
+        flag: isize,
+        value: u8,
+    ) {
+        self.move_to(data);
+        let child = self.capture_infallible(|e| {
+            e.adjust(255);
+            if value < 63 {
+                e.emit_shared_nibble_table(data, low, high, flag, value + 1);
+            } else {
+                e.move_to(flag);
+                e.adjust(255);
+                e.move_to(high);
+                e.adjust(4);
+                e.move_to(flag);
+            }
+        });
+        self.emit_loop(child);
+        if value == 0 {
+            return;
+        }
+        self.position = data;
+        self.move_to(flag);
+        let selected = self.capture_infallible(|e| {
+            e.adjust(255);
+            if !value.is_multiple_of(16) {
+                e.move_to(low);
+                e.adjust(value % 16);
+            }
+            if value >= 16 {
+                e.move_to(high);
+                e.adjust(value / 16);
+            }
+            e.move_to(2 * flag - data);
+        });
+        self.emit_loop(selected);
+        self.position = 2 * flag - data;
+        self.move_to(flag);
     }
 
     #[cfg(test)]

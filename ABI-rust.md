@@ -59,6 +59,11 @@ aggregate操作による元offsetの更新順も保つ。公開CIRや`--cir-outp
 `--disable-array-portal`では共有poolを使わない。
 portalの消費型dispatchが生存中のcaller localsを触らないように、左配置では一時workspaceをFの左側へ移し、
 global rootには2 chunksのdispatch landing余白を追加する。通常関数のactivationへ常設のportal領域は追加しない。
+共有poolのglobal操作がwide accessorだけを通る場合は、このlandingとPC/index用の固定headerを省く。
+wide accessorはstack側でcall/returnし、global側ではdispatchしないためである。
+global pageはwide metadataとin/out bufferの物理末尾までを17cell単位に丸めて予約する。
+幅1/3の自己入力ではheaderは旧136cellから51cellになる。local accessorの一時領域は別規約のまま保つ。
+通常global accessorも同じpageを使う構成では従来のheaderを残す。
 
 256 KiBはstackの予約量であり、上限まで使用したことを意味しない。再帰中のoverflow判定を追加するものではなく、
 左端を越える実行はBF interpreterのpointer境界エラーになる。
@@ -73,10 +78,19 @@ bankの全caseへ長距離transferを複製しないためBFは縮むが、flag�
 [共有pool・bank Scan移植](optimize_logs/RUST_GLOBAL_POOL_EVALUATION_20261031.md)を参照。
 
 展開BFのサイズを優先する場合は、左stack／共有poolを使い、固定frame・region emission・CIR inlineを
-無効にする選択肢がある。nibble等を既定OFFのままにすると、自己入力compilerでは約96.8MBまで縮む。
+無効にする選択肢がある。nibble等を既定OFFのままにすると、自己入力compilerでは約77.8MBまで縮む。
 この構成はnativeの実行仕事が増え、nibble有効版より実行RLEも多い。
 `--disable-static-frames --disable-region-emission --disable-function-inline`で選択できる。
 詳細と条件別のcounterは[サイズ優先設定の評価](optimize_logs/RUST_BF_SIZE_POLICY_EVALUATION_20261031.md)を参照。
+
+nibble有効時も、遠いsourceのbyte分解では64-case表を繰り返し使用し、page間の連続した
+payloadは既存のbit作業領域をmarkerにして直接slide搬送する。byteの詰め直しは行わない。
+搬送もcallも行わない動的frameの末端関数ではroute用16cellを省略する。固定contextでは
+返路の分解scratchとして使えるため予約を保つ。返り値の配送先はcallee自身の
+route幅から推定せず共通caller prefixを使う。call結果を受け取る関数と旧共有portalでは
+このprefixを保つため、全ての未使用routeを取り除く変更ではない。
+同じサイズ優先設定でnibbleだけONにした自己入力は約106.6MB。
+詳細は[nibble・wide headerの縮小評価](optimize_logs/RUST_NIBBLE_COMPACTION_EVALUATION_20261031.md)を参照。
 
 ## 既定array portal（2026-10-17）
 

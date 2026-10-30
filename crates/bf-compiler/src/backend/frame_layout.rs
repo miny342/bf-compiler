@@ -34,6 +34,7 @@ pub struct AbiConfig {
     array_portal: bool,
     array_portal_buffer_cells: usize,
     array_portal_root_cells: usize,
+    wide_portal_header: bool,
     left_stack: bool,
 }
 
@@ -48,6 +49,7 @@ impl AbiConfig {
                 array_portal: false,
                 array_portal_buffer_cells: 0,
                 array_portal_root_cells: 0,
+                wide_portal_header: false,
                 left_stack: false,
             }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
@@ -98,7 +100,28 @@ impl AbiConfig {
     }
 
     pub(crate) const fn array_header_chunks(self) -> usize {
-        if self.left_stack { 5 } else { 3 }
+        if self.wide_portal_header {
+            0
+        } else if self.left_stack {
+            5
+        } else {
+            3
+        }
+    }
+
+    /// Wide-only pools execute entirely inside their accessor. Their page
+    /// headers need no dispatcher/resume-PC landing packets.
+    pub(crate) const fn with_wide_portal_header(mut self, enabled: bool) -> Self {
+        self.wide_portal_header = enabled;
+        self
+    }
+
+    pub(crate) const fn wide_portal_bias(self) -> isize {
+        if self.wide_portal_header {
+            3 * self.stride() as isize
+        } else {
+            0
+        }
     }
 
     pub(crate) const fn with_array_portal(mut self, enabled: bool) -> Self {
@@ -173,6 +196,7 @@ impl Default for AbiConfig {
             array_portal: false,
             array_portal_buffer_cells: 0,
             array_portal_root_cells: 0,
+            wide_portal_header: false,
             left_stack: false,
         }
     }
@@ -854,19 +878,29 @@ impl FrameLayout {
     }
 
     pub(crate) fn route_offset(&self, index: usize) -> Result<isize, FrameLayoutError> {
-        if index >= self.route_cells {
+        Self::route_lane_offset(self.config, self.route_cells, index)
+    }
+
+    /// Route entries share an offset convention, but only users reserve them.
+    /// Shared portal emitters cannot use main's layout: main may have no route.
+    pub(crate) fn route_lane_offset(
+        config: AbiConfig,
+        route_cells: usize,
+        index: usize,
+    ) -> Result<isize, FrameLayoutError> {
+        if index >= route_cells {
             return Err(FrameLayoutError::SizeOverflow);
         }
-        if self.config.left_stack() {
-            return Ok(((self.route_chunks - index / self.config.chunk_cells())
-                * self.config.stride()) as isize
-                + 1
-                + (index % self.config.chunk_cells()) as isize);
+        let route_chunks = checked_chunks(route_cells, config)?;
+        if config.left_stack() {
+            return Ok(
+                ((route_chunks - index / config.chunk_cells()) * config.stride()) as isize
+                    + 1
+                    + (index % config.chunk_cells()) as isize,
+            );
         }
-        Ok(
-            -(self.route_chunks as isize * self.config.stride() as isize)
-                + self.config.try_logical_offset_from_head(index)? as isize,
-        )
+        Ok(-(route_chunks as isize * config.stride() as isize)
+            + config.try_logical_offset_from_head(index)? as isize)
     }
 
     pub const fn array_chunks(&self) -> usize {

@@ -339,6 +339,15 @@ fn lower_continuations_annotated_with_plans(
             .is_some_and(|p| !p.accessors.is_empty())
             || !wide_array.accessors.is_empty(),
     );
+    // With no legacy/array accessor sharing the global pages, wide helpers
+    // keep all control on the ordinary stack. Reclaim unused PC header cells.
+    let config = config.with_wide_portal_header(
+        pooled.is_some()
+            && !wide_array.accessors.is_empty()
+            && array_portal
+                .as_ref()
+                .is_none_or(|p| p.accessors.iter().all(|a| a.owner.is_some())),
+    );
     let config = config.with_array_portal_buffer(
         array_portal
             .as_ref()
@@ -361,7 +370,7 @@ fn lower_continuations_annotated_with_plans(
                     })
             })
             .unwrap_or(0)
-            .max(wide_array.buffer_cells()),
+            .max(wide_array.buffer_cells(config)),
     );
     let config = config.with_array_portal_root_buffer(
         array_portal
@@ -469,26 +478,44 @@ fn lower_continuations_annotated_with_plans(
             }
         }
     }
-    // A mixed S -> G call or dynamic experimental helper -> global crossing
-    // needs nibble scratch. The experimental flag alone must not reserve a
-    // route chunk in every ordinary activation.
-    let boundary_nibbles = options.nibble_transfer
-        && config.chunk_cells() >= GLOBAL_ROUTE_NIBBLE_CELLS
-        && (program.continuations().iter().any(|continuation| {
-            !fixed_functions.contains(&continuation.function())
-                && continuation
-                    .terminator()
-                    .callee()
-                    .is_some_and(|callee| fixed_functions.contains(&callee))
-        }) || wide_array
+    // Reserve transport scratch only in activations that cross into a static
+    // context. A wide helper must not widen unrelated recursive/leaf frames.
+    let mut boundary_nibbles = HashSet::new();
+    if options.nibble_transfer && config.chunk_cells() >= GLOBAL_ROUTE_NIBBLE_CELLS {
+        let mut global_helpers = wide_array
             .accessors
             .iter()
-            .any(|a| !fixed_functions.contains(&a.function))
-            || array_portal.as_ref().is_some_and(|plan| {
+            .map(|a| a.function)
+            .collect::<HashSet<_>>();
+        if let Some(plan) = &array_portal {
+            global_helpers.extend(
                 plan.accessors
                     .iter()
-                    .any(|a| a.owner.is_none() && !fixed_functions.contains(&a.function))
-            }));
+                    .filter(|a| a.owner.is_none())
+                    .map(|a| a.function),
+            );
+        }
+        boundary_nibbles.extend(
+            global_helpers
+                .iter()
+                .copied()
+                .filter(|f| !fixed_functions.contains(f)),
+        );
+        for c in program.continuations() {
+            if !fixed_functions.contains(&c.function())
+                && c.terminator().callee().is_some_and(|callee| {
+                    fixed_functions.contains(&callee) || global_helpers.contains(&callee)
+                })
+            {
+                boundary_nibbles.insert(c.function());
+            }
+        }
+    }
+    if !boundary_nibbles.is_empty() {
+        // Fixed callees can reuse route scratch for replies to dynamic callers.
+        // An otherwise transport-free leaf still benefits on that return path.
+        boundary_nibbles.extend(fixed_functions.iter().copied());
+    }
     let return_buffers = (options.bit_pc
         && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"))
     .then(|| {
@@ -506,7 +533,7 @@ fn lower_continuations_annotated_with_plans(
             config,
             regions,
             options.inplace_compare,
-            boundary_nibbles,
+            &boundary_nibbles,
             options.static_frames,
         )?;
         if let Some(plan) = &array_portal {

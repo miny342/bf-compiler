@@ -102,7 +102,7 @@ impl AbiEmitter<'_> {
                         <= frame.aggregate_chunk_count(crate::FrameAggregateId::new(0))?
                             * e.config.stride()
                 );
-                e.slide_array_packet_from_markers(first, target, marker, width);
+                e.slide_packet_from_markers(first, target, marker, width);
                 Ok(())
             },
         )?;
@@ -142,7 +142,7 @@ impl AbiEmitter<'_> {
                     {
                         count += 1;
                     }
-                    e.slide_array_packet_from_markers(
+                    e.slide_packet_from_markers(
                         e.array_aggregate_lane(field),
                         mailbox as isize - root as isize + first,
                         17,
@@ -155,34 +155,6 @@ impl AbiEmitter<'_> {
             },
         )?;
         Ok(true)
-    }
-
-    /// Keep markers next to the source, so the moving loop contains only the
-    /// transfer's one distant round trip. Unlike a destination-guarded mover,
-    /// reaching/leaving the loop guard needs no additional distant moves.
-    pub(super) fn slide_array_packet_from_markers(
-        &mut self,
-        source: isize,
-        destination: isize,
-        marker: isize,
-        width: usize,
-    ) {
-        debug_assert!(source.abs_diff(destination) > width);
-        debug_assert!(source.abs_diff(marker) > width);
-        debug_assert!(destination.abs_diff(marker) > width);
-        for i in 0..width {
-            self.move_to(marker + i as isize);
-            self.adjust(1);
-        }
-        self.move_to(marker);
-        let body = self.capture_infallible(|e| {
-            e.adjust(255);
-            e.move_static_value(source, destination, 1);
-            e.move_to(marker + 1);
-        });
-        self.emit_loop(body);
-        self.position = marker + width as isize;
-        self.move_to(0);
     }
 }
 
