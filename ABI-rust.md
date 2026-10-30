@@ -65,10 +65,18 @@ global rootには2 chunksのdispatch landing余白を追加する。通常関数
 sourceと公開CIR入力の両経路で利用でき、selfhost compiler全体の生成物一致も確認している。
 heapのbank選択はforward/backwardの2列のflagを構築し、Scanで要求と応答を搬送する。
 nibble時は各fieldを4/8bitへ分解して搬送し、0なら分解とbit判定を省略する。
+pageの復路digitは選択先で定数として設定する。上位digitは16-page blockの入口に残し、
+下位pageからその入口へ戻った後に消費する。往路や下位pageまで復路digitを搬送しない。
 bankの全caseへ長距離transferを複製しないためBFは縮むが、flag構築はbank番号に対して二乗のScan費用がある。
 現時点では左配置と共有poolはサイズとRLEの交換条件があるため、通常の右配置を既定とする。
 評価は[左stack移植](optimize_logs/RUST_LEFT_STACK_EVALUATION_20261031.md)、
 [共有pool・bank Scan移植](optimize_logs/RUST_GLOBAL_POOL_EVALUATION_20261031.md)を参照。
+
+展開BFのサイズを優先する場合は、左stack／共有poolを使い、固定frame・region emission・CIR inlineを
+無効にする選択肢がある。nibble等を既定OFFのままにすると、自己入力compilerでは約96.8MBまで縮む。
+この構成はnativeの実行仕事が増え、nibble有効版より実行RLEも多い。
+`--disable-static-frames --disable-region-emission --disable-function-inline`で選択できる。
+詳細と条件別のcounterは[サイズ優先設定の評価](optimize_logs/RUST_BF_SIZE_POLICY_EVALUATION_20261031.md)を参照。
 
 ## 既定array portal（2026-10-17）
 

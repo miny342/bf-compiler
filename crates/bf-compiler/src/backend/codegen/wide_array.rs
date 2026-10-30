@@ -543,8 +543,7 @@ impl AbiEmitter<'_> {
         source: isize,
         lo: isize,
         hi: isize,
-        back_lo: isize,
-        back_hi: isize,
+        back: Option<(isize, isize)>,
     ) -> Result<(), AbiCodegenError> {
         self.set(FLAG, 1);
         self.emit_consuming_countdown(
@@ -557,12 +556,10 @@ impl AbiEmitter<'_> {
             },
             &mut |e, v| {
                 e.emit_consuming_case(FLAG, |e| {
-                    for (dst, value) in [
-                        (lo, v % 16),
-                        (hi, v / 16),
-                        (back_lo, v % 16),
-                        (back_hi, v / 16),
-                    ] {
+                    for (dst, value) in [(lo, v % 16), (hi, v / 16)].into_iter().chain(
+                        back.into_iter()
+                            .flat_map(|(low, high)| [(low, v % 16), (high, v / 16)]),
+                    ) {
                         if value != 0 {
                             e.move_to(dst);
                             e.adjust(value);
@@ -580,6 +577,7 @@ impl AbiEmitter<'_> {
         maximum: u8,
         stride: isize,
         carried: &[isize],
+        saved_digit: Option<isize>,
     ) -> Result<(), AbiCodegenError> {
         self.set(FLAG, 1);
         self.emit_consuming_countdown(
@@ -599,6 +597,13 @@ impl AbiEmitter<'_> {
                         }
                         e.migrate_context(delta);
                     }
+                    if let Some(saved) = saved_digit
+                        && v != 0
+                    {
+                        e.move_to(saved);
+                        e.adjust(v);
+                        e.move_to(0);
+                    }
                     Ok(())
                 })
             },
@@ -608,14 +613,29 @@ impl AbiEmitter<'_> {
     fn wide_resolve(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
         let scan = self.wide_array.is_some_and(|p| p.scan_banks);
         if !scan {
-            self.wide_split(BANK, BANK_LOW, BANK_HIGH, RETURN_BANK_LOW, RETURN_BANK_HIGH)?;
+            self.wide_split(
+                BANK,
+                BANK_LOW,
+                BANK_HIGH,
+                Some((RETURN_BANK_LOW, RETURN_BANK_HIGH)),
+            )?;
         }
-        self.wide_split(MID, PAGE_LOW, PAGE_HIGH, RETURN_PAGE_LOW, RETURN_PAGE_HIGH)?;
+        self.wide_split(
+            MID,
+            PAGE_LOW,
+            PAGE_HIGH,
+            (!scan).then_some((RETURN_PAGE_LOW, RETURN_PAGE_HIGH)),
+        )?;
         let page = aggregate_page_portal_offset(1, self.config)? as isize;
         let bank = page * 256;
-        let mut fields = vec![LOW, PAGE_LOW, PAGE_HIGH, RETURN_PAGE_LOW, RETURN_PAGE_HIGH];
+        let mut fields = vec![LOW, PAGE_LOW, PAGE_HIGH];
         if !scan {
-            fields.extend([RETURN_BANK_LOW, RETURN_BANK_HIGH]);
+            fields.extend([
+                RETURN_PAGE_LOW,
+                RETURN_PAGE_HIGH,
+                RETURN_BANK_LOW,
+                RETURN_BANK_HIGH,
+            ]);
         }
         if a.operation != Operation::Load {
             fields.extend((0..a.width).map(|i| DATA + i as isize));
@@ -632,12 +652,14 @@ impl AbiEmitter<'_> {
                 ((a.cells - 1) / 1048576) as u8,
                 16 * bank,
                 &high_fields,
+                None,
             )?;
             self.wide_jump(
                 BANK_LOW,
                 ((a.cells - 1) / 65536).min(15) as u8,
                 bank,
                 &fields,
+                None,
             )?;
         }
         fields.retain(|&v| v != PAGE_HIGH);
@@ -646,9 +668,18 @@ impl AbiEmitter<'_> {
             ((a.cells - 1) / 4096).min(15) as u8,
             16 * page,
             &fields,
+            scan.then_some(RETURN_PAGE_HIGH),
         )?;
         fields.retain(|&v| v != PAGE_LOW);
-        self.wide_jump(PAGE_LOW, ((a.cells - 1) / 256).min(15) as u8, page, &fields)?;
+        // The high return digit remains at this 16-page block. The low-page
+        // return visits the block again before consuming that high digit.
+        self.wide_jump(
+            PAGE_LOW,
+            ((a.cells - 1) / 256).min(15) as u8,
+            page,
+            &fields,
+            scan.then_some(RETURN_PAGE_LOW),
+        )?;
         if self.nibble_transfer {
             self.decompose_unrolled_bits(LOW, BITS, BIT_ZERO, 8, 6);
             let entries = (0..256u16).map(|n| (n, n)).collect::<Vec<_>>();
@@ -685,15 +716,15 @@ impl AbiEmitter<'_> {
             .map(|i| DATA + a.width as isize + i as isize)
             .collect::<Vec<_>>();
         let mut back = result.clone();
-        back.push(RETURN_PAGE_HIGH);
         if !scan {
-            back.extend([RETURN_BANK_LOW, RETURN_BANK_HIGH]);
+            back.extend([RETURN_PAGE_HIGH, RETURN_BANK_LOW, RETURN_BANK_HIGH]);
         }
         self.wide_jump(
             RETURN_PAGE_LOW,
             ((a.cells - 1) / 256).min(15) as u8,
             -page,
             &back,
+            None,
         )?;
         back.retain(|&v| v != RETURN_PAGE_HIGH);
         self.wide_jump(
@@ -701,6 +732,7 @@ impl AbiEmitter<'_> {
             ((a.cells - 1) / 4096).min(15) as u8,
             -16 * page,
             &back,
+            None,
         )?;
         if scan {
             if a.cells > 65536 {
@@ -716,12 +748,14 @@ impl AbiEmitter<'_> {
                 ((a.cells - 1) / 65536).min(15) as u8,
                 -bank,
                 &back,
+                None,
             )?;
             self.wide_jump(
                 RETURN_BANK_HIGH,
                 ((a.cells - 1) / 1048576) as u8,
                 -16 * bank,
                 &result,
+                None,
             )?;
         }
         self.move_to(0);
@@ -844,3 +878,7 @@ impl AbiEmitter<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/wide_return_constants.rs"]
+mod return_constant_tests;
