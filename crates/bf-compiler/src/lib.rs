@@ -15,7 +15,8 @@ pub use backend::codegen::{
     compile_continuations_unbounded_with_profile, compile_continuations_with_profile,
     lower_continuations, lower_continuations_unbounded, lower_continuations_unbounded_with_profile,
     lower_continuations_with_codegen_options, lower_continuations_with_config,
-    lower_continuations_with_profile, lower_continuations_with_profile_and_codegen_options,
+    lower_continuations_with_config_and_codegen_options, lower_continuations_with_profile,
+    lower_continuations_with_profile_and_codegen_options,
 };
 pub use backend::frame_layout::{
     AbiConfig, AbiField, DEFAULT_CHUNK_CELLS, FrameLayout, FrameLayoutError, PROTOCOL_CELLS,

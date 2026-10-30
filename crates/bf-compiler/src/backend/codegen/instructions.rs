@@ -265,7 +265,9 @@ impl<'a> AbiEmitter<'a> {
                     frame.aggregate_element_offset(aggregate, index)?
                         - frame.aggregate_base_offset(aggregate)?
                 }
-                _ => aggregate_element_physical_offset(index, self.config)? as isize,
+                _ => {
+                    aggregate_element_physical_offset(index, self.config.global_storage())? as isize
+                }
             };
             // Dynamic-to-global navigation rebases at the aggregate head.
             // Relative and fixed-to-global moves retain the function origin.

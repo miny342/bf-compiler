@@ -134,7 +134,7 @@ impl StaticLayout {
                 cursor = cursor
                     .checked_add(
                         chunks
-                            .checked_mul(config.stride())
+                            .checked_mul(config.global_storage().stride())
                             .ok_or(StaticLayoutError::SizeOverflow)?,
                     )
                     .ok_or(StaticLayoutError::SizeOverflow)?;
@@ -245,10 +245,10 @@ impl StaticLayout {
                     )
                     .ok_or(StaticLayoutError::SizeOverflow)?;
             }
-            let chunks = aggregate_region_chunks(cells, config)
+            let chunks = aggregate_region_chunks(cells, config.global_storage())
                 .map_err(|_| StaticLayoutError::SizeOverflow)?;
             let physical_cells = chunks
-                .checked_mul(config.stride())
+                .checked_mul(config.global_storage().stride())
                 .ok_or(StaticLayoutError::SizeOverflow)?;
             globals.push(GlobalLayout::Aggregate {
                 id: descriptor.id(),
@@ -307,6 +307,11 @@ impl StaticLayout {
             layout.validate_capacity()?;
         }
         Ok(layout)
+    }
+
+    /// Geometry of global portal storage, independent of stack chunk width.
+    pub const fn global_config(&self) -> AbiConfig {
+        self.config.global_storage()
     }
 
     pub const fn config(&self) -> AbiConfig {
@@ -468,6 +473,7 @@ impl StaticLayout {
         }
     }
 
+    /// Number of allocation units measured using [`Self::global_config`].
     pub fn aggregate_chunk_count(&self, global: GlobalId) -> Result<usize, StaticLayoutError> {
         match self.global_layout(global)? {
             GlobalLayout::Aggregate { chunks, .. } => Ok(chunks),
@@ -494,7 +500,7 @@ impl StaticLayout {
                 cells,
             });
         }
-        let offset = aggregate_element_physical_offset(index, self.config)
+        let offset = aggregate_element_physical_offset(index, self.config.global_storage())
             .map_err(|_| StaticLayoutError::SizeOverflow)?;
         base_head
             .checked_add(offset)
@@ -508,7 +514,7 @@ impl StaticLayout {
         field: AbiField,
     ) -> Result<usize, StaticLayoutError> {
         let base_head = self.aggregate_base_head(global)?;
-        checked_position(base_head, self.config, field.index())
+        checked_position(base_head, self.config.global_storage(), field.index())
     }
 
     /// Version-0 compatibility alias for [`Self::aggregate_base_head`].
@@ -1289,5 +1295,45 @@ mod tests {
             ),
             Err(StaticLayoutError::StaticAreaTooLarge { .. })
         ));
+    }
+    #[test]
+    fn wide_stack_geometry_does_not_widen_global_page_headers_or_payloads() {
+        let global = GlobalId::new(0);
+        for cells in [16, 256] {
+            let config = AbiConfig::new(cells)
+                .unwrap()
+                .with_bit_pc(true)
+                .with_frontier(true)
+                .with_left_stack(true)
+                .with_array_portal(true)
+                .with_wide_portal_header(true)
+                .with_array_portal_buffer(48);
+            let layout = StaticLayout::new_left(
+                config,
+                &[GlobalDescriptor::aggregate(global, 65536)],
+                false,
+                false,
+                0,
+                262144,
+            )
+            .unwrap();
+            let base = layout.aggregate_base_head(global).unwrap();
+            assert_eq!(layout.global_config().stride(), 17);
+            assert_eq!(
+                layout.aggregate_element_position(global, 0).unwrap() - base,
+                51
+            );
+            assert_eq!(
+                layout.aggregate_element_position(global, 256).unwrap()
+                    - layout.aggregate_element_position(global, 0).unwrap(),
+                307
+            );
+            assert!(
+                layout.aggregate_element_position(global, 65535).unwrap()
+                    < base
+                        + layout.aggregate_chunk_count(global).unwrap()
+                            * layout.global_config().stride()
+            );
+        }
     }
 }

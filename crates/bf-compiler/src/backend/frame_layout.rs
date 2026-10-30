@@ -25,10 +25,14 @@ pub const PAGE_CELLS: usize = 256;
 /// Default number of data cells in a physical chunk.
 pub const DEFAULT_CHUNK_CELLS: usize = 16;
 
+/// Portal wire units stay independent of the selectable stack chunk width.
+pub(crate) const GLOBAL_STORAGE_CHUNK_CELLS: usize = 16;
+
 /// Version-0 chunk geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbiConfig {
     chunk_cells: usize,
+    check_frame_capacity: bool,
     bit_pc: bool,
     frontier: bool,
     array_portal: bool,
@@ -39,11 +43,12 @@ pub struct AbiConfig {
 }
 
 impl AbiConfig {
-    /// Creates the supported 16-data-cell ABI configuration.
+    /// Creates a chunk geometry large enough for the 16-cell protocol.
     pub const fn new(chunk_cells: usize) -> Result<Self, FrameLayoutError> {
         match chunk_cells {
-            16 => Ok(Self {
+            cells if cells >= PROTOCOL_CELLS && cells < isize::MAX as usize => Ok(Self {
                 chunk_cells,
+                check_frame_capacity: true,
                 bit_pc: false,
                 frontier: false,
                 array_portal: false,
@@ -54,6 +59,17 @@ impl AbiConfig {
             }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
         }
+    }
+
+    /// Global portal wire geometry is independent of stack allocation units.
+    pub(crate) const fn global_storage(mut self) -> Self {
+        self.chunk_cells = GLOBAL_STORAGE_CHUNK_CELLS;
+        self
+    }
+
+    pub(crate) const fn with_frame_capacity_check(mut self, enabled: bool) -> Self {
+        self.check_frame_capacity = enabled;
+        self
     }
 
     pub const fn chunk_cells(self) -> usize {
@@ -118,7 +134,7 @@ impl AbiConfig {
 
     pub(crate) const fn wide_portal_bias(self) -> isize {
         if self.wide_portal_header {
-            3 * self.stride() as isize
+            3 * self.global_storage().stride() as isize
         } else {
             0
         }
@@ -191,6 +207,7 @@ impl Default for AbiConfig {
     fn default() -> Self {
         Self {
             chunk_cells: DEFAULT_CHUNK_CELLS,
+            check_frame_capacity: true,
             bit_pc: false,
             frontier: false,
             array_portal: false,
@@ -443,7 +460,7 @@ impl FrameLayout {
         // Even with an anchor at cell zero, the anchor chunk, root frame,
         // and first free frontier head must all be addressable.
         let minimum_tape_cells = layout.minimum_main_tape_cells(0)?;
-        if minimum_tape_cells > TAPE_CELLS {
+        if config.check_frame_capacity && minimum_tape_cells > TAPE_CELLS {
             return Err(FrameLayoutError::FrameTooLarge {
                 frame_chunks,
                 minimum_tape_cells,
@@ -528,7 +545,7 @@ impl FrameLayout {
         self.frame_chunks = self.frame_chunks - self.aggregate_chunks + chunks;
         self.aggregate_chunks = chunks;
         let minimum_tape_cells = self.minimum_main_tape_cells(0)?;
-        if minimum_tape_cells > TAPE_CELLS {
+        if self.config.check_frame_capacity && minimum_tape_cells > TAPE_CELLS {
             return Err(FrameLayoutError::FrameTooLarge {
                 frame_chunks: self.frame_chunks,
                 minimum_tape_cells,
@@ -596,7 +613,7 @@ impl FrameLayout {
         self.scalar_offsets = Some(offsets);
         self.compare_slots = slots.clone();
         let minimum_tape_cells = self.minimum_main_tape_cells(0)?;
-        if minimum_tape_cells > TAPE_CELLS {
+        if self.config.check_frame_capacity && minimum_tape_cells > TAPE_CELLS {
             return Err(FrameLayoutError::FrameTooLarge {
                 frame_chunks: self.frame_chunks,
                 minimum_tape_cells,
@@ -1500,7 +1517,10 @@ impl fmt::Display for FrameLayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedChunkCells { chunk_cells } => {
-                write!(f, "ABI chunk size must be 16 data cells, got {chunk_cells}")
+                write!(
+                    f,
+                    "ABI chunk size must be at least 16 data cells and fit the host address space, got {chunk_cells}"
+                )
             }
             Self::SizeOverflow => write!(f, "frame layout size exceeds the host address space"),
             Self::InvalidArrayLength { array, cells } => write!(
@@ -1706,13 +1726,16 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_chunk_sizes() {
-        for chunk_cells in [0, 1, 8, 12, 17, 32, usize::MAX] {
+        for chunk_cells in [0, 1, 8, 12, usize::MAX] {
             assert_eq!(
                 AbiConfig::new(chunk_cells),
                 Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells })
             );
         }
         assert_eq!(AbiConfig::new(16), Ok(AbiConfig::default()));
+        for cells in [17, 32, 64, 256, 1024] {
+            assert_eq!(AbiConfig::new(cells).unwrap().chunk_cells(), cells);
+        }
     }
 
     #[test]

@@ -156,6 +156,23 @@ pub fn lower_continuations_with_profile_and_codegen_options(
     lower_continuations_annotated_with_options(program, AbiConfig::default(), granularity, options)
 }
 
+/// Lower with explicit stack geometry and backend choices. Global portal
+/// storage retains its own 16-cell wire geometry. Wider chunks are currently
+/// experimental; pooled globals avoid mixing legacy global/local selectors.
+pub fn lower_continuations_with_config_and_codegen_options(
+    program: &ContinuationProgram,
+    config: AbiConfig,
+    options: AbiCodegenOptions,
+) -> Result<BfProgram, AbiCodegenError> {
+    Ok(lower_continuations_annotated_with_options(
+        program,
+        config,
+        ProfileGranularity::Abi,
+        options,
+    )?
+    .into_plain())
+}
+
 /// A normal BF artifact plus its sidecar profile map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledProfileArtifact {
@@ -302,6 +319,7 @@ fn lower_continuations_annotated_with_plans(
     options: AbiCodegenOptions,
 ) -> Result<AnnotatedBfProgram, AbiCodegenError> {
     let config = config
+        .with_frame_capacity_check(!options.unlimited_tape)
         .with_left_stack(options.left_stack)
         .with_bit_pc(options.bit_pc)
         .with_frontier(
@@ -348,6 +366,16 @@ fn lower_continuations_annotated_with_plans(
                 .as_ref()
                 .is_none_or(|p| p.accessors.iter().all(|a| a.owner.is_some())),
     );
+    if config.chunk_cells() != 16
+        && (array_portal
+            .as_ref()
+            .is_some_and(|p| p.accessors.iter().any(|a| a.owner.is_none()))
+            || crate::backend::layout_plan::has_global_portal(program))
+    {
+        return Err(AbiCodegenError::InvalidStackLayout(
+            "wide stack chunks require pooled global portals",
+        ));
+    }
     let config = config.with_array_portal_buffer(
         array_portal
             .as_ref()
@@ -370,7 +398,7 @@ fn lower_continuations_annotated_with_plans(
                     })
             })
             .unwrap_or(0)
-            .max(wide_array.buffer_cells(config)),
+            .max(wide_array.buffer_cells(config.global_storage())),
     );
     let config = config.with_array_portal_root_buffer(
         array_portal

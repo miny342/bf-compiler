@@ -92,6 +92,15 @@ route幅から推定せず共通caller prefixを使う。call結果を受け取�
 同じサイズ優先設定でnibbleだけONにした自己入力は約106.6MB。
 詳細は[nibble・wide headerの縮小評価](optimize_logs/RUST_NIBBLE_COMPACTION_EVALUATION_20261031.md)を参照。
 
+stack chunk幅を比較する実験では、`AbiConfig::new(N)`と
+`lower_continuations_with_config_and_codegen_options`で16以上の幅を指定できる。
+既定は16のままで、256化は性能改善として採用していない。これはallocationの単位であり、
+全activationを一つの一様frameへ変更する指定ではない。
+global portal storageは独立した16cell wire単位を保ち、`StaticLayout::global_config()`で確認できる。
+幅を変える実験の動的globalアクセスは共有pool/wide portal経路を対象とし、未対応の共用selectorはエラーにする。
+`unlimited_tape`指定では関数frameに残っていた30,000cell上限も外すが、左stack予約量の検査は保つ。
+比較条件と結果は[stack chunk幅の評価](optimize_logs/RUST_STACK_CHUNK_WIDTH_EVALUATION_20261031.md)を参照。
+
 ## 既定array portal（2026-10-17）
 
 Rust backendのsource入力と公開binary CIR入力は、bit-PC frontier上で新版array portalを既定使用する。

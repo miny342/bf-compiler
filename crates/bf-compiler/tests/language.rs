@@ -18,3 +18,6 @@ mod struct_literals;
 
 #[path = "language/left_stack.rs"]
 mod left_stack;
+
+#[path = "language/stack_geometry.rs"]
+mod stack_geometry;

@@ -670,7 +670,7 @@ impl AbiEmitter<'_> {
             PAGE_HIGH,
             (!scan).then_some((RETURN_PAGE_LOW, RETURN_PAGE_HIGH)),
         )?;
-        let page = aggregate_page_portal_offset(1, self.config)? as isize;
+        let page = aggregate_page_portal_offset(1, self.config.global_storage())? as isize;
         let bank = page * 256;
         let mut fields = vec![LOW, PAGE_LOW, PAGE_HIGH];
         if !scan {
@@ -902,7 +902,8 @@ impl AbiEmitter<'_> {
 
     fn wide_payload(&mut self, a: Accessor, slot: usize) -> Result<(), AbiCodegenError> {
         for i in 0..a.width {
-            let target = aggregate_element_physical_offset(slot + i, self.config)? as isize
+            let target = aggregate_element_physical_offset(slot + i, self.config.global_storage())?
+                as isize
                 + self.config.wide_portal_bias();
             let input = DATA + i as isize;
             let output = DATA + a.width as isize + i as isize;

@@ -145,7 +145,10 @@ impl AbiEmitter<'_> {
         Ok(Geometry {
             first: displacement + frame.aggregate_element_offset(aggregate, 0)? - 1,
             last: displacement
-                + frame.aggregate_element_offset(aggregate, (a.cells - 1) / 16 * 16)?
+                + frame.aggregate_element_offset(
+                    aggregate,
+                    (a.cells - 1) / self.config.chunk_cells() * self.config.chunk_cells(),
+                )?
                 - 1,
             guide: displacement + frame.aggregate_base_offset(aggregate)?
                 - self.config.stride() as isize,
