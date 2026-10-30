@@ -416,8 +416,8 @@ fn inline_with_selection(
         .map(|f| f.id())
         .collect::<HashSet<_>>();
     let mut skipped = HashSet::new();
+    let mut reachable = graph.reachable(cleaned.main());
     loop {
-        let reachable = graph.reachable(cleaned.main());
         let candidate = graph
             .nodes
             .iter()
@@ -581,6 +581,8 @@ fn inline_with_selection(
         }
         stats.calls_inlined += 1;
         stats.blocks_cloned += copied;
+        // Rejected candidates only change budgets/skipped, not the graph.
+        reachable = graph.reachable(cleaned.main());
     }
     if stats.calls_inlined == 0 {
         return Ok((cleaned, stats));
@@ -599,6 +601,47 @@ mod tests {
             crate::frontend::parser::parse(crate::frontend::lexer::lex(text).unwrap()).unwrap();
         let hir = crate::frontend::semantic::analyze(&ast).unwrap();
         crate::frontend::lowering::lower_hir_unallocated(&hir).unwrap()
+    }
+
+    #[test]
+    fn caller_cost_projection_keeps_only_main_caller_and_called_signatures() {
+        let mut text = String::new();
+        for index in 0..32 {
+            text.push_str(&format!("cell unrelated{index}(){{return 1;}}"));
+        }
+        text.push_str("cell leaf(cell x){return x;}cell caller(cell x){return leaf(x);}");
+        text.push_str("void main(){");
+        for index in 0..32 {
+            text.push_str(&format!("output(unrelated{index}());"));
+        }
+        text.push_str("output(caller(input()));}");
+        let program = source(&text);
+        let caller = program
+            .functions()
+            .iter()
+            .find(|f| f.name() == Some("caller"))
+            .unwrap()
+            .id();
+        let projection = Graph::normalize(&program)
+            .unwrap()
+            .materialize_caller(&program, caller)
+            .unwrap();
+        assert_eq!(projection.functions().len(), 3);
+        assert!(projection.function(program.main()).is_some());
+        assert!(projection.function(caller).is_some());
+        assert!(
+            projection
+                .functions()
+                .iter()
+                .any(|f| f.name() == Some("leaf"))
+        );
+        assert!(
+            projection
+                .continuations()
+                .iter()
+                .filter(|c| c.function() != caller)
+                .all(|c| matches!(c.terminator(), Terminator::Abort))
+        );
     }
 
     #[test]

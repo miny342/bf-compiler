@@ -476,6 +476,17 @@ impl Graph {
         caller: FunctionId,
     ) -> Result<ContinuationProgram, String> {
         self.nodes.retain(|c| c.function() == caller);
+        // Cost trials only need the caller body and the signatures it calls.
+        // Unrelated abort stubs used to traverse every optimization/allocation
+        // pass for each candidate. Preserve main for program validation.
+        let mut needed = self
+            .nodes
+            .iter()
+            .filter_map(|c| c.terminator().callee())
+            .collect::<HashSet<_>>();
+        needed.insert(caller);
+        needed.insert(original.main());
+        self.functions.retain(|f| needed.contains(&f.id()));
         self.nodes.extend(
             self.functions
                 .iter()

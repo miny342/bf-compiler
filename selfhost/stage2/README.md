@@ -235,7 +235,7 @@ production実装を変えずに次をBF上で検証できる。
 - payloadなし`enum`、nominal `struct`、任意要素型・多次元の固定長配列
 - enumの`Type::Variant`、struct fieldの`.`、定数添字の多段projection
 - 型が一致するaggregate initializer、全体代入、値渡し、値返し
-- selfhost frontend専用の`Type { field: expression, ... }`（省略fieldは0、記述順評価）
+- `Type { field: expression, ... }`（省略fieldは0、記述順評価、Rust frontendも対応）
 - local/globalのaggregate要素と多次元配列に対する動的な多段projection
 - 文字列リテラル、直接文字列initializerによる`cell[]`長さ推論、compile-time `len`
 - file-scopeの`const cell`、forward定数参照、定数名を使う配列長
