@@ -37,7 +37,7 @@ impl AbiEmitter<'_> {
         let dedicated = plan.dedicated
             && accessor.owner.is_none()
             && !self.shared_dedicated_array_transport(*accessor);
-        let callee_context = (callee_frame.frame_chunks() * self.config.stride()) as isize;
+        let callee_context = callee_frame.frame_chunks() as isize * self.config.stack_stride();
         let fixed_callee = self.fixed.and_then(|p| p.contexts.get(&callee)).copied();
         let first = if dedicated {
             0
@@ -46,10 +46,11 @@ impl AbiEmitter<'_> {
         };
         // Decompose beyond future parameters, before marking callee heads.
         // Fixed callees have a separate pool; dynamic callees use a known delta.
+        let free = self.array_workspace_bias() + 18;
         let zero = if dedicated {
-            18
+            free
         } else {
-            fixed_callee.map_or(callee_context + 18, |_| 18)
+            fixed_callee.map_or(callee_context + free, |_| free)
         };
         let bits = std::array::from_fn::<_, 8, _>(|i| zero + 1 + i as isize);
         for byte in 0..2 {
@@ -135,7 +136,13 @@ impl AbiEmitter<'_> {
                 let AggregateRegion::Global(g) = accessor.region else {
                     unreachable!()
                 };
-                Location::Global(self.static_layout.aggregate_base_head(g)? - 17 + byte * 8)
+                Location::Global(
+                    self.static_layout
+                        .aggregate_base_head(g)?
+                        .checked_add_signed(self.array_ingress_offset())
+                        .unwrap()
+                        + byte * 8,
+                )
             } else {
                 fixed_callee.map_or(Location::Relative(callee_context + offset), |base| {
                     Location::Global(base.checked_add_signed(offset).unwrap())
@@ -196,7 +203,7 @@ impl AbiEmitter<'_> {
             .unwrap();
         let frame = self.layout(callee)?.frame.clone();
         let dedicated = plan.dedicated && !self.shared_dedicated_array_transport(accessor);
-        let context = (frame.frame_chunks() * self.config.stride()) as isize;
+        let context = frame.frame_chunks() as isize * self.config.stack_stride();
         let fixed = self.fixed.and_then(|p| p.contexts.get(&callee)).copied();
         let first = if dedicated {
             0
@@ -207,16 +214,22 @@ impl AbiEmitter<'_> {
             let AggregateRegion::Global(g) = accessor.region else {
                 unreachable!()
             };
-            Location::Global(self.static_layout.aggregate_base_head(g)? - 17)
+            Location::Global(
+                self.static_layout
+                    .aggregate_base_head(g)?
+                    .checked_add_signed(self.array_ingress_offset())
+                    .unwrap(),
+            )
         } else {
             fixed.map_or(Location::Relative(context + first), |base| {
                 Location::Global(base.checked_add_signed(first).unwrap())
             })
         };
+        let free = self.array_workspace_bias() + 18;
         let zero = if dedicated {
-            18
+            free
         } else {
-            fixed.map_or(context + 18, |_| 18)
+            fixed.map_or(context + free, |_| free)
         };
         let bits = std::array::from_fn::<_, 8, _>(|i| zero + 1 + i as isize);
         let Location::Relative(source) = self.address_location(index.source, caller)? else {
@@ -319,7 +332,8 @@ impl AbiEmitter<'_> {
         let destination = if self.array_bidirectional_transport() {
             root + 18
         } else {
-            root - 17
+            root.checked_add_signed(self.array_ingress_offset())
+                .unwrap()
         };
         if let Some(base) = self.fixed_context {
             // No navigation scan observes this head during the vector move.

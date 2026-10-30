@@ -194,17 +194,38 @@ impl<'a> AbiEmitter<'a> {
         let function_id = function.id();
         let entry = function.entry();
         let frame = self.layout(function_id)?.frame.clone();
-        if check_capacity {
+        // Keep the dispatch landing and optional portal workspace on tape too.
+        let free_chunks = if self.config.array_portal() { 8 } else { 4 };
+        if self.config.left_stack()
+            && frame
+                .frame_chunks()
+                .checked_add(free_chunks)
+                .and_then(|n| n.checked_mul(self.config.stride()))
+                .is_none_or(|n| n > self.static_layout.anchor_head())
+        {
+            return Err(AbiCodegenError::InvalidStackLayout(
+                "main frame exceeds reserved left stack",
+            ));
+        }
+        if check_capacity && !self.config.left_stack() {
             frame.validate_main_capacity(self.static_layout.anchor_head())?;
         }
 
         self.initialize_anchor_bank();
         let stride = self.config.stride();
-        let frame_bottom = self.static_layout.anchor_head() + stride;
+        let context_base = if self.config.left_stack() {
+            self.static_layout.anchor_head() - (frame.frame_chunks() + 1) * stride
+        } else {
+            self.static_layout.anchor_head()
+                + stride
+                + (frame.frame_chunks() - frame.context_chunks()) * stride
+        };
         for chunk in 0..frame.frame_chunks() {
-            self.set_raw((frame_bottom + chunk * stride) as isize, 1);
+            self.set_raw(
+                context_base as isize + frame.allocated_head_offset(chunk),
+                1,
+            );
         }
-        let context_base = frame_bottom + (frame.frame_chunks() - frame.context_chunks()) * stride;
         if !self.head_active {
             self.set_raw(
                 (context_base as isize) + frame.abi_offset(AbiField::Active),

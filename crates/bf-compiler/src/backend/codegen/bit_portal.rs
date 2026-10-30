@@ -116,7 +116,7 @@ impl AbiEmitter<'_> {
             let Some(rank) = group.accessors.iter().position(|a| a.id == accessor.id) else {
                 continue;
             };
-            let stride = self.config.stride() as isize;
+            let stride = self.config.stack_stride();
             let bits =
                 (usize::BITS - group.accessors.len().saturating_sub(1).leading_zeros()).max(1);
             self.bit_pc_packet_zero = false;
@@ -150,7 +150,7 @@ impl AbiEmitter<'_> {
             self.frontier_origin = true;
             return Ok(());
         }
-        let stride = self.config.stride() as isize;
+        let stride = self.config.stack_stride();
         self.move_to(2 * stride);
         let body = self.capture(|e| {
             e.adjust(255);
@@ -213,7 +213,7 @@ impl AbiEmitter<'_> {
             })?;
             e.fixed_context = None;
             if e.config.frontier() {
-                e.move_to(e.config.stride() as isize);
+                e.move_to(e.config.stack_stride());
                 e.position = 0;
             }
             e.move_to(gate);
@@ -222,7 +222,7 @@ impl AbiEmitter<'_> {
         self.emit_loop(body);
         self.move_to(0);
         if self.config.frontier() {
-            self.push_move(-(self.config.stride() as isize));
+            self.push_move(-(self.config.stack_stride()));
             self.position = 0;
         }
         Ok(())
@@ -283,7 +283,7 @@ impl AbiEmitter<'_> {
                     )?;
                     // The old selector brackets closed at portal Active=0.
                     // Restore the portal root after closing them all.
-                    e.move_to(e.config.stride() as isize);
+                    e.move_to(e.config.stack_stride());
                     e.push_move(-e.current_abi_offset(AbiField::Active)?);
                     e.position = 0;
                     e.fixed_context = None;
@@ -321,7 +321,7 @@ impl AbiEmitter<'_> {
                     e.move_to(0);
                     if !e.config.frontier() {
                         let value = e.current_abi_offset(AbiField::Value)?;
-                        let caller_value = value - 2 * e.config.stride() as isize;
+                        let caller_value = value - 2 * e.config.stack_stride();
                         e.clear(caller_value);
                         e.move_value(value, caller_value);
                     }
@@ -357,7 +357,7 @@ impl AbiEmitter<'_> {
         bits: u8,
         runtime_mode: bool,
     ) -> Result<(), AbiCodegenError> {
-        let stride = self.config.stride() as isize;
+        let stride = self.config.stack_stride();
         self.emit_consuming_bit_tree(
             entries,
             bits,

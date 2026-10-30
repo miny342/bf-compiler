@@ -57,7 +57,7 @@ impl AbiEmitter<'_> {
             // context. Close all old selector guards on free zero tape before
             // restoring the actual destination origin.
             self.move_to(0);
-            self.push_move(-(self.config.stride() as isize));
+            self.push_move(-self.config.stack_stride());
             self.position = 0;
         }
         Ok(())
@@ -305,7 +305,7 @@ impl AbiEmitter<'_> {
                 } else {
                     1
                 };
-                emitter.move_to(shift * emitter.config.stride() as isize);
+                emitter.move_to(shift * emitter.config.stack_stride());
                 emitter.position = 0;
                 emitter.frontier_origin = emitter.config.frontier();
             }

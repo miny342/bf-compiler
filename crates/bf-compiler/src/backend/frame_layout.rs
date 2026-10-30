@@ -34,6 +34,7 @@ pub struct AbiConfig {
     array_portal: bool,
     array_portal_buffer_cells: usize,
     array_portal_root_cells: usize,
+    left_stack: bool,
 }
 
 impl AbiConfig {
@@ -47,6 +48,7 @@ impl AbiConfig {
                 array_portal: false,
                 array_portal_buffer_cells: 0,
                 array_portal_root_cells: 0,
+                left_stack: false,
             }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
         }
@@ -61,6 +63,25 @@ impl AbiConfig {
         self.chunk_cells + 1
     }
 
+    pub(crate) const fn with_left_stack(mut self, enabled: bool) -> Self {
+        self.left_stack = enabled;
+        self
+    }
+
+    pub(crate) const fn left_stack(self) -> bool {
+        self.left_stack
+    }
+
+    /// Direction in which a new activation/PC packet is allocated. Payload
+    /// bytes within every chunk and local aggregate still increase normally.
+    pub(crate) const fn stack_stride(self) -> isize {
+        if self.left_stack {
+            -(self.stride() as isize)
+        } else {
+            self.stride() as isize
+        }
+    }
+
     /// Chunks occupied by global array portal metadata. The experimental
     /// protocol reserves PC/index/header and any bounded bulk buffer on each
     /// global page, sharing its geometry with the global aggregate fallback.
@@ -70,10 +91,14 @@ impl AbiConfig {
     /// Local aggregate layouts select zero or one header separately.
     pub const fn portal_chunks(self) -> usize {
         if self.array_portal {
-            3 + self.array_portal_buffer_cells.div_ceil(self.chunk_cells)
+            self.array_header_chunks() + self.array_portal_buffer_cells.div_ceil(self.chunk_cells)
         } else {
             PROTOCOL_CELLS.div_ceil(self.chunk_cells)
         }
+    }
+
+    pub(crate) const fn array_header_chunks(self) -> usize {
+        if self.left_stack { 5 } else { 3 }
     }
 
     pub(crate) const fn with_array_portal(mut self, enabled: bool) -> Self {
@@ -148,6 +173,7 @@ impl Default for AbiConfig {
             array_portal: false,
             array_portal_buffer_cells: 0,
             array_portal_root_cells: 0,
+            left_stack: false,
         }
     }
 }
@@ -499,6 +525,11 @@ impl FrameLayout {
     }
 
     fn return_lane_offset(&self, index: usize) -> isize {
+        if self.config.left_stack() {
+            return ((self.route_chunks + index / self.config.chunk_cells() + 1)
+                * self.config.stride()) as isize
+                + (self.config.chunk_cells() - index % self.config.chunk_cells()) as isize;
+        }
         -(self.route_chunks as isize * self.config.stride() as isize)
             - self.config.logical_offset_from_head(index) as isize
     }
@@ -605,6 +636,9 @@ impl FrameLayout {
     }
 
     pub(crate) fn resume_zero_offset(&self) -> isize {
+        if self.config.left_stack() {
+            return self.left_resume_data_offset(usize::from(self.resume_bits));
+        }
         -(self.frame_chunks as isize * self.config.stride() as isize)
             + self
                 .config
@@ -823,6 +857,12 @@ impl FrameLayout {
         if index >= self.route_cells {
             return Err(FrameLayoutError::SizeOverflow);
         }
+        if self.config.left_stack() {
+            return Ok(((self.route_chunks - index / self.config.chunk_cells())
+                * self.config.stride()) as isize
+                + 1
+                + (index % self.config.chunk_cells()) as isize);
+        }
         Ok(
             -(self.route_chunks as isize * self.config.stride() as isize)
                 + self.config.try_logical_offset_from_head(index)? as isize,
@@ -892,6 +932,9 @@ impl FrameLayout {
         }
 
         if let Some(&data) = self.resume_slots.get(&index) {
+            if self.config.left_stack() {
+                return Ok(self.left_resume_data_offset(data));
+            }
             let bottom =
                 -(((self.frame_chunks - self.context_chunks) * self.config.stride()) as isize);
             return Ok(bottom + self.config.logical_offset_from_head(data) as isize);
@@ -905,6 +948,13 @@ impl FrameLayout {
             .scalar_offsets
             .as_ref()
             .map_or(index, |offsets| offsets[index]);
+        if self.config.left_stack() {
+            return Ok(((self.route_chunks + self.value_chunks + self.outbox_chunks
+                - data_index / self.config.chunk_cells())
+                * self.config.stride()) as isize
+                + 1
+                + (data_index % self.config.chunk_cells()) as isize);
+        }
         Ok(
             -(chunks_below_context as isize * self.config.stride() as isize)
                 + self.config.try_logical_offset_from_head(data_index)? as isize,
@@ -922,6 +972,14 @@ impl FrameLayout {
         }
         let chunks_below_context =
             self.value_chunks + self.aggregate_chunks + self.outbox_chunks + self.route_chunks;
+        if self.config.left_stack() {
+            return Ok(((self.route_chunks
+                + self.value_chunks
+                + self.outbox_chunks
+                + 1
+                + layout.base_chunk)
+                * self.config.stride()) as isize);
+        }
         Ok(-((chunks_below_context - layout.base_chunk) as isize * self.config.stride() as isize))
     }
 
@@ -1063,6 +1121,11 @@ impl FrameLayout {
         }
         let chunk = index / self.config.chunk_cells;
         let within = index % self.config.chunk_cells;
+        if self.config.left_stack() {
+            return ((self.route_chunks + chunk + 1) * self.config.stride()) as isize
+                + 1
+                + within as isize;
+        }
         -((self.route_chunks + chunk + 1) as isize * self.config.stride() as isize)
             + 1
             + within as isize
@@ -1098,7 +1161,28 @@ impl FrameLayout {
 
     /// Offset of the context base head from the current frontier head.
     pub const fn context_offset_from_frontier(&self) -> isize {
-        -(self.context_chunks as isize * self.config.stride() as isize)
+        -(self.context_chunks as isize * self.config.stack_stride())
+    }
+
+    /// Enumerate the saved-resume chunk first, then all other allocated heads.
+    pub(crate) fn allocated_head_offset(&self, chunk: usize) -> isize {
+        if self.config.left_stack() {
+            let head = if chunk < self.resume_chunks {
+                self.frame_chunks - chunk
+            } else {
+                chunk - self.resume_chunks + 1
+            };
+            (head * self.config.stride()) as isize
+        } else {
+            -((self.frame_chunks - self.context_chunks) as isize - chunk as isize)
+                * self.config.stride() as isize
+        }
+    }
+
+    fn left_resume_data_offset(&self, data: usize) -> isize {
+        ((self.frame_chunks - data / self.config.chunk_cells()) * self.config.stride()) as isize
+            + 1
+            + (data % self.config.chunk_cells()) as isize
     }
 
     /// Offset of a value slot from the current frontier head.
@@ -1461,6 +1545,71 @@ impl Error for FrameLayoutError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn left_frontier_values_results_and_sixteen_bit_resume_are_disjoint() {
+        let config = AbiConfig::default()
+            .with_bit_pc(true)
+            .with_frontier(true)
+            .with_left_stack(true);
+        for bits in 1..=16 {
+            for values in [0, 1, 8, 15, 16, 17, 31, 33, 64] {
+                for result in [0, 1, 3, 16, 17, 33] {
+                    let mut frame = FrameLayout::new(config, values, result).unwrap();
+                    frame
+                        .unify_return_buffer(result, result > 0, 0, 0, false)
+                        .unwrap();
+                    frame.pack_frontier_locals(bits).unwrap();
+                    let locals = (0..values)
+                        .map(|i| frame.frame_offset(FrameSlot::new(i)))
+                        .collect::<BTreeSet<_>>();
+                    let returns = (0..result)
+                        .map(|i| frame.outbox_offset(i).unwrap())
+                        .collect::<BTreeSet<_>>();
+                    assert_eq!(locals.len(), values);
+                    assert_eq!(returns.len(), result);
+                    assert!(locals.is_disjoint(&returns));
+                    let pc = (1..=isize::from(bits))
+                        .map(|i| frame.allocated_head_offset(0) + i)
+                        .collect::<BTreeSet<_>>();
+                    assert!(locals.is_disjoint(&pc) && returns.is_disjoint(&pc));
+                    assert!(!locals.contains(&frame.resume_zero_offset()));
+                    assert!(!returns.contains(&frame.resume_zero_offset()));
+                    let heads = (0..frame.frame_chunks())
+                        .map(|i| frame.allocated_head_offset(i))
+                        .collect::<BTreeSet<_>>();
+                    assert_eq!(
+                        heads,
+                        (1..=frame.frame_chunks())
+                            .map(|i| (i * config.stride()) as isize)
+                            .collect()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn left_return_transport_does_not_depend_on_caller_local_count() {
+        let config = AbiConfig::default()
+            .with_bit_pc(true)
+            .with_frontier(true)
+            .with_left_stack(true);
+        let make = |values| {
+            let mut frame = FrameLayout::new(config, values, 33).unwrap();
+            frame.unify_return_buffer(33, true, 0, 0, false).unwrap();
+            frame.pack_frontier_locals(13).unwrap();
+            frame
+        };
+        let small = make(1);
+        let large = make(65);
+        for index in 0..33 {
+            assert_eq!(
+                small.outbox_offset(index).unwrap(),
+                large.outbox_offset(index).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn array_portal_workspace_is_not_reserved_in_local_activations() {

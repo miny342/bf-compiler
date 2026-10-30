@@ -867,7 +867,7 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn emit_context_to_global_inner(&mut self, position: usize, context_chunks: usize) {
         debug_assert_eq!(self.position, 0);
-        let stride = self.config.stride() as isize;
+        let stride = self.config.stack_stride();
         let (canonical, group) = self.static_layout.anchor_bank();
         if group == 1 {
             // Keep the legacy sequence, including profile transitions on
@@ -885,7 +885,7 @@ impl<'a> AbiEmitter<'a> {
                 self.push_move(level.breadcrumb - offset);
                 self.adjust(255);
                 self.push_move(level.guide - level.breadcrumb);
-                self.navigation_scan(-(level.step as isize * stride));
+                self.navigation_scan(-((level.step * self.config.stride()) as isize));
                 offset = level.guide;
             }
             self.push_move(-offset);
@@ -918,7 +918,7 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn emit_global_to_context_inner(&mut self, position: usize, context_chunks: usize) {
         debug_assert_eq!(self.position, 0);
-        let stride = self.config.stride() as isize;
+        let stride = self.config.stack_stride();
         let (canonical, group) = self.static_layout.anchor_bank();
         self.push_move(canonical as isize - position as isize);
         if group == 1 {
@@ -931,7 +931,7 @@ impl<'a> AbiEmitter<'a> {
             let mut offset = 0;
             for level in self.anchor_levels.clone().into_iter().rev() {
                 self.push_move(level.breadcrumb - offset);
-                self.navigation_scan(level.step as isize * stride);
+                self.navigation_scan((level.step * self.config.stride()) as isize);
                 self.adjust(1);
                 offset = level.breadcrumb;
             }

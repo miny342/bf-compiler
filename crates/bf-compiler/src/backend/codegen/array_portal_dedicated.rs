@@ -6,7 +6,8 @@ use super::*;
 
 impl<'a> AbiEmitter<'a> {
     fn dedicated_saved_head(&self) -> isize {
-        -(((1 + usize::from(self.nibble_transfer)) * self.config.stride()) as isize)
+        -(((1 + usize::from(self.nibble_transfer) + if self.config.left_stack() { 2 } else { 0 })
+            * self.config.stride()) as isize)
     }
 
     pub(in super::super) fn emit_dedicated_array_call(
@@ -65,7 +66,7 @@ impl<'a> AbiEmitter<'a> {
                         e.copy_locations_to_zeroed_destination(
                             source,
                             Location::Global(target),
-                            Location::Relative(18),
+                            Location::Relative(e.array_workspace_bias() + 18),
                         );
                     }
                 }
@@ -80,6 +81,9 @@ impl<'a> AbiEmitter<'a> {
                 {
                     e.move_to(MODE);
                     e.adjust(mode);
+                }
+                if e.config.left_stack() {
+                    e.migrate_context(-e.array_workspace_bias());
                 }
                 e.set_next_pc(a.entry)
             },
@@ -101,6 +105,9 @@ impl<'a> AbiEmitter<'a> {
             "abi.portal.scalar.enter",
             "activate array-local resolver",
             |e| {
+                if e.config.left_stack() {
+                    e.migrate_context(e.array_workspace_bias());
+                }
                 // The global dispatcher consumed the entry PC. Its old bit/else
                 // guards close in the zero landing packet after this leaf.
                 let saved = e.dedicated_saved_head();
@@ -113,6 +120,7 @@ impl<'a> AbiEmitter<'a> {
                 e.move_to(PENDING);
                 e.adjust(1);
                 e.move_to(0);
+                e.leave_array_root();
                 Ok(())
             },
         )

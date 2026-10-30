@@ -25,12 +25,13 @@ impl AbiEmitter<'_> {
             "abi.portal.scalar.enter",
             "transient local request",
             |e| {
+                let bias = e.array_workspace_bias();
                 for (parameter, target) in [(0, LOW), (1, HIGH), (2, MODE), (3, RESTORE)] {
                     let source = e
                         .layout(a.function)?
                         .frame
                         .frame_offset(FrameSlot::new(parameter));
-                    e.move_value(source, target);
+                    e.move_value(source, bias + target);
                 }
                 let id = e
                     .array_portal
@@ -40,9 +41,9 @@ impl AbiEmitter<'_> {
                     .filter(|a| a.owner.is_some())
                     .position(|other| other.function == a.function)
                     .unwrap();
-                e.set(LOCAL_ID, id as u8);
-                e.set(LOCAL_ID_HIGH, (id >> 8) as u8);
-                e.set(LOCAL_PENDING, 1);
+                e.set(bias + LOCAL_ID, id as u8);
+                e.set(bias + LOCAL_ID_HIGH, (id >> 8) as u8);
+                e.set(bias + LOCAL_PENDING, 1);
                 e.set_bit_code_to_zero(Location::Relative(0), a.resume);
                 e.set(0, 1);
                 e.move_to(0);
@@ -63,7 +64,7 @@ impl AbiEmitter<'_> {
             "transient local return",
             |e| {
                 let destination = e.layout(a.function)?.frame.scalar_result_offset();
-                e.move_value(VALUE, destination);
+                e.move_value(e.array_workspace_bias() + VALUE, destination);
                 e.move_to(0);
                 e.emit_return(a.function, Some(ValueOperand::Cell(Address::AbiValue)))
             },
@@ -135,7 +136,9 @@ impl AbiEmitter<'_> {
         ) {
             (Some(helper), Some(owner)) => *owner as isize - helper as isize,
             (None, None) => {
-                -((self.layout(a.function)?.frame.frame_chunks() * self.config.stride()) as isize)
+                -(self.layout(a.function)?.frame.frame_chunks() as isize
+                    * self.config.stack_stride())
+                    - self.array_workspace_bias()
             }
             _ => unreachable!("local helper and owner have the same allocation kind"),
         };
@@ -155,7 +158,11 @@ impl AbiEmitter<'_> {
         self.fixed_context = self
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
-            .copied();
+            .copied()
+            .map(|base| {
+                base.checked_add_signed(self.array_workspace_bias())
+                    .unwrap()
+            });
         let geometry = self.array_local_geometry(a)?;
         self.with_profile_site(
             "abi",

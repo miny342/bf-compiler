@@ -23,7 +23,10 @@ impl AbiEmitter<'_> {
     }
 
     pub(in super::super) fn array_iterative_root_start(&self) -> isize {
-        -(((self.config.array_portal_root_chunks() + 1 + usize::from(self.nibble_transfer))
+        -(((self.config.array_portal_root_chunks()
+            + 1
+            + usize::from(self.nibble_transfer)
+            + if self.config.left_stack() { 2 } else { 0 })
             * self.config.stride()) as isize)
     }
 

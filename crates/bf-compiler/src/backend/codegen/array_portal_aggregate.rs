@@ -14,15 +14,15 @@ impl AbiEmitter<'_> {
         if self.array_portal.is_some_and(|p| p.slide_aggregate) {
             // Only global page metadata uses this dense private buffer. Local
             // activation aggregates retain their allocation heads.
-            return (3 * self.config.stride() + 1 + index) as isize;
+            return (self.config.array_header_chunks() * self.config.stride() + 1 + index) as isize;
         }
         if self.array_iterative_aggregate() {
             return self.array_iterative_root_start()
                 + 34
                 + self.config.try_logical_offset_from_head(index).unwrap() as isize;
         }
-        (3 * self.config.stride() + self.config.try_logical_offset_from_head(index).unwrap())
-            as isize
+        (self.config.array_header_chunks() * self.config.stride()
+            + self.config.try_logical_offset_from_head(index).unwrap()) as isize
     }
 
     fn array_aggregate_widths(&self) -> Vec<usize> {
@@ -101,7 +101,7 @@ impl AbiEmitter<'_> {
                         e.copy_locations_to_zeroed_destination(
                             src,
                             Location::Global(dst),
-                            Location::Relative(18),
+                            Location::Relative(e.array_workspace_bias() + 18),
                         );
                     }
                 }

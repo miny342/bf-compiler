@@ -279,7 +279,7 @@ void main() { cell slot = input(); visit(1, 0, slot); output(marker); }
 fn aggregate_portal_matches_rle_counters_and_output_offset_aliases() {
     for alias in [false, true] {
         let program = program(3, 255, alias);
-        let plan = array_portal::Plan::new(&program, true, true).unwrap();
+        let plan = array_portal::Plan::new(&program, true, true, false).unwrap();
         if alias && !plan.accessors.iter().any(|a| a.width > 1) {
             continue;
         }

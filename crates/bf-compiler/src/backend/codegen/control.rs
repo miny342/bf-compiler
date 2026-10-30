@@ -295,9 +295,9 @@ impl<'a> AbiEmitter<'a> {
         let entry = callee_function.entry();
         let callee_frame = self.layout(callee)?.frame.clone();
         let caller_context_chunks = self.layout(caller)?.frame.context_chunks();
-        let stride = self.config.stride();
-        let callee_context_delta = (callee_frame.frame_chunks() * stride) as isize;
-        let caller_frontier = (caller_context_chunks * stride) as isize;
+        let callee_context_delta =
+            callee_frame.frame_chunks() as isize * self.config.stack_stride();
+        let caller_frontier = caller_context_chunks as isize * self.config.stack_stride();
 
         // Repeated/overlapping sources are consumed only at their final use,
         // and only if they are dead after resume. This retains the snapshot
@@ -392,7 +392,10 @@ impl<'a> AbiEmitter<'a> {
         // Returned frames are all-zero, so allocation only marks their heads.
         // The first callee head is the caller's current frontier.
         for chunk in 0..callee_frame.frame_chunks() {
-            self.set(caller_frontier + (chunk * stride) as isize, 1);
+            self.set(
+                caller_frontier + chunk as isize * self.config.stack_stride(),
+                1,
+            );
         }
 
         // Initialize protocol fields without erasing parameters transported
@@ -471,8 +474,7 @@ impl<'a> AbiEmitter<'a> {
         value: Option<ValueOperand>,
     ) -> Result<(), AbiCodegenError> {
         let callee_frame = self.layout(callee)?.frame.clone();
-        let stride = self.config.stride();
-        let caller_delta = -((callee_frame.frame_chunks() * stride) as isize);
+        let caller_delta = -(callee_frame.frame_chunks() as isize * self.config.stack_stride());
         let caller_value = Location::Relative(caller_delta + callee_frame.scalar_result_offset());
         let restore = Location::Relative(callee_frame.function_scratch_offset(AbiField::Restore));
 
@@ -531,10 +533,8 @@ impl<'a> AbiEmitter<'a> {
         // The bottom head is below the context by every non-context chunk.
         // Clearing data as well as flags establishes the allocation invariant
         // needed by the next activation, including recursive calls.
-        let frame_bottom =
-            -(((callee_frame.frame_chunks() - callee_frame.context_chunks()) * stride) as isize);
         for chunk in 0..callee_frame.frame_chunks() {
-            let head = frame_bottom + (chunk * stride) as isize;
+            let head = callee_frame.allocated_head_offset(chunk);
             if !(self.config.frontier() && chunk == 0 && !self.has_direct_return(callee)) {
                 self.clear(head);
             }

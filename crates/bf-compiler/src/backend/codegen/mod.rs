@@ -72,6 +72,11 @@ pub enum ProfileGranularity {
 /// BF backend choices independent of source/CIR lowering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbiCodegenOptions {
+    /// Reserve a bounded stack before static storage and grow activations left.
+    /// Currently requires the frontier bit-PC ABI. Opt-in during migration.
+    pub left_stack: bool,
+    /// Reserved physical cells for the left-growing stack.
+    pub stack_cells: usize,
     /// Fixed global contexts for closed nonrecursive call graphs that
     /// access globals. Functions reaching recursion keep dynamic activations.
     /// Unrelated activation paths share storage; callers and descendants never
@@ -110,6 +115,8 @@ pub struct AbiCodegenOptions {
 impl Default for AbiCodegenOptions {
     fn default() -> Self {
         Self {
+            left_stack: false,
+            stack_cells: 256 * 1024,
             static_frames: true,
             region_emission: true,
             unlimited_tape: false,
@@ -289,17 +296,32 @@ fn lower_continuations_annotated_with_plans(
     granularity: ProfileGranularity,
     options: AbiCodegenOptions,
 ) -> Result<AnnotatedBfProgram, AbiCodegenError> {
-    let config = config.with_bit_pc(options.bit_pc).with_frontier(
-        options.bit_pc
-            && std::env::var("BFC_EVAL_FRONTIER_ABI").as_deref() != Ok("0")
-            && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"),
-    );
+    let config = config
+        .with_left_stack(options.left_stack)
+        .with_bit_pc(options.bit_pc)
+        .with_frontier(
+            options.bit_pc
+                && std::env::var("BFC_EVAL_FRONTIER_ABI").as_deref() != Ok("0")
+                && std::env::var("BFC_EVAL_UNIFIED_OUTBOX").as_deref() != Ok("0"),
+        );
+    if options.left_stack && !config.frontier() {
+        return Err(AbiCodegenError::InvalidStackLayout(
+            "left stack requires frontier bit-PC",
+        ));
+    }
     let wide_array = wide_array::Plan::new(program)?;
     let program = &wide_array.program;
     // The default follows the selected ABI. A legacy byte/context ablation
     // must stay usable without requiring callers to override two options.
     let array_portal = (options.array_portal && config.frontier())
-        .then(|| array_portal::Plan::new(program, options.nibble_transfer, options.static_frames))
+        .then(|| {
+            array_portal::Plan::new(
+                program,
+                options.nibble_transfer,
+                options.static_frames,
+                options.left_stack,
+            )
+        })
         .transpose()?;
     let program = array_portal.as_ref().map_or(program, |p| &p.program);
     let config = config.with_array_portal(
@@ -359,7 +381,30 @@ fn lower_continuations_annotated_with_plans(
             regions.regions.remove(&a.entry);
         }
     }
-    let static_layout = if array_portal
+    let static_layout = if options.left_stack {
+        let ingress = if array_portal
+            .as_ref()
+            .is_some_and(|p| p.dedicated && p.accessors.iter().any(|a| a.owner.is_none()))
+        {
+            1 + usize::from(options.nibble_transfer) + config.array_portal_root_chunks()
+        } else if options.nibble_transfer
+            && array_portal
+                .as_ref()
+                .is_some_and(|p| p.accessors.iter().any(|a| a.owner.is_none()))
+        {
+            1
+        } else {
+            0
+        };
+        StaticLayout::new_left(
+            config,
+            program.globals(),
+            check_capacity,
+            options.anchor_bank,
+            ingress + 2,
+            options.stack_cells,
+        )?
+    } else if array_portal
         .as_ref()
         .is_some_and(|p| p.dedicated && p.accessors.iter().any(|a| a.owner.is_none()))
     {
@@ -493,7 +538,7 @@ fn lower_continuations_annotated_with_plans(
                 )?;
             }
         }
-        if check_capacity {
+        if check_capacity && !config.left_stack() {
             layouts[&program.main()]
                 .frame
                 .validate_main_capacity(static_layout.anchor_head())?;
@@ -699,6 +744,7 @@ fn lower_continuations_annotated_with_plans(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbiCodegenError {
+    InvalidStackLayout(&'static str),
     Layout(FrameLayoutError),
     StaticLayout(StaticLayoutError),
     MissingFunctionLayout {
@@ -723,6 +769,7 @@ pub enum AbiCodegenError {
 impl fmt::Display for AbiCodegenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidStackLayout(detail) => write!(f, "invalid stack layout: {detail}"),
             Self::Layout(error) => error.fmt(f),
             Self::StaticLayout(error) => error.fmt(f),
             Self::MissingFunctionLayout { function } => {
@@ -760,6 +807,7 @@ impl fmt::Display for AbiCodegenError {
 impl Error for AbiCodegenError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::InvalidStackLayout(_) => None,
             Self::Layout(error) => Some(error),
             Self::StaticLayout(error) => Some(error),
             Self::MissingFunctionLayout { .. }

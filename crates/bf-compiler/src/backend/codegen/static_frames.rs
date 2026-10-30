@@ -77,6 +77,9 @@ impl StaticFramePlan {
         // free chunks needed above a dynamic ABI, before any result buffer or
         // ancestor frame: three for dispatch, five if this function uses a
         // portal. No runtime allocation or body cloning.
+        // Left-stack locals lie above the body origin, so reserve the portal
+        // and dispatch scratch below it too. Keep a trailing window for local
+        // selectors, whose payload orientation is independent of stack growth.
         let portal_functions = portal
             .ordered_sites
             .iter()
@@ -85,7 +88,9 @@ impl StaticFramePlan {
         for function in functions {
             let frame = &layouts[&function.id()].frame;
             let frontier_cells = if config.bit_pc() {
-                (if portal_functions.contains(&function.id()) {
+                (if config.left_stack() && config.array_portal() {
+                    6
+                } else if portal_functions.contains(&function.id()) {
                     5
                 } else {
                     3
@@ -95,6 +100,8 @@ impl StaticFramePlan {
             };
             let cells = frame
                 .frame_chunks()
+                .checked_add(usize::from(config.left_stack()))
+                .ok_or(FrameLayoutError::SizeOverflow)?
                 .checked_mul(config.stride())
                 .ok_or(FrameLayoutError::SizeOverflow)?;
             let bottom = callees
@@ -112,6 +119,13 @@ impl StaticFramePlan {
             let end = bottom
                 .checked_add(cells)
                 .and_then(|end| end.checked_add(frontier_cells))
+                .and_then(|end| {
+                    end.checked_add(if config.left_stack() {
+                        frontier_cells
+                    } else {
+                        0
+                    })
+                })
                 .and_then(|end| end.checked_add(result))
                 .ok_or(FrameLayoutError::SizeOverflow)?;
             ends.insert(function.id(), end);
@@ -121,10 +135,17 @@ impl StaticFramePlan {
             );
             contexts.insert(
                 function.id(),
-                bottom + cells - frame.context_chunks() * config.stride(),
+                if config.left_stack() {
+                    bottom + frontier_cells
+                } else {
+                    bottom + cells - frame.context_chunks() * config.stride()
+                },
             );
             if result > 0 {
-                result_bases.insert(function.id(), bottom + cells + frontier_cells);
+                result_bases.insert(
+                    function.id(),
+                    bottom + cells + frontier_cells * if config.left_stack() { 2 } else { 1 },
+                );
             }
         }
         let static_cells = ends.values().copied().max().unwrap_or(0);
@@ -135,7 +156,7 @@ impl StaticFramePlan {
         }
         if check_capacity {
             storage.validate_capacity()?;
-            if !contexts.contains_key(&program.main()) {
+            if !config.left_stack() && !contexts.contains_key(&program.main()) {
                 layouts[&program.main()]
                     .frame
                     .validate_main_capacity(storage.anchor_head())?;
@@ -272,9 +293,8 @@ impl<'a> AbiEmitter<'a> {
         };
         self.initialize_anchor_bank();
         let frame = &self.layouts[&self.program.main()].frame;
-        let bottom = base - (frame.frame_chunks() - frame.context_chunks()) * self.config.stride();
         for chunk in 0..frame.frame_chunks() {
-            self.set_raw((bottom + chunk * self.config.stride()) as isize, 1);
+            self.set_raw(base as isize + frame.allocated_head_offset(chunk), 1);
         }
         if !self.head_active {
             self.set_raw(base as isize + frame.abi_offset(AbiField::Active), 1);
@@ -454,10 +474,9 @@ impl<'a> AbiEmitter<'a> {
             self.fixed_context = original_context;
             return Ok(());
         }
-        let bottom =
-            -(((frame.frame_chunks() - frame.context_chunks()) * self.config.stride()) as isize);
+        let bottom = frame.allocated_head_offset(0);
         for chunk in 0..frame.frame_chunks() {
-            self.set(bottom + (chunk * self.config.stride()) as isize, 1);
+            self.set(frame.allocated_head_offset(chunk), 1);
         }
         let frontier = self.config.frontier();
         for field in AbiField::ALL.into_iter().filter(|_| !frontier) {
@@ -626,9 +645,9 @@ impl<'a> AbiEmitter<'a> {
             HashSet::new()
         };
         let local_chunks = frame.frame_chunks() - frame.context_chunks();
-        let bottom = -((local_chunks * self.config.stride()) as isize);
+        let bottom = frame.allocated_head_offset(0);
         for chunk in 0..local_chunks {
-            let head = bottom + (chunk * self.config.stride()) as isize;
+            let head = frame.allocated_head_offset(chunk);
             self.clear(head);
             for data in 0..self.config.chunk_cells() {
                 if self.config.frontier() && chunk < frame.resume_chunks() {

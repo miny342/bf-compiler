@@ -69,7 +69,7 @@ impl AbiEmitter<'_> {
                         e.copy_locations_to_zeroed_destination(
                             source,
                             Location::Global(target),
-                            Location::Relative(18),
+                            Location::Relative(e.array_workspace_bias() + 18),
                         );
                     }
                 }
@@ -82,8 +82,7 @@ impl AbiEmitter<'_> {
                 // Resume bits and parameter padding occupy disjoint lanes.
                 // No mailbox frame head is marked: only the disposable entry
                 // packet is live while the global dispatcher selects it.
-                let saved = -(((frame.frame_chunks() - frame.context_chunks()) * e.config.stride())
-                    as isize);
+                let saved = frame.allocated_head_offset(0);
                 e.set_bit_code_raw(saved, return_to);
                 if let Some(mode) = constants[2]
                     && mode != 0
@@ -127,8 +126,7 @@ impl AbiEmitter<'_> {
                     Location::Global(root + VALUE as usize),
                     Location::Relative(output),
                 );
-                let saved = -(((frame.frame_chunks() - frame.context_chunks()) * e.config.stride())
-                    as isize);
+                let saved = frame.allocated_head_offset(0);
                 for bit in 0..e.dispatch_encoding.bit_width {
                     let bit = 1 + isize::from(bit);
                     e.move_static_value(saved + bit, bit, 1);

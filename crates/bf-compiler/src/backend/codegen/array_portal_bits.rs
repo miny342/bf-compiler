@@ -118,7 +118,8 @@ impl AbiEmitter<'_> {
         let maximum_cells = self.array_portal_width_cells(width);
         // Incoming bits are outside the dispatch unwind window.
         if !self.array_bidirectional_transport() {
-            self.move_boolean_vector(-17, 16, 35);
+            let first = self.array_ingress_offset();
+            self.move_boolean_vector(first, 16, 18 - first);
         }
         self.array_portal_bits_at_index(
             maximum_cells,

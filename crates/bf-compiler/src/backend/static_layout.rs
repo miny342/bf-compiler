@@ -8,6 +8,8 @@
 //! aggregates retain identity without consuming tape. Scalar globals and the
 //! D=16 remote-copy scratch sit next to the stack anchor, keeping their emitted
 //! navigation templates bounded even when aggregate storage is very large.
+//! The optional left-stack layout instead puts the bounded stack first, then
+//! compact globals, internal fixed contexts, and the remaining large globals.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -29,6 +31,9 @@ pub struct StaticLayout {
     anchor_head: usize,
     anchor_bank_base: usize,
     anchor_group: usize,
+    left_stack: bool,
+    internal_start: usize,
+    static_end: usize,
 }
 
 pub(crate) const REMOTE_COPY_SCRATCH_CELLS: usize = 9;
@@ -57,6 +62,93 @@ impl GlobalLayout {
 }
 
 impl StaticLayout {
+    pub(crate) fn new_left(
+        config: AbiConfig,
+        descriptors: &[GlobalDescriptor],
+        check_capacity: bool,
+        anchor_bank: bool,
+        portal_ingress: usize,
+        stack_cells: usize,
+    ) -> Result<Self, StaticLayoutError> {
+        let mut layout =
+            Self::new_with_capacity_check(config, descriptors, false, anchor_bank, portal_ingress)?;
+        let group = layout.anchor_group;
+        let mut cursor = stack_cells
+            .checked_add(group * config.stride())
+            .ok_or(StaticLayoutError::SizeOverflow)?;
+        for global in &mut layout.globals {
+            if let GlobalLayout::Cell { position, .. } = global {
+                *position = cursor;
+                cursor = cursor
+                    .checked_add(1)
+                    .ok_or(StaticLayoutError::SizeOverflow)?;
+            }
+        }
+        layout.remote_copy_scratch_start = Some(cursor);
+        cursor = cursor
+            .checked_add(REMOTE_COPY_SCRATCH_CELLS)
+            .ok_or(StaticLayoutError::SizeOverflow)?;
+        let mut compact = layout.scalar_cells;
+        let mut near = HashSet::new();
+        // Static addresses retain their individual portal roots. Shared BF
+        // selectors still serve them; only the compact objects occupy the
+        // near pool. Large objects follow the fixed-frame reservation.
+        for descriptor in descriptors {
+            let cells = match descriptor.value_type() {
+                ValueType::Array(cells) | ValueType::Aggregate { cells } => cells,
+                _ => continue,
+            };
+            if compact.checked_add(cells).is_some_and(|n| n <= 65_536) {
+                compact += cells;
+                near.insert(descriptor.id());
+            }
+        }
+        for is_near in [true, false] {
+            if !is_near {
+                layout.internal_start = cursor;
+            }
+            for descriptor in descriptors {
+                if near.contains(&descriptor.id()) != is_near {
+                    continue;
+                }
+                let global = layout
+                    .globals
+                    .iter_mut()
+                    .find(|g| g.id() == descriptor.id())
+                    .unwrap();
+                let GlobalLayout::Aggregate {
+                    cells,
+                    base_head,
+                    chunks,
+                    ..
+                } = global
+                else {
+                    continue;
+                };
+                if *cells > 0 {
+                    cursor = cursor
+                        .checked_add(layout.aggregate_ingress_cells)
+                        .ok_or(StaticLayoutError::SizeOverflow)?;
+                }
+                *base_head = cursor;
+                cursor = cursor
+                    .checked_add(
+                        chunks
+                            .checked_mul(config.stride())
+                            .ok_or(StaticLayoutError::SizeOverflow)?,
+                    )
+                    .ok_or(StaticLayoutError::SizeOverflow)?;
+            }
+        }
+        layout.anchor_head = stack_cells;
+        layout.anchor_bank_base = stack_cells;
+        layout.static_end = cursor;
+        layout.left_stack = true;
+        if check_capacity {
+            layout.validate_capacity()?;
+        }
+        Ok(layout)
+    }
     /// Lay out globals and verify that the static prefix and anchor chunk fit
     /// on the ABI's guaranteed tape.
     pub fn new(
@@ -207,6 +299,9 @@ impl StaticLayout {
             anchor_head: next_head,
             anchor_bank_base,
             anchor_group,
+            left_stack: false,
+            internal_start: next_head,
+            static_end: 0,
         };
         if check_capacity {
             layout.validate_capacity()?;
@@ -233,8 +328,8 @@ impl StaticLayout {
         self.anchor_head
     }
 
-    /// Canonical (leftmost) bank head and number of phase anchors. The bank
-    /// follows any storage reserved by fixed global contexts.
+    /// Canonical (leftmost) bank head and number of phase anchors. Right-stack
+    /// reservations precede it; left-stack reservations leave it unchanged.
     pub(crate) const fn anchor_bank(&self) -> (usize, usize) {
         if self.anchor_group == 1 {
             (self.anchor_head, 1)
@@ -243,12 +338,32 @@ impl StaticLayout {
         }
     }
 
-    /// Reserve compiler-owned static storage before the dynamic stack anchor.
-    /// User global addresses stay unchanged.
+    /// Reserve compiler-owned storage before emitting absolute addresses.
+    /// Right-stack reservations move the anchor and preserve user globals.
+    /// Left-stack reservations preserve the anchor/compact globals and move
+    /// the large globals after the new internal block.
     pub(crate) fn reserve_internal_cells(
         &mut self,
         cells: usize,
     ) -> Result<usize, StaticLayoutError> {
+        if self.left_stack {
+            let start = self.internal_start;
+            self.static_end = self
+                .static_end
+                .checked_add(cells)
+                .ok_or(StaticLayoutError::SizeOverflow)?;
+            self.internal_start = start
+                .checked_add(cells)
+                .ok_or(StaticLayoutError::SizeOverflow)?;
+            for global in &mut self.globals {
+                if let GlobalLayout::Aggregate { base_head, .. } = global
+                    && *base_head >= start
+                {
+                    *base_head += cells;
+                }
+            }
+            return Ok(start);
+        }
         let end = self
             .anchor_head
             .checked_add(cells)
@@ -274,6 +389,9 @@ impl StaticLayout {
     /// The anchor/bank and total storage width stay in place. Return the
     /// distance by which the internal block's absolute positions move left.
     pub(crate) fn place_internal_before_near_globals(&mut self, cells: usize) -> usize {
+        if self.left_stack {
+            return 0;
+        }
         let scratch = self.remote_copy_scratch_start.expect("static scratch");
         let suffix_start = self
             .globals
@@ -305,6 +423,9 @@ impl StaticLayout {
     /// Minimum tape length containing the static regions and the complete
     /// anchor chunk, including its ABI scratch cells.
     pub fn minimum_tape_cells(&self) -> Result<usize, StaticLayoutError> {
+        if self.left_stack {
+            return Ok(self.static_end);
+        }
         self.anchor_head
             .checked_add(self.config.stride())
             .ok_or(StaticLayoutError::SizeOverflow)
@@ -622,6 +743,45 @@ mod tests {
             GlobalDescriptor::array(GlobalId::new(2), 17),
             GlobalDescriptor::cell(GlobalId::new(3)),
         ]
+    }
+
+    #[test]
+    fn left_stack_keeps_compact_globals_before_internal_storage_and_large_heap() {
+        let descriptors = vec![
+            GlobalDescriptor::aggregate(GlobalId::new(0), 131_072),
+            GlobalDescriptor::cell(GlobalId::new(1)),
+            GlobalDescriptor::aggregate(GlobalId::new(2), 257),
+            GlobalDescriptor::aggregate(GlobalId::new(3), 65_536),
+        ];
+        let config = AbiConfig::default()
+            .with_bit_pc(true)
+            .with_frontier(true)
+            .with_left_stack(true);
+        for bank in [false, true] {
+            let mut layout =
+                StaticLayout::new_left(config, &descriptors, false, bank, 34, 4096).unwrap();
+            let before = layout.clone();
+            let scalar = layout.scalar_position(GlobalId::new(1)).unwrap();
+            let near = layout.aggregate_base_head(GlobalId::new(2)).unwrap();
+            let large = layout.aggregate_base_head(GlobalId::new(0)).unwrap();
+            assert_eq!(layout.anchor_head(), 4096);
+            assert!(4096 < scalar && scalar < near && near < large);
+            let pool = layout.reserve_internal_cells(137).unwrap();
+            assert!(near < pool && pool < large);
+            assert_eq!(layout.anchor_bank(), before.anchor_bank());
+            assert_eq!(layout.scalar_position(GlobalId::new(1)).unwrap(), scalar);
+            assert_eq!(layout.aggregate_base_head(GlobalId::new(2)).unwrap(), near);
+            for id in [GlobalId::new(0), GlobalId::new(3)] {
+                assert_eq!(
+                    layout.aggregate_base_head(id).unwrap(),
+                    before.aggregate_base_head(id).unwrap() + 137
+                );
+            }
+            let required = layout.minimum_tape_cells().unwrap();
+            assert_eq!(required, before.minimum_tape_cells().unwrap() + 137);
+            assert!(layout.validate_capacity_in(required).is_ok());
+            assert!(layout.validate_capacity_in(required - 1).is_err());
+        }
     }
 
     #[test]

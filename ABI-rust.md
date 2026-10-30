@@ -28,6 +28,38 @@ version 0の配列規約は互換APIと基本構造の説明として残し、�
 [static_layout.rs](crates/bf-compiler/src/backend/static_layout.rs)、
 呼出し・搬送・dispatchは[backend/codegen](crates/bf-compiler/src/backend/codegen/mod.rs)にある。
 
+## 左向きstackの選択配置（2026-10-31）
+
+`--enable-left-stack --unlimited-tape`で、selfhostの左stack配置をRustのbit-PC frontier ABIに
+合わせた配置を選べる。既定は従来の右stack。`--disable-left-stack`で明示的に戻せる。
+予約幅は`--stack-kib N`または`--stack-kib=N`で1〜16383 KiB、省略時256 KiB。
+小さい予約幅で全静的領域が収まる場合は、`--unlimited-tape`を省略できる。
+byte-PCおよび旧context ABIとの併用はエラーにする。
+
+```text
+低アドレス ← [空きstack | next PC | callee locals | saved resume PC | caller locals ...]
+            [anchor bank | scalar globals / 小配列 | fixed contexts / portal mailbox | 大配列] → 高アドレス
+```
+
+chunk幅は従来のhead＋16 payload cellsを保つ。新しいactivationは負方向へ確保するが、
+各chunk内のbyte順とlocal aggregateの並びは反転しない。通常bodyの原点Fは空きPC packetのheadで、
+自身のlocalsとsaved resume PCはFの右側、次のcalleeはFの左側に置く。
+calleeがN chunksを使う場合、callee原点は`F - N*17`、saved resume PCはcallerのFに残す。
+返り値のlaneはcallee/callerのlocal数によらず原点から同じ位置になるため、従来のoutbox共有を保つ。
+dispatch、regionの終端選択、anchor scanはこの確保方向を使う。
+
+scalar globalsと小さいglobal aggregateを、合計65536 logical cellsを上限とする近傍領域に配置する。
+入らないaggregateは固定context予約の後ろへ置く。これは配置の移植であり、selfhostのように
+複数の配列を単一heap portalへ統合するものではない。配列ごとのrootと共有selectorはRustのものを使う。
+portalの消費型dispatchが生存中のcaller localsを触らないように、左配置では一時workspaceをFの左側へ移し、
+global rootには2 chunksのdispatch landing余白を追加する。通常関数のactivationへ常設のportal領域は追加しない。
+
+256 KiBはstackの予約量であり、上限まで使用したことを意味しない。再帰中のoverflow判定を追加するものではなく、
+左端を越える実行はBF interpreterのpointer境界エラーになる。
+sourceと公開CIR入力の両経路で利用でき、selfhost compiler全体の生成物一致も確認している。
+現時点では3つのRLE向けoptionとの併用で展開BFが増えるため、既定化していない。
+評価は[左stack移植の記録](optimize_logs/RUST_LEFT_STACK_EVALUATION_20261031.md)を参照。
+
 ## 既定array portal（2026-10-17）
 
 Rust backendのsource入力と公開binary CIR入力は、bit-PC frontier上で新版array portalを既定使用する。

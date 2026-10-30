@@ -286,6 +286,7 @@ impl Plan {
         original: &ContinuationProgram,
         nibble_transfer: bool,
         static_frames: bool,
+        left_stack: bool,
     ) -> Result<Self, AbiCodegenError> {
         let protocol = std::env::var("BFC_EVAL_ARRAY_PORTAL_PROTOCOL")
             .unwrap_or_else(|_| "local-combined".into());
@@ -433,7 +434,11 @@ impl Plan {
                                 if slide_request_packet && (r.width == 1 || slide_aggregate) {
                                     // Dense wire packet, including header holes,
                                     // and one zero sentinel after its last byte.
-                                    let wire = if r.width == 1 { 20 } else { 34 + r.width };
+                                    let wire = if r.width == 1 {
+                                        20
+                                    } else {
+                                        34 + r.width + if left_stack { 34 } else { 0 }
+                                    };
                                     // A second dense span holds one-shot source
                                     // markers. No ordinary activation grows.
                                     (2 * wire + 3).div_ceil(17) * 16
@@ -652,6 +657,25 @@ impl Plan {
 }
 
 impl AbiEmitter<'_> {
+    pub(super) fn array_ingress_offset(&self) -> isize {
+        -(((if self.config.left_stack() { 3 } else { 1 }) * self.config.stride()) as isize)
+    }
+
+    pub(super) fn array_workspace_bias(&self) -> isize {
+        if self.config.left_stack() {
+            -4 * self.config.stride() as isize
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn leave_array_root(&mut self) {
+        if self.config.left_stack() {
+            self.migrate_context(-self.array_workspace_bias());
+            self.set(0, 1);
+        }
+    }
+
     fn array_portal_base(&self, a: Accessor) -> Result<Location, AbiCodegenError> {
         Ok(match a.region {
             AggregateRegion::Global(g) => {
@@ -755,6 +779,7 @@ impl AbiEmitter<'_> {
                 }
                 e.set(PENDING, 1);
                 e.move_to(0);
+                e.leave_array_root();
                 Ok(())
             },
         )
@@ -842,6 +867,27 @@ impl AbiEmitter<'_> {
     }
 
     pub(super) fn emit_array_portal_kernel(&mut self) -> Result<(), AbiCodegenError> {
+        if !self.config.left_stack() || self.array_portal.is_none_or(|p| p.accessors.is_empty()) {
+            return self.emit_array_portal_kernel_inner();
+        }
+        self.migrate_context(self.array_workspace_bias());
+        // A sliding join distinguishes a handled global request (whose
+        // resolver may migrate to a saved PC) from an ordinary/local origin.
+        let stride = self.config.stride() as isize;
+        self.set(-stride, 1);
+        self.emit_array_portal_kernel_inner()?;
+        self.move_to(-stride);
+        let no_global = self.capture_infallible(|e| {
+            e.clear_current();
+            e.move_to(3 * stride);
+        });
+        self.emit_loop(no_global);
+        self.push_move(stride);
+        self.position = 0;
+        Ok(())
+    }
+
+    fn emit_array_portal_kernel_inner(&mut self) -> Result<(), AbiCodegenError> {
         let incoming_bits = self.nibble_transfer;
         if self.array_portal_max_cells(incoming_bits).is_none() {
             return self.emit_array_local_kernel();
@@ -853,6 +899,10 @@ impl AbiEmitter<'_> {
         self.move_to(PENDING);
         let body = self.capture(|e| {
             e.adjust(255);
+            if e.config.left_stack() {
+                e.clear(-(e.config.stride() as isize));
+                e.clear(-e.array_workspace_bias());
+            }
             e.move_to(0);
             e.emit_array_local_outward()?;
             e.emit_array_aggregate_resolvers(incoming_bits)?;

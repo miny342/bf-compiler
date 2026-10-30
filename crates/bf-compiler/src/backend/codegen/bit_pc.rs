@@ -116,7 +116,7 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         site: PortalSite,
     ) -> Result<(), AbiCodegenError> {
-        let stride = self.config.stride() as isize;
+        let stride = self.config.stack_stride();
         // The consumed caller packet becomes a saved resume chunk. A second
         // chunk supplies the accessor ABI/zero return-value cell, followed by
         // its disposable current PC packet on otherwise free tape.
@@ -152,7 +152,7 @@ impl<'a> AbiEmitter<'a> {
         if let Some(site) = self.shared_bit_portal_request(accessor.id)? {
             let delta = self.bit_portal_context_delta();
             let previous = self.fixed_context;
-            self.fixed_context = previous.map(|base| base - delta as usize);
+            self.fixed_context = previous.map(|base| base.checked_add_signed(-delta).unwrap());
             self.migrate_context(-delta);
             // The caller's former scratch packet now holds its saved PC.
             // Use the independent portal header's zero restore field instead.
@@ -262,7 +262,7 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn pop_bit_portal_frame(&mut self, load: bool) -> Result<(), AbiCodegenError> {
-        let stride = self.config.stride() as isize;
+        let stride = self.config.stack_stride();
         let value = self.current_abi_offset(AbiField::Value)?;
         if load {
             self.clear(value - 2 * stride);
@@ -287,7 +287,7 @@ impl<'a> AbiEmitter<'a> {
             if emitter.config.frontier() {
                 // Its live allocation head supplies the first else flag.
                 // Both selected branches consume it before entering a body.
-                emitter.move_to(emitter.config.stride() as isize);
+                emitter.move_to(emitter.config.stack_stride());
                 emitter.position = 0;
             }
             emitter.with_profile_attributes(
@@ -306,7 +306,7 @@ impl<'a> AbiEmitter<'a> {
             // Leaves switched bookkeeping to the zero landing origin. Restore
             // the destination ABI only after all old bit/else loops have closed.
             emitter.move_to(0);
-            emitter.push_move(-((2 * emitter.config.stride()) as isize));
+            emitter.push_move(-2 * emitter.config.stack_stride());
             emitter.position = 0;
             emitter.emit_shared_bit_portals()?;
             emitter.emit_array_portal_kernel()?;
@@ -357,7 +357,7 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn bit_portal_context_delta(&self) -> isize {
-        (if self.config.frontier() { 1 } else { 2 } * self.config.stride()) as isize
+        (if self.config.frontier() { 1 } else { 2 }) * self.config.stack_stride()
     }
 
     pub(super) fn deliver_bit_portal_response(
@@ -381,7 +381,9 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn bit_portal_fixed_context(&self, accessor: PortalAccessor) -> Option<usize> {
         accessor.bit_origin.map(|function| {
-            self.fixed.unwrap().contexts[&function] + self.bit_portal_context_delta() as usize
+            self.fixed.unwrap().contexts[&function]
+                .checked_add_signed(self.bit_portal_context_delta())
+                .unwrap()
         })
     }
 
@@ -390,7 +392,7 @@ impl<'a> AbiEmitter<'a> {
         entries: &[(u16, DispatchEntry<'a>)],
         remaining: u8,
     ) -> Result<(), AbiCodegenError> {
-        let stride = self.config.stride() as isize;
+        let stride = self.config.stack_stride();
         self.emit_consuming_bit_tree(
             entries,
             remaining,

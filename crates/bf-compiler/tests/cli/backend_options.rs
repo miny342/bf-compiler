@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn left_stack_options_cover_source_and_public_cir() {
+    let root = test_root().with_file_name(format!("left-stack-options-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.bfc"), "void main(){output(65);}").unwrap();
+    fs::write(root.join("main.cir"), cir_fixture()).unwrap();
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        for stack in [vec!["--stack-kib", "4"], vec!["--stack-kib=4"]] {
+            let mut args = vec!["--enable-left-stack", "--compressed-bf"];
+            args.extend(stack);
+            args.extend_from_slice(&input);
+            let result = run_bfc(&root, &args);
+            assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
+            assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
+        }
+    }
+    for flags in [
+        vec!["--enable-left-stack", "--disable-bit-pc"],
+        vec!["--enable-left-stack"], // Default 256 KiB exceeds the bounded tape.
+        vec!["--stack-kib=0"],
+        vec!["--stack-kib", "16384"],
+    ] {
+        let mut args = flags;
+        args.push("main.bfc");
+        assert!(!run_bfc(&root, &args).status.success(), "{args:?}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn array_portal_defaults_cover_source_cir_aliases_and_legacy_opt_out() {
     let root = test_root().with_file_name(format!("array-portal-default-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();

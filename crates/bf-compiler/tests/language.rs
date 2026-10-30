@@ -15,3 +15,6 @@ mod layout_queries;
 
 #[path = "language/struct_literals.rs"]
 mod struct_literals;
+
+#[path = "language/left_stack.rs"]
+mod left_stack;

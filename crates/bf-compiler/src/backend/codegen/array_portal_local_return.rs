@@ -98,7 +98,7 @@ impl AbiEmitter<'_> {
 
     pub(super) fn array_mailbox_saved_offset(&self, a: Accessor) -> isize {
         let frame = &self.layouts[&a.function].frame;
-        -(((frame.frame_chunks() - frame.context_chunks()) * self.config.stride()) as isize)
+        frame.allocated_head_offset(0)
     }
 
     pub(super) fn set_array_local_return(&mut self, a: Accessor) {
@@ -177,7 +177,7 @@ impl AbiEmitter<'_> {
                     let root = e.static_layout.aggregate_base_head(g)?;
                     let base = e.fixed.unwrap().contexts[&a.function];
                     let saved = e.array_mailbox_saved_offset(a);
-                    debug_assert!(saved <= -2 * stride);
+                    debug_assert!(e.config.left_stack() || saved <= -2 * stride);
                     if bits == 0 && !bidirectional {
                         // A singleton needs no selector tests, but still
                         // consumes the root head borrowed as the first flag.
