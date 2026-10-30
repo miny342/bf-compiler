@@ -141,6 +141,34 @@ fn left_global_scalar_navigation() {
 }
 
 #[test]
+fn left_global_scalar_and_constant_field_copies_preserve_sources() {
+    check(
+        "struct S{cell value;}S g;cell scalar;
+         cell f(){cell x=g.value;cell y=scalar;output(x);output(y);
+           output(g.value);return x+y;}
+         void main(){cell i=4;while(i){g.value=input();scalar=input();
+           output(f());output(scalar);output(g.value);i-=1;}}",
+        &[0, 255, 1, 127, 127, 1, 255, 0],
+        &[
+            0, 255, 0, 255, 255, 0, 1, 127, 1, 128, 127, 1, 127, 1, 127, 128, 1, 127, 255, 0, 255,
+            255, 0, 255,
+        ],
+    );
+}
+
+#[test]
+fn left_static_to_static_copies_preserve_snapshot_and_shared_scratch() {
+    check(
+        "cell a;cell b;struct S{cell x;cell y;}S first;S second;
+         void main(){cell n=4;while(n){a=input();b=a;first.x=a;first.y=a+1;
+           second=first;first.x=0;output(a);output(b);output(second.x);
+           output(second.y);n-=1;}}",
+        &[0, 1, 127, 255],
+        &[0, 0, 0, 1, 1, 1, 1, 2, 127, 127, 127, 128, 255, 255, 255, 0],
+    );
+}
+
+#[test]
 fn left_mixed_frame_sizes_and_aggregate_returns() {
     let mut source = String::from("cell f(cell x){return x+1;}void main(){");
     for i in 0..33 {

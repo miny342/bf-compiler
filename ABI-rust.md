@@ -97,6 +97,18 @@ global recordの2冪stride化も`BFC_EVAL_GLOBAL_RECORD_ALIGNMENT=power2`で選�
 実装の入口は[array_portal.rs](crates/bf-compiler/src/backend/codegen/array_portal.rs)、
 評価と検証は[既定化の記録](optimize_logs/RUST_ARRAY_PORTAL_DEFAULT_EVALUATION_20261017.md)を参照。
 
+### globalの保存copyとportal応答の搬送（2026-10-31）
+
+近傍global scalarの保存copyは、既存のglobal scratchを復元用に使う。
+stackへ運ぶのはcopy先の値で、sourceの復元はglobal側で行う。
+両端がglobalのcopyも静的位置間で処理し、scratch自身をcopyする操作は従来経路を使う。
+nibble有効時はglobal scalarに加え、global aggregateの定数要素から動的frameへのcopyも2桁搬送を使う。
+
+動的wide portalのnibble応答は、resolver終了直後のrootから返す。
+cleanup済みのroot内workspaceで分解し、関数frameへ値を戻してから同じrootへ取りに行く往復を省く。
+既存のcaller/callee返値規約とframe幅を使う。
+評価は[copy・portal搬送の調整](optimize_logs/RUST_PORTAL_TRANSPORT_EVALUATION_20261031.md)を参照。
+
 ## 目的
 
 このABIの目的は次のとおりである。

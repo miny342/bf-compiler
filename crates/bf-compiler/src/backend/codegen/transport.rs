@@ -208,6 +208,23 @@ impl<'a> AbiEmitter<'a> {
         if src == dst {
             return;
         }
+        if let Location::Global(source) = src {
+            let scratch = self.static_layout.remote_copy_scratch_position(0).unwrap();
+            let scratch_end = scratch + 9;
+            let source_is_scratch = (scratch..scratch_end).contains(&source);
+            let destination_is_scratch =
+                matches!(dst, Location::Global(p) if (scratch..scratch_end).contains(&p));
+            // Both static endpoints can stay off the stack entirely. For a
+            // frame target, keep this byte-copy form to nearby scalar sources;
+            // distant fields retain their existing transport selection.
+            if !source_is_scratch
+                && !destination_is_scratch
+                && (matches!(dst, Location::Global(_)) || source.abs_diff(scratch) <= 128)
+            {
+                self.copy_global_to_zeroed_static_restore(source, dst);
+                return;
+            }
+        }
         self.move_context_to_location(src);
         let body = self.capture_infallible(|emitter| {
             emitter.adjust(255);
@@ -234,6 +251,53 @@ impl<'a> AbiEmitter<'a> {
         self.clear(destination);
         self.emit_context_to_global(source, self.navigation_context_chunks());
         self.global_to_relative_nibbles(source, 0, destination, true);
+    }
+
+    /// Keep the preservation half of a scalar copy beside the global source.
+    /// Only the destination crosses the dynamic stack; restoring the source
+    /// uses static moves and leaves the shared scratch zero again.
+    pub(super) fn copy_static_scalar_to_relative(&mut self, source: usize, destination: isize) {
+        if self
+            .fixed_context
+            .is_some_and(|base| base.checked_add_signed(destination) == Some(source))
+        {
+            return;
+        }
+        self.clear(destination);
+        self.copy_global_to_zeroed_static_restore(source, Location::Relative(destination));
+    }
+
+    fn copy_global_to_zeroed_static_restore(&mut self, source: usize, destination: Location) {
+        let scratch = self.static_layout.remote_copy_scratch_position(0).unwrap();
+        let restore = scratch as isize - source as isize;
+        let chunks = self.navigation_context_chunks();
+        self.move_to(0);
+        self.emit_context_to_global(source, chunks);
+        self.clear(restore);
+        self.move_to(0);
+        let copy = self.capture_infallible(|e| {
+            e.adjust(255);
+            e.move_to(restore);
+            e.adjust(1);
+            e.move_to(0);
+            match destination {
+                Location::Global(destination) => {
+                    e.move_to(destination as isize - source as isize);
+                    e.adjust(1);
+                    e.move_to(0);
+                }
+                Location::Relative(destination) => {
+                    e.emit_global_to_context(source, chunks);
+                    e.move_to(destination);
+                    e.adjust(1);
+                    e.move_to(0);
+                    e.emit_context_to_global(source, chunks);
+                }
+            }
+        });
+        self.emit_loop(copy);
+        self.move_static_value(restore, 0, 1);
+        self.emit_global_to_context(source, chunks);
     }
 
     /// Destructive counterpart for a fixed callee's return payload. Navigation
@@ -272,7 +336,7 @@ impl<'a> AbiEmitter<'a> {
 
     /// Fixed returns reuse the cleared callee's route scratch next to the
     /// payload. Other global copies retain the shared static scratch.
-    fn global_to_relative_nibbles_at(
+    pub(super) fn global_to_relative_nibbles_at(
         &mut self,
         base: usize,
         source: isize,

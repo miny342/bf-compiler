@@ -461,7 +461,6 @@ impl AbiEmitter<'_> {
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
             .copied();
-        self.emit_global_to_context(root, self.navigation_context_chunks());
         let value = if a.operation == Operation::Store {
             None
         } else if a.width == 1 {
@@ -472,15 +471,29 @@ impl AbiEmitter<'_> {
                 a.width,
             ))
         };
+        let return_from_root =
+            self.nibble_transfer && self.fixed_context.is_none() && value.is_some();
+        if !return_from_root {
+            self.emit_global_to_context(root, self.navigation_context_chunks());
+        }
         if let Some(value) = value {
             for i in 0..a.width {
                 let destination = self.value_operand_element_location(value, i, a.function)?;
                 let src = root + DATA as usize + a.width + i;
-                if self.nibble_transfer
-                    && self.fixed_context.is_none()
-                    && let Location::Relative(dst) = destination
-                {
-                    self.move_global_to_relative_nibbles(src, dst, None);
+                if return_from_root && let Location::Relative(dst) = destination {
+                    if i != 0 {
+                        self.emit_context_to_global(root, self.navigation_context_chunks());
+                    }
+                    // The resolver has finished and LOW..DATA was cleared.
+                    // Decompose beside the response, then return directly;
+                    // no caller/root round trip or anchor-side byte bridge.
+                    self.global_to_relative_nibbles_at(
+                        root,
+                        (DATA as usize + a.width + i) as isize,
+                        dst,
+                        false,
+                        root + LOW as usize,
+                    );
                 } else {
                     self.move_location_to_zero(Location::Global(src), destination);
                 }

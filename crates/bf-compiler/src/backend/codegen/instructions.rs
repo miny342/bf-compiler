@@ -377,10 +377,15 @@ impl<'a> AbiEmitter<'a> {
                     self.forget_direct_binding(function, source_address);
                 } else if self.nibble_transfer
                     && self.fixed_context.is_none()
-                    && matches!(source_address, Address::Global(_))
                     && let (Location::Global(source), Location::Relative(destination)) = (src, dst)
                 {
                     self.copy_global_to_relative_bits(source, destination);
+                } else if matches!(source_address, Address::Global(_))
+                    && let (Location::Global(source), Location::Relative(destination)) = (src, dst)
+                    && source.abs_diff(self.static_layout.remote_copy_scratch_position(0).unwrap())
+                        <= 128
+                {
+                    self.copy_static_scalar_to_relative(source, destination);
                 } else {
                     self.copy_locations(src, dst, restore);
                 }
