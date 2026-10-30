@@ -22,7 +22,7 @@ fn check_with_portal(source: &str, input: &[u8], expected: &[u8], array_portal: 
     for static_frames in [false, true] {
         for triple in [false, true] {
             for region_emission in [false, true] {
-                let bf = lower_continuations_with_codegen_options(
+                let program = lower_continuations_with_codegen_options(
                     &program,
                     AbiCodegenOptions {
                         left_stack: true,
@@ -37,12 +37,13 @@ fn check_with_portal(source: &str, input: &[u8], expected: &[u8], array_portal: 
                         ..Default::default()
                     },
                 )
-                .unwrap()
-                .to_source();
+                .unwrap();
+                let mut bf = Vec::new();
+                program.write_compressed_source(&mut bf).unwrap();
                 let mut native_rle_count = None;
                 for rle in [false, true] {
                     let run = run_with_options(
-                        bf.as_bytes(),
+                        &bf,
                         input,
                         RunOptions {
                             unbounded_tape: true,
@@ -242,6 +243,36 @@ fn left_wide_global_portal() {
              output(read(b,p,s));g[0][0][0]=9;output(g[0][0][0]);}",
         b"\x01\xff\xffA",
         b"A\x09",
+    );
+}
+
+#[test]
+fn left_pool_bounds_preserve_neighboring_objects() {
+    for i in [2, 3, 255] {
+        check(
+            "cell[3] a;cell[3] b;void main(){cell i=input();a[0]=65;b[0]=90;
+             a[i]=7;output(a[0]);output(b[0]);output(a[i]);}",
+            &[i],
+            &[65, 90, if i < 3 { 7 } else { 0 }],
+        );
+    }
+    check(
+        "cell[2][150] a;cell[3] b;void main(){cell i=input();cell j=input();
+           b[0]=90;a[i][j]=7;output(a[i][j]);output(b[0]);}",
+        &[255, 255],
+        &[0, 90],
+    );
+}
+
+#[test]
+fn left_pool_heap_base_and_static_operands_share_the_same_payload() {
+    check(
+        "cell[2][256][256] a;cell[2][256][256] b;cell[17] small;
+         void main(){cell n=input();cell p=input();cell s=input();
+           a[n][p][s]=65;b[n][p][s]=90;small[16]=7;
+           output(a[n][p][s]);output(b[n][p][s]);output(small[16]);}",
+        &[1, 255, 255],
+        b"AZ\x07",
     );
 }
 

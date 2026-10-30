@@ -21,6 +21,8 @@ const RESTORE: isize = 65;
 const BITS: isize = 66;
 const BIT_ZERO: isize = 74;
 const DATA: isize = 85;
+const BANK_FORWARD: isize = 81;
+const BANK_BACKWARD: isize = 82;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
@@ -42,10 +44,11 @@ pub(super) struct Accessor {
 pub(super) struct Plan {
     pub program: ContinuationProgram,
     pub accessors: Vec<Accessor>,
+    scan_banks: bool,
 }
 
 impl Plan {
-    pub fn new(original: &ContinuationProgram) -> Result<Self, AbiCodegenError> {
+    pub fn new(original: &ContinuationProgram, scan_banks: bool) -> Result<Self, AbiCodegenError> {
         let mut functions = original.functions().to_vec();
         let lifetime = lifetime::Plan::new(original);
         let mut nodes = Vec::new();
@@ -365,7 +368,11 @@ impl Plan {
         )
         .expect("private wide portal calls must be valid")
         .with_source_files(original.source_files().to_vec());
-        Ok(Self { program, accessors })
+        Ok(Self {
+            program,
+            accessors,
+            scan_banks,
+        })
     }
     pub fn buffer_cells(&self) -> usize {
         self.accessors
@@ -433,7 +440,12 @@ impl AbiEmitter<'_> {
         self.emit_context_to_global(root, self.navigation_context_chunks());
         self.fixed_context = None;
         self.frontier_origin = true;
-        self.wide_validate(a.cells.saturating_sub(a.width))?;
+        if self.wide_array.is_some_and(|p| p.scan_banks) {
+            // Pool lowering validated the original slice before adding base.
+            self.set(VALID, 1);
+        } else {
+            self.wide_validate(a.cells.saturating_sub(a.width))?;
+        }
         self.emit_consuming_case(VALID, |e| e.wide_resolve(a))?;
         // Invalid requests leave input lanes; valid ones have drained them.
         for field in LOW..DATA {
@@ -581,40 +593,49 @@ impl AbiEmitter<'_> {
     }
 
     fn wide_resolve(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
-        self.wide_split(BANK, BANK_LOW, BANK_HIGH, RETURN_BANK_LOW, RETURN_BANK_HIGH)?;
+        let scan = self.wide_array.is_some_and(|p| p.scan_banks);
+        if !scan {
+            self.wide_split(BANK, BANK_LOW, BANK_HIGH, RETURN_BANK_LOW, RETURN_BANK_HIGH)?;
+        }
         self.wide_split(MID, PAGE_LOW, PAGE_HIGH, RETURN_PAGE_LOW, RETURN_PAGE_HIGH)?;
         let page = aggregate_page_portal_offset(1, self.config)? as isize;
         let bank = page * 256;
-        let mut fields = vec![
-            LOW,
-            PAGE_LOW,
-            PAGE_HIGH,
-            RETURN_PAGE_LOW,
-            RETURN_PAGE_HIGH,
-            RETURN_BANK_LOW,
-            RETURN_BANK_HIGH,
-        ];
+        let mut fields = vec![LOW, PAGE_LOW, PAGE_HIGH, RETURN_PAGE_LOW, RETURN_PAGE_HIGH];
+        if !scan {
+            fields.extend([RETURN_BANK_LOW, RETURN_BANK_HIGH]);
+        }
         if a.operation != Operation::Load {
             fields.extend((0..a.width).map(|i| DATA + i as isize));
         }
-        let mut high_fields = fields.clone();
-        high_fields.push(BANK_LOW);
+        if scan {
+            if a.cells > 65536 {
+                self.wide_scan_out(bank, &fields);
+            }
+        } else {
+            let mut high_fields = fields.clone();
+            high_fields.push(BANK_LOW);
+            self.wide_jump(
+                BANK_HIGH,
+                ((a.cells - 1) / 1048576) as u8,
+                16 * bank,
+                &high_fields,
+            )?;
+            self.wide_jump(
+                BANK_LOW,
+                ((a.cells - 1) / 65536).min(15) as u8,
+                bank,
+                &fields,
+            )?;
+        }
+        fields.retain(|&v| v != PAGE_HIGH);
         self.wide_jump(
-            BANK_HIGH,
-            ((a.cells - 1) / 1048576) as u8,
-            16 * bank,
-            &high_fields,
-        )?;
-        self.wide_jump(
-            BANK_LOW,
-            ((a.cells - 1) / 65536).min(15) as u8,
-            bank,
+            PAGE_HIGH,
+            ((a.cells - 1) / 4096).min(15) as u8,
+            16 * page,
             &fields,
         )?;
-        fields.retain(|&v| v != PAGE_HIGH);
-        self.wide_jump(PAGE_HIGH, 15, 16 * page, &fields)?;
         fields.retain(|&v| v != PAGE_LOW);
-        self.wide_jump(PAGE_LOW, 15, page, &fields)?;
+        self.wide_jump(PAGE_LOW, ((a.cells - 1) / 256).min(15) as u8, page, &fields)?;
         if self.nibble_transfer {
             self.decompose_unrolled_bits(LOW, BITS, BIT_ZERO, 8, 6);
             let entries = (0..256u16).map(|n| (n, n)).collect::<Vec<_>>();
@@ -651,28 +672,141 @@ impl AbiEmitter<'_> {
             .map(|i| DATA + a.width as isize + i as isize)
             .collect::<Vec<_>>();
         let mut back = result.clone();
-        back.extend([RETURN_PAGE_HIGH, RETURN_BANK_LOW, RETURN_BANK_HIGH]);
-        self.wide_jump(RETURN_PAGE_LOW, 15, -page, &back)?;
-        back.retain(|&v| v != RETURN_PAGE_HIGH);
-        self.wide_jump(RETURN_PAGE_HIGH, 15, -16 * page, &back)?;
-        let mut back = result.clone();
-        back.push(RETURN_BANK_HIGH);
-        // The return index came from a valid outgoing bank. Do not emit
-        // unreachable long-distance branches up to the full 24-bit limit.
+        back.push(RETURN_PAGE_HIGH);
+        if !scan {
+            back.extend([RETURN_BANK_LOW, RETURN_BANK_HIGH]);
+        }
         self.wide_jump(
-            RETURN_BANK_LOW,
-            ((a.cells - 1) / 65536).min(15) as u8,
-            -bank,
+            RETURN_PAGE_LOW,
+            ((a.cells - 1) / 256).min(15) as u8,
+            -page,
             &back,
         )?;
+        back.retain(|&v| v != RETURN_PAGE_HIGH);
         self.wide_jump(
-            RETURN_BANK_HIGH,
-            ((a.cells - 1) / 1048576) as u8,
-            -16 * bank,
-            &result,
+            RETURN_PAGE_HIGH,
+            ((a.cells - 1) / 4096).min(15) as u8,
+            -16 * page,
+            &back,
         )?;
+        if scan {
+            if a.cells > 65536 {
+                self.wide_scan_back(bank, &result);
+            }
+        } else {
+            let mut back = result.clone();
+            back.push(RETURN_BANK_HIGH);
+            // The return index came from a valid outgoing bank. Do not emit
+            // unreachable long-distance branches up to the full 24-bit limit.
+            self.wide_jump(
+                RETURN_BANK_LOW,
+                ((a.cells - 1) / 65536).min(15) as u8,
+                -bank,
+                &back,
+            )?;
+            self.wide_jump(
+                RETURN_BANK_HIGH,
+                ((a.cells - 1) / 1048576) as u8,
+                -16 * bank,
+                &result,
+            )?;
+        }
         self.move_to(0);
         Ok(())
+    }
+
+    /// Two marker lanes delimit [root, selected) and (root, selected]. Neither
+    /// scan visits a bank beyond the target, including bank 255.
+    fn wide_scan_route(&mut self, stride: isize, reverse: bool) {
+        self.move_to(if reverse { BANK_BACKWARD } else { BANK_FORWARD });
+        self.navigation_scan(if reverse { -stride } else { stride });
+    }
+
+    fn wide_scan_field(&mut self, field: isize, stride: isize, reverse: bool) {
+        if self.nibble_transfer {
+            let width = if [PAGE_LOW, PAGE_HIGH, RETURN_PAGE_LOW, RETURN_PAGE_HIGH].contains(&field)
+            {
+                4
+            } else {
+                8
+            };
+            // A zero field needs neither decomposition nor eight empty bit
+            // tests. Consuming the source also closes this outer guard.
+            self.move_to(field);
+            let nonzero = self.capture_infallible(|e| {
+                e.decompose_unrolled_bits(field, BITS, BIT_ZERO, width, width.min(6));
+                for bit in 0..width {
+                    e.move_to(BITS + bit as isize);
+                    let body = e.capture_infallible(|e| {
+                        e.adjust(255);
+                        e.wide_scan_route(stride, reverse);
+                        e.move_to(field);
+                        e.adjust(1 << bit);
+                        e.wide_scan_route(stride, !reverse);
+                        e.move_to(BITS + bit as isize);
+                    });
+                    e.emit_loop(body);
+                }
+                e.move_to(field);
+            });
+            self.emit_loop(nonzero);
+        } else {
+            self.move_to(field);
+            let body = self.capture_infallible(|e| {
+                e.adjust(255);
+                e.wide_scan_route(stride, reverse);
+                e.move_to(field);
+                e.adjust(1);
+                e.wide_scan_route(stride, !reverse);
+                e.move_to(field);
+            });
+            self.emit_loop(body);
+        }
+        self.move_to(0);
+    }
+
+    fn wide_scan_out(&mut self, stride: isize, fields: &[isize]) {
+        self.move_to(BANK);
+        let nonzero = self.capture_infallible(|e| {
+            let extend = e.capture_infallible(|e| {
+                e.adjust(255);
+                e.wide_scan_route(stride, false);
+                e.adjust(1);
+                e.push_move(stride + 1);
+                e.position = BANK_BACKWARD;
+                e.adjust(1);
+                e.navigation_scan(-stride);
+                e.move_to(BANK);
+            });
+            e.emit_loop(extend);
+            for &field in fields {
+                e.wide_scan_field(field, stride, false);
+            }
+            e.wide_scan_route(stride, false);
+            e.move_to(BANK);
+        });
+        self.emit_loop(nonzero);
+        self.move_to(0);
+    }
+
+    fn wide_scan_back(&mut self, stride: isize, fields: &[isize]) {
+        self.move_to(BANK_BACKWARD);
+        let nonzero = self.capture_infallible(|e| {
+            for &field in fields {
+                e.wide_scan_field(field, stride, true);
+            }
+            e.move_to(BANK_BACKWARD);
+            let cleanup = e.capture_infallible(|e| {
+                e.adjust(255);
+                e.push_move(-stride - 1);
+                e.adjust(255);
+                e.push_move(1);
+                e.position = BANK_BACKWARD;
+            });
+            e.emit_loop(cleanup);
+        });
+        self.emit_loop(nonzero);
+        self.move_to(0);
     }
 
     fn wide_payload(&mut self, a: Accessor, slot: usize) -> Result<(), AbiCodegenError> {

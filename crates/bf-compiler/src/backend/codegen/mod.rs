@@ -28,6 +28,7 @@ mod bit_pc;
 mod bit_portal;
 mod control;
 mod direct_regions;
+mod global_pool;
 mod wide_array;
 use direct_regions::{DirectCallSetup, DirectRegionState};
 mod dispatch;
@@ -77,6 +78,9 @@ pub struct AbiCodegenOptions {
     pub left_stack: bool,
     /// Reserved physical cells for the left-growing stack.
     pub stack_cells: usize,
+    /// Share global aggregate storage and bank Scan accessors in left-stack
+    /// mode. Disable for comparisons with per-array portals.
+    pub shared_global_pool: bool,
     /// Fixed global contexts for closed nonrecursive call graphs that
     /// access globals. Functions reaching recursion keep dynamic activations.
     /// Unrelated activation paths share storage; callers and descendants never
@@ -117,6 +121,7 @@ impl Default for AbiCodegenOptions {
         Self {
             left_stack: false,
             stack_cells: 256 * 1024,
+            shared_global_pool: true,
             static_frames: true,
             region_emission: true,
             unlimited_tape: false,
@@ -309,7 +314,11 @@ fn lower_continuations_annotated_with_plans(
             "left stack requires frontier bit-PC",
         ));
     }
-    let wide_array = wide_array::Plan::new(program)?;
+    let pooled = (options.left_stack && options.shared_global_pool && options.array_portal)
+        .then(|| global_pool::lower(program))
+        .transpose()?;
+    let program = pooled.as_ref().unwrap_or(program);
+    let wide_array = wide_array::Plan::new(program, pooled.is_some())?;
     let program = &wide_array.program;
     // The default follows the selected ABI. A legacy byte/context ablation
     // must stay usable without requiring callers to override two options.
@@ -744,6 +753,7 @@ fn lower_continuations_annotated_with_plans(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbiCodegenError {
+    GlobalPoolValidation(crate::ContinuationIrError),
     InvalidStackLayout(&'static str),
     Layout(FrameLayoutError),
     StaticLayout(StaticLayoutError),
@@ -769,6 +779,9 @@ pub enum AbiCodegenError {
 impl fmt::Display for AbiCodegenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::GlobalPoolValidation(error) => {
+                write!(f, "invalid shared global pool lowering: {error}")
+            }
             Self::InvalidStackLayout(detail) => write!(f, "invalid stack layout: {detail}"),
             Self::Layout(error) => error.fmt(f),
             Self::StaticLayout(error) => error.fmt(f),
@@ -807,6 +820,7 @@ impl fmt::Display for AbiCodegenError {
 impl Error for AbiCodegenError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::GlobalPoolValidation(error) => Some(error),
             Self::InvalidStackLayout(_) => None,
             Self::Layout(error) => Some(error),
             Self::StaticLayout(error) => Some(error),

@@ -123,35 +123,40 @@ fn wide_portals_preserve_offsets_live_abi_and_bank_crossing_spans() {
         .unwrap();
         for static_frames in [false, true] {
             for nibble_transfer in [false, true] {
-                let bf = lower_continuations_with_codegen_options(
-                    &p,
-                    AbiCodegenOptions {
-                        unlimited_tape: true,
-                        static_frames,
-                        nibble_transfer,
-                        anchor_bank: nibble_transfer,
-                        inplace_compare: nibble_transfer,
-                        ..Default::default()
-                    },
-                )
-                .unwrap_or_else(|e| {
-                    panic!("index={index}, static={static_frames}, nibble={nibble_transfer}: {e:?}")
-                });
-                let mut source = Vec::new();
-                bf.write_compressed_source(&mut source).unwrap();
-                let run = bf_interpreter::run_with_options(
-                    &source,
-                    b"",
-                    bf_interpreter::RunOptions {
-                        unbounded_tape: true,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-                assert_eq!(
-                    run.output, expected,
-                    "index={index}, static={static_frames}, nibble={nibble_transfer}"
-                );
+                for left_stack in [false, true] {
+                    let bf = lower_continuations_with_codegen_options(
+                        &p,
+                        AbiCodegenOptions {
+                            left_stack,
+                            unlimited_tape: true,
+                            static_frames,
+                            nibble_transfer,
+                            anchor_bank: nibble_transfer,
+                            inplace_compare: nibble_transfer,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "index={index}, static={static_frames}, nibble={nibble_transfer}: {e:?}"
+                        )
+                    });
+                    let mut source = Vec::new();
+                    bf.write_compressed_source(&mut source).unwrap();
+                    let run = bf_interpreter::run_with_options(
+                        &source,
+                        b"",
+                        bf_interpreter::RunOptions {
+                            unbounded_tape: true,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        run.output, expected,
+                        "index={index}, static={static_frames}, nibble={nibble_transfer}"
+                    );
+                }
             }
         }
     }
@@ -160,12 +165,13 @@ fn wide_portals_preserve_offsets_live_abi_and_bank_crossing_spans() {
 #[test]
 fn full_24_bit_global_indices_work_with_byte_and_bit_dispatch() {
     let p=crate::lower_source("cell[256][256][256] g;void main(){cell b=input();cell p=input();cell s=input();g[b][p][s]=127;output(g[b][p][s]);}").unwrap();
-    for bit_pc in [false, true] {
+    for (bit_pc, left_stack) in [(false, false), (true, false), (true, true)] {
         for nibble_transfer in [false, true] {
             let bf = lower_continuations_with_codegen_options(
                 &p,
                 AbiCodegenOptions {
                     bit_pc,
+                    left_stack,
                     nibble_transfer,
                     static_frames: false,
                     unlimited_tape: true,
@@ -212,12 +218,13 @@ fn wide_source_lowering_handles_odd_strides_prefixes_and_general_spans() {
             |_| {},
         )
         .unwrap();
-        for bit_pc in [false, true] {
+        for (bit_pc, left_stack) in [(false, false), (true, false), (true, true)] {
             for nibble_transfer in [false, true] {
                 let bf = lower_continuations_with_codegen_options(
                     &p,
                     AbiCodegenOptions {
                         bit_pc,
+                        left_stack,
                         nibble_transfer,
                         unlimited_tape: true,
                         ..Default::default()

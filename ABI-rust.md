@@ -48,17 +48,27 @@ calleeがN chunksを使う場合、callee原点は`F - N*17`、saved resume PC�
 返り値のlaneはcallee/callerのlocal数によらず原点から同じ位置になるため、従来のoutbox共有を保つ。
 dispatch、regionの終端選択、anchor scanはこの確保方向を使う。
 
-scalar globalsと小さいglobal aggregateを、合計65536 logical cellsを上限とする近傍領域に配置する。
-入らないaggregateは固定context予約の後ろへ置く。これは配置の移植であり、selfhostのように
-複数の配列を単一heap portalへ統合するものではない。配列ごとのrootと共有selectorはRustのものを使う。
+scalar globalsをanchor側に置き、小さいglobal aggregateは合計65536 logical cellsを上限とする
+compact poolにまとめる。入らないaggregateは固定context予約の後ろのheap poolへ置く。
+aggregateのbaseは最大256cell境界にalignする。各poolは24bitの論理address空間に収め、
+収まらない場合は別poolを追加する。各pool内の複数配列はread/write/exchange・幅ごとのaccessorを共有する。
+private CIRで定数address・引数・返値も同じsliceへ付け替える。dynamic indexは元配列の範囲判定後にbaseを加え、
+aggregate操作による元offsetの更新順も保つ。公開CIRや`--cir-output`の論理global identityは変更しない。
+この共有配置は左stack＋新版portal時に有効。`--disable-global-pool`で前段の配列別rootへ戻し、
+`--enable-global-pool`で再有効化できる。APIは`AbiCodegenOptions::shared_global_pool`。
+`--disable-array-portal`では共有poolを使わない。
 portalの消費型dispatchが生存中のcaller localsを触らないように、左配置では一時workspaceをFの左側へ移し、
 global rootには2 chunksのdispatch landing余白を追加する。通常関数のactivationへ常設のportal領域は追加しない。
 
 256 KiBはstackの予約量であり、上限まで使用したことを意味しない。再帰中のoverflow判定を追加するものではなく、
 左端を越える実行はBF interpreterのpointer境界エラーになる。
 sourceと公開CIR入力の両経路で利用でき、selfhost compiler全体の生成物一致も確認している。
-現時点では3つのRLE向けoptionとの併用で展開BFが増えるため、既定化していない。
-評価は[左stack移植の記録](optimize_logs/RUST_LEFT_STACK_EVALUATION_20261031.md)を参照。
+heapのbank選択はforward/backwardの2列のflagを構築し、Scanで要求と応答を搬送する。
+nibble時は各fieldを4/8bitへ分解して搬送し、0なら分解とbit判定を省略する。
+bankの全caseへ長距離transferを複製しないためBFは縮むが、flag構築はbank番号に対して二乗のScan費用がある。
+現時点では左配置と共有poolはサイズとRLEの交換条件があるため、通常の右配置を既定とする。
+評価は[左stack移植](optimize_logs/RUST_LEFT_STACK_EVALUATION_20261031.md)、
+[共有pool・bank Scan移植](optimize_logs/RUST_GLOBAL_POOL_EVALUATION_20261031.md)を参照。
 
 ## 既定array portal（2026-10-17）
 

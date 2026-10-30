@@ -4,16 +4,88 @@ use super::*;
 fn left_stack_options_cover_source_and_public_cir() {
     let root = test_root().with_file_name(format!("left-stack-options-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("main.bfc"), "void main(){output(65);}").unwrap();
-    fs::write(root.join("main.cir"), cir_fixture()).unwrap();
+    fs::write(
+        root.join("main.bfc"),
+        "cell[4] g;void main(){cell i=input();g[i]=65;output(g[i]);output(i);}",
+    )
+    .unwrap();
+    use SelfhostCirInstruction as I;
+    let wire = SelfhostCirProgram::new(
+        4,
+        0,
+        vec![SelfhostCirFunction {
+            id: 0,
+            entry: 1,
+            frame_cells: 4,
+            return_type: SelfhostCirReturnType::Void,
+            parameters: vec![],
+        }],
+        vec![SelfhostCirContinuation {
+            id: 1,
+            function: 0,
+            instructions: vec![
+                I::Input { destination: 0 },
+                I::Set {
+                    destination: 1,
+                    value: 65,
+                },
+                I::Set {
+                    destination: 2,
+                    value: 0,
+                },
+                I::Copy {
+                    destination: 3,
+                    source: 0,
+                },
+                I::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Store,
+                    data: 1,
+                    offset_low: 3,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 4,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                I::Set {
+                    destination: 1,
+                    value: 0,
+                },
+                I::Copy {
+                    destination: 3,
+                    source: 0,
+                },
+                I::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Load,
+                    data: 1,
+                    offset_low: 3,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 4,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                I::Output { source: 1 },
+                I::Output { source: 0 },
+            ],
+            terminator: SelfhostCirTerminator::Halt,
+        }],
+    )
+    .unwrap();
+    fs::write(root.join("main.cir"), wire.encode().unwrap()).unwrap();
     for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
         for stack in [vec!["--stack-kib", "4"], vec!["--stack-kib=4"]] {
-            let mut args = vec!["--enable-left-stack", "--compressed-bf"];
-            args.extend(stack);
-            args.extend_from_slice(&input);
-            let result = run_bfc(&root, &args);
-            assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
-            assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
+            for pool in ["--enable-global-pool", "--disable-global-pool"] {
+                let mut args = vec!["--enable-left-stack", "--compressed-bf"];
+                args.push(pool);
+                args.extend_from_slice(&stack);
+                args.extend_from_slice(&input);
+                let result = run_bfc(&root, &args);
+                assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
+                assert_eq!(
+                    bf_interpreter::run(&result.stdout, &[2]).unwrap(),
+                    [65, 2],
+                    "{args:?}"
+                );
+            }
         }
     }
     for flags in [
