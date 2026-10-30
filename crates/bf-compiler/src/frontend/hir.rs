@@ -295,6 +295,9 @@ pub(crate) enum HirExpressionKind {
     Literal(u8),
     EnumVariant(u8),
     StringLiteral(Vec<u8>),
+    /// Explicit fields in source evaluation order, each with a logical offset.
+    /// Every omitted leaf is initialized to zero by aggregate lowering.
+    StructLiteral(Vec<(usize, HirExpression)>),
     Place(HirPlace),
     /// Projection from a non-place aggregate value. `base` is evaluated once.
     Project {
@@ -354,6 +357,7 @@ pub(crate) fn constant_cell_value(expression: &HirExpression) -> Option<u8> {
         HirExpressionKind::Literal(value) => Some(*value),
         HirExpressionKind::EnumVariant(_)
         | HirExpressionKind::StringLiteral(_)
+        | HirExpressionKind::StructLiteral(_)
         | HirExpressionKind::Place(_)
         | HirExpressionKind::Project { .. }
         | HirExpressionKind::Input

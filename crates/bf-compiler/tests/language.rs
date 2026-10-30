@@ -12,3 +12,6 @@ mod memory_intrinsics;
 
 #[path = "language/layout_queries.rs"]
 mod layout_queries;
+
+#[path = "language/struct_literals.rs"]
+mod struct_literals;

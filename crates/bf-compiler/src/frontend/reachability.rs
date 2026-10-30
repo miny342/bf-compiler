@@ -67,6 +67,11 @@ pub(crate) fn visit_expression_calls(
         | HirExpressionKind::EnumVariant(_)
         | HirExpressionKind::StringLiteral(_)
         | HirExpressionKind::Input => {}
+        HirExpressionKind::StructLiteral(fields) => {
+            for (_, value) in fields {
+                visit_expression_calls(value, visit);
+            }
+        }
         HirExpressionKind::Place(place) => visit_projections(&place.projections, visit),
         HirExpressionKind::Project { base, projections } => {
             visit_expression_calls(base, visit);

@@ -179,6 +179,10 @@ pub(crate) struct Expression {
 pub(crate) enum ExpressionKind {
     Literal(u8),
     StringLiteral(Vec<u8>),
+    StructLiteral {
+        name: Name,
+        fields: Vec<(Name, Expression)>,
+    },
     Name(Name),
     EnumVariant {
         enum_name: Name,

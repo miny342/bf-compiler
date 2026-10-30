@@ -252,9 +252,8 @@ production実装を変えずに次をBF上で検証できる。
 - ASCII空白、行コメント、blockコメント
 
 struct literalは既存のSet／Copyとaggregate loweringへ落とし、公開CIRの形式は変更しない。
-Rust frontendは未対応のため、compiler本体の実装にはこの構文を使わず、従来どおり
-Rustの`--run-ir`からbootstrapできる状態を保つ。新構文を使った入力はselfhostから
-BFまたは公開CIRへコンパイルする。
+Rust frontendも対応しており、compiler本体で使用してもRustの`--run-ir`から
+bootstrapできる。selfhostからBFまたは公開CIRへ落とす経路も維持する。
 
 ```sh
 python3 scripts/verify-selfhost-struct-literals.py \

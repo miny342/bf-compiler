@@ -339,6 +339,27 @@ impl Expander {
         let kind = match &expression.kind {
             ExpressionKind::Literal(value) => ExpressionKind::Literal(*value),
             ExpressionKind::StringLiteral(value) => ExpressionKind::StringLiteral(value.clone()),
+            ExpressionKind::StructLiteral { name, fields } => {
+                self.reject_parameter_in_non_expression_name(
+                    name,
+                    environment,
+                    "struct literal type",
+                )?;
+                ExpressionKind::StructLiteral {
+                    name: definition_name(name),
+                    fields: fields
+                        .iter()
+                        .map(|(field, value)| {
+                            // Labels are literal field names; same-spelled value
+                            // parameters still substitute inside their expressions.
+                            Ok((
+                                definition_name(field),
+                                self.instantiate_expression(value, environment)?,
+                            ))
+                        })
+                        .collect::<Result<_, FrontendError>>()?,
+                }
+            }
             ExpressionKind::Name(name) => {
                 if let Some(argument) = environment.parameter(name) {
                     // Do not traverse a substituted argument: all of its names

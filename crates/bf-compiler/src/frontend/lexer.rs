@@ -56,6 +56,7 @@ pub(crate) enum TokenKind {
     RightBracket,
     Dot,
     ColonColon,
+    Colon,
     Eof,
 }
 
@@ -194,6 +195,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, FrontendError> {
                         position += 1;
                         TokenKind::ColonColon
                     }
+                    b':' => TokenKind::Colon,
                     b';' => TokenKind::Semicolon,
                     b'=' if bytes.get(position) == Some(&b'=') => {
                         position += 1;

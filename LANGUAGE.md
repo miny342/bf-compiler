@@ -162,11 +162,10 @@ node.kind = NodeKind::Literal;
 node.left.page = 0;
 ```
 
-### struct literal（selfhost frontend）
+### struct literal
 
-selfhostコンパイラでは、明示したstruct型の値をfield名付きで構築できる。
-Rust frontendはこの構文をまだ受理しない。selfhostからの公開CIR出力は既存命令だけを使い、
-RustのCIR入力・IR実行・BF生成へ渡せる。
+Rust・selfhost両frontendで、明示したstruct型の値をfield名付きで構築できる。
+いずれも既存のaggregate用CIRへ落とし、IR実行・BF生成へ渡せる。
 
 ```c
 Node node = Node { kind: NodeKind::Literal, value: 65 };

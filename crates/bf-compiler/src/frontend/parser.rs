@@ -643,6 +643,27 @@ impl Parser {
                     offset: token.offset,
                     context: NameContext::CallSite,
                 };
+                if self.at(&TokenKind::LeftBrace) {
+                    self.advance();
+                    let mut fields = Vec::new();
+                    while !self.at(&TokenKind::RightBrace) {
+                        let field = self.parse_name("expected a struct initializer field name")?;
+                        self.expect(TokenKind::Colon, "expected ':' after initializer field")?;
+                        fields.push((field, self.parse_expression()?));
+                        if !self.at(&TokenKind::Comma) {
+                            break;
+                        }
+                        self.advance();
+                    }
+                    self.expect(
+                        TokenKind::RightBrace,
+                        "expected '}' after struct initializer",
+                    )?;
+                    return Ok(Expression {
+                        kind: ExpressionKind::StructLiteral { name, fields },
+                        offset: token.offset,
+                    });
+                }
                 if self.at(&TokenKind::ColonColon) {
                     self.advance();
                     let variant = self.parse_name("expected enum variant after '::'")?;

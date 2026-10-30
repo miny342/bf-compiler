@@ -1017,7 +1017,7 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
                 self.lower_call(*function, arguments, expression.ty)?;
                 self.move_cell(Address::AbiValue, destination);
             }
-            HirExpressionKind::StringLiteral(_) => {
+            HirExpressionKind::StringLiteral(_) | HirExpressionKind::StructLiteral(_) => {
                 return Err(invalid_hir(Some(self.source.id), "string is not scalar"));
             }
         }
@@ -1067,6 +1067,24 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         let cells = self.program.types.cells(expression.ty);
         let snapshot = self.temporary_aggregate(cells);
         match &expression.kind {
+            HirExpressionKind::StructLiteral(fields) => {
+                self.clear_aggregate(snapshot);
+                for (offset, value) in fields {
+                    if self.program.types.is_scalar(value.ty) {
+                        self.evaluate_scalar(value, self.aggregate_address(snapshot, *offset)?)?;
+                    } else {
+                        let source = self.evaluate_aggregate(value)?;
+                        self.copy_aggregate(
+                            source,
+                            AggregateRef {
+                                region: snapshot.region,
+                                offset: snapshot.offset + offset,
+                                cells: self.program.types.cells(value.ty),
+                            },
+                        );
+                    }
+                }
+            }
             HirExpressionKind::StringLiteral(bytes) => {
                 self.clear_aggregate(snapshot);
                 for (index, value) in bytes.iter().copied().enumerate() {

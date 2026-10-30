@@ -63,6 +63,9 @@ impl FunctionLowerer<'_, '_> {
             | HirExpressionKind::EnumVariant(_)
             | HirExpressionKind::StringLiteral(_)
             | HirExpressionKind::Input => true,
+            HirExpressionKind::StructLiteral(fields) => fields
+                .iter()
+                .all(|(_, value)| self.expression_is_frame_only(value)),
             HirExpressionKind::Place(place) => self.place_is_frame_only(place),
             HirExpressionKind::Project { base, projections } => {
                 self.expression_is_frame_only(base)

@@ -177,6 +177,28 @@ impl<'a> SemanticBuilder<'a> {
             array_types: &self.array_types,
         };
 
+        // len initially needs only its operand's declared type. Validate the
+        // complete expression after layouts and call signatures are resolved.
+        for item in &items {
+            match item {
+                ast::TopLevelItem::Constant(constant) => {
+                    let value = FunctionAnalyzer::new(&context, TypeId::VOID)
+                        .analyze_expression(&constant.initializer)?;
+                    require_type(&context, &value, TypeId::CELL, "constant initializer")?;
+                }
+                ast::TopLevelItem::Enum(definition) => {
+                    for variant in &definition.variants {
+                        if let Some(value) = &variant.discriminant {
+                            let value = FunctionAnalyzer::new(&context, TypeId::VOID)
+                                .analyze_expression(value)?;
+                            require_type(&context, &value, TypeId::CELL, "enum discriminant")?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let mut hir_globals = Vec::new();
         for item in &self.program.items {
             let ast::TopLevelItem::Global(global) = item else {
@@ -333,7 +355,11 @@ impl<'a> SemanticBuilder<'a> {
         &mut self,
         expression: &ast::Expression,
     ) -> Result<TypeId, FrontendError> {
+        if let Some(ty) = self.literal_projection_type(expression)? {
+            return self.resolve_type(&ty);
+        }
         match &expression.kind {
+            ast::ExpressionKind::StructLiteral { .. } => unreachable!(),
             ast::ExpressionKind::LayoutQuery { .. } => {
                 self.evaluate_constant_expression(expression)?;
                 Ok(TypeId::CELL)
@@ -536,6 +562,7 @@ impl<'a> SemanticBuilder<'a> {
                 self.evaluate_constant_expression(expression).map(Some)
             }
             ast::ExpressionKind::StringLiteral(_)
+            | ast::ExpressionKind::StructLiteral { .. }
             | ast::ExpressionKind::EnumVariant { .. }
             | ast::ExpressionKind::Input
             | ast::ExpressionKind::Call { .. }
@@ -543,6 +570,68 @@ impl<'a> SemanticBuilder<'a> {
             | ast::ExpressionKind::Field { .. }
             | ast::ExpressionKind::Index { .. } => Ok(None),
         }
+    }
+
+    // Follow declared fields without resolving unrelated layouts. Another
+    // field may depend on the constant containing len(literal.inner.other).
+    fn literal_projection_type(
+        &self,
+        expression: &ast::Expression,
+    ) -> Result<Option<ast::Type>, FrontendError> {
+        match &expression.kind {
+            ast::ExpressionKind::StructLiteral { name, .. } => {
+                self.struct_literal_type(name)?;
+                Ok(Some(ast::Type::Named(name.clone())))
+            }
+            ast::ExpressionKind::Field { base, field } => {
+                let Some(ty) = self.literal_projection_type(base)? else {
+                    return Ok(None);
+                };
+                let ast::Type::Named(name) = ty else {
+                    return Err(FrontendError::at(
+                        field.offset,
+                        "field base is not a struct",
+                    ));
+                };
+                let ty = self.struct_literal_type(&name)?;
+                let NominalItem::Struct(definition) = self.nominal_item(ty) else {
+                    unreachable!()
+                };
+                let field_type = definition
+                    .fields
+                    .iter()
+                    .find(|candidate| candidate.name.text == field.text)
+                    .ok_or_else(|| FrontendError::at(field.offset, "unknown struct field"))?
+                    .ty
+                    .clone();
+                Ok(Some(field_type))
+            }
+            ast::ExpressionKind::Index { base, .. } => {
+                let Some(ty) = self.literal_projection_type(base)? else {
+                    return Ok(None);
+                };
+                let ast::Type::Array { element, .. } = ty else {
+                    return Err(FrontendError::at(
+                        expression.offset,
+                        "indexed value is not an array",
+                    ));
+                };
+                Ok(Some(*element))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn struct_literal_type(&self, name: &ast::Name) -> Result<TypeId, FrontendError> {
+        if let Some(TopSymbol::Type(ty)) = self.names.get(&name.text)
+            && matches!(self.types.kind(*ty), TypeKind::Struct { .. })
+        {
+            return Ok(*ty);
+        }
+        Err(FrontendError::at(
+            name.offset,
+            "struct literal requires a struct type",
+        ))
     }
 
     fn constant_call_type(
@@ -893,6 +982,11 @@ impl<'a> SemanticBuilder<'a> {
         expression: &ast::Expression,
     ) -> Result<(), FrontendError> {
         match &expression.kind {
+            ast::ExpressionKind::StructLiteral { fields, .. } => {
+                for (_, value) in fields {
+                    self.resolve_expression_types(value)?;
+                }
+            }
             ast::ExpressionKind::LayoutQuery { .. } => {
                 self.evaluate_constant_expression(expression)?;
             }
@@ -1541,6 +1635,48 @@ impl<'a> FunctionAnalyzer<'a> {
         expression: &ast::Expression,
     ) -> Result<HirExpression, FrontendError> {
         let (kind, ty) = match &expression.kind {
+            ast::ExpressionKind::StructLiteral { name, fields } => {
+                let Some(TopSymbol::Type(ty)) = self.context.names.get(&name.text).copied() else {
+                    return Err(FrontendError::at(
+                        name.offset,
+                        "struct literal requires a struct type",
+                    ));
+                };
+                let TypeKind::Struct {
+                    fields: definitions,
+                } = self.context.types.kind(ty)
+                else {
+                    return Err(FrontendError::at(
+                        name.offset,
+                        "struct literal requires a struct type",
+                    ));
+                };
+                let mut seen = HashSet::new();
+                let mut initializers = Vec::with_capacity(fields.len());
+                for (field, value) in fields {
+                    if !seen.insert(&field.text) {
+                        return Err(FrontendError::at(
+                            field.offset,
+                            "duplicate struct initializer field",
+                        ));
+                    }
+                    let definition = definitions
+                        .iter()
+                        .find(|candidate| candidate.name == field.text)
+                        .ok_or_else(|| {
+                            FrontendError::at(field.offset, "unknown struct initializer field")
+                        })?;
+                    let value = self.analyze_expression(value)?;
+                    require_type(
+                        self.context,
+                        &value,
+                        definition.ty,
+                        "struct initializer field",
+                    )?;
+                    initializers.push((definition.cell_offset, value));
+                }
+                (HirExpressionKind::StructLiteral(initializers), ty)
+            }
             ast::ExpressionKind::Literal(value) => {
                 (HirExpressionKind::Literal(*value), TypeId::CELL)
             }
