@@ -26,6 +26,7 @@ use crate::{
 mod array_portal;
 mod bit_pc;
 mod bit_portal;
+mod constant_bounds;
 mod control;
 mod direct_regions;
 mod global_pool;

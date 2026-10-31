@@ -723,3 +723,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-31: Rust左stackの末端route予約・遠距離nibble分解表・連続payloadの直接slide・wide専用page headerを縮小。自己入力の展開BFはnibble単独142.2→106.6MB（−25.0%）／RLE−0.024%、nibble OFF96.8→77.8MB／RLE−0.431%。3option・region OFFは162.7→126.8MB／RLE＋0.079%。既存flag内、selfhost実装は未変更。6生成物とCLI一致・634 tests・clippy/fmt確認。評価: optimize_logs/RUST_NIBBLE_COMPACTION_EVALUATION_20261031.md。
 
 2026-10-31: Rustにselfhost型uniform frameを選択式で追加（既定OFF）。全関数共通W116・13bit、flat locals／aggregate・短命packet scratch・使用領域のみreturn clearで、同一入力のanchor OFF D16比RLE−47.69%／−27.57%／−33.52%（通常／nibble／nibble＋直接比較）。展開BF＋21.43%／＋13.08%／＋9.39%、既存anchor併用版には未勝利。3生成物一致・native/RLE counter回帰・公開CIR・clippy/fmt確認、selfhost実装は未変更。評価: optimize_logs/RUST_UNIFORM_FRAME_EVALUATION_20261031.md。
+
+2026-10-31: Rustの定数右辺SubWithBorrowを、6＋2 bit分解・定数境界tree・差分のbit同時再構成へ変更（既存nibble flag内、動的frontier用）。順序変更前の同一入力でもuniform＋直接比較895.04→855.32億／旧D16＋3option849.13→809.42億RLE、4生成物一致。全byte pair・全入出力alias・native/RLE counter一致、追加常設cellなし、selfhost変更なし。評価: optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md。

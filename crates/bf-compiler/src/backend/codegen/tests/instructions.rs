@@ -1,5 +1,131 @@
 use super::*;
 
+fn check_constant_borrow_tree(bound: u8, difference: usize, borrow: usize, same_input: bool) {
+    use FrameInstruction as I;
+    let f = FunctionId::new(0);
+    let at = |i| Address::Frame(FrameSlot::new(i));
+    let right = at(usize::from(!same_input));
+    let mut body = vec![
+        I::Input { dst: at(0) },
+        I::Set {
+            dst: right,
+            value: bound,
+        },
+        I::SubWithBorrow {
+            left: at(0),
+            right,
+            difference: at(difference),
+            borrow: at(borrow),
+            true_value: 77,
+            false_value: 9,
+        },
+    ];
+    body.extend((0..4).map(|i| I::Output { src: at(i) }));
+    body.push(I::Input { dst: at(4) });
+    let p = ContinuationProgram::new(
+        f,
+        vec![FunctionDescriptor::new(
+            f,
+            vec![],
+            5,
+            ValueType::Void,
+            id(1),
+        )],
+        vec![Continuation::new(
+            id(1),
+            f,
+            vec![
+                I::Input { dst: at(4) },
+                I::Loop {
+                    condition: at(4),
+                    body,
+                },
+            ],
+            Terminator::Halt,
+        )],
+    )
+    .unwrap();
+    let mut input = Vec::new();
+    for value in 0..=255u8 {
+        input.extend([1, value]);
+    }
+    input.push(0);
+    let mut expected = Vec::new();
+    crate::run_continuations_with_io(
+        &p,
+        &mut input.as_slice(),
+        &mut expected,
+        Default::default(),
+        |_| {},
+    )
+    .unwrap();
+    for (uniform_frames, left_stack) in [(false, false), (false, true), (true, true)] {
+        let bf = lower_continuations_with_codegen_options(
+            &p,
+            AbiCodegenOptions {
+                uniform_frames,
+                left_stack,
+                stack_cells: 8192,
+                nibble_transfer: true,
+                static_frames: false,
+                region_emission: false,
+                unlimited_tape: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut code = Vec::new();
+        bf.write_compressed_source(&mut code).unwrap();
+        let mut counts = None;
+        for disabled in [false, true] {
+            let result = bf_interpreter::run_with_options(
+                &code,
+                &input,
+                bf_interpreter::RunOptions {
+                    unbounded_tape: true,
+                    collect_stats: true,
+                    disable_clear: disabled,
+                    disable_scan: disabled,
+                    disable_transfer: disabled,
+                    disable_countdown: disabled,
+                    disable_remote_transfer: disabled,
+                    disable_compare: disabled,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                result.output, expected,
+                "bound={bound} diff={difference} borrow={borrow} same={same_input} uniform={uniform_frames} rle={disabled}"
+            );
+            if let Some(previous) = counts {
+                assert_eq!(previous, result.stats.executed_rle_instructions);
+            }
+            counts = Some(result.stats.executed_rle_instructions);
+        }
+    }
+}
+
+#[test]
+fn constant_borrow_btree_covers_every_byte_pair() {
+    for bound in 0..=255u8 {
+        check_constant_borrow_tree(bound, 2, 3, false);
+    }
+}
+
+#[test]
+fn constant_borrow_btree_preserves_all_input_and_output_aliases() {
+    for bound in [0, 31, 255] {
+        for difference in 0..4 {
+            for borrow in 0..4 {
+                for same in [false, true] {
+                    check_constant_borrow_tree(bound, difference, borrow, same);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn fixed_truth_banks_do_not_require_comparison_operands() {
     use crate::{GlobalDescriptor, GlobalId};

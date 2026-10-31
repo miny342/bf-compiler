@@ -21,6 +21,20 @@ impl<'a> AbiEmitter<'a> {
         let mut index = 0;
         while index < instructions.len() {
             self.prepare_direct_instruction_bindings(&instructions[index], function)?;
+            let source = sources
+                .and_then(|sources| sources.get(index))
+                .copied()
+                .flatten()
+                .or(self.current_source);
+            let constant_borrow = self.with_source_span(source, |e| {
+                e.with_instruction_path(index.to_string(), |e| {
+                    e.try_constant_borrow(&instructions[index..], function)
+                })
+            })?;
+            if constant_borrow {
+                index += 2;
+                continue;
+            }
             let FrameInstruction::Set {
                 dst:
                     Address::ArrayElement {

@@ -1522,3 +1522,17 @@ local動的accessはsnapshot付きの関数内countdown selectorで処理する�
 nibble−27.57%、nibble＋直接比較−33.52%。展開BFはそれぞれ＋21.43%、＋13.08%、＋9.39%。
 既存anchor併用版／selfhostにはまだRLE・展開BFで劣る。
 [実装・同一入力比較](optimize_logs/RUST_UNIFORM_FRAME_EVALUATION_20261031.md)。
+
+### 定数境界のbit tree（2026-10-31）
+
+nibble有効の動的frontier frameでは、`Set(right, 定数)`直後の`SubWithBorrow`を
+bit分解＋定数境界treeへ落とす。対象は直接配置されたFrame scalarで、fixed contextや
+borrowed bindingは従来の生成を使う。通常D16とuniformの両方で使い、追加の常設cellは予約しない。
+
+消費済みfree packetの1..8にbits、9にtree/table flag、10にbyte counterを借りる。
+counterは6＋2方式で分解する。判定が確定した枝は残るbitsの比較を省くが、
+各bitを消費する際に重みを差分へ加え、wrapping differenceも同時に完成させる。
+入力2セルの消費、differenceの後にborrowを書く順序、入出力のaliasを維持し、
+終わりにscratchはzeroとなる。公開CIR・VMの意味やportal wireは変更しない。
+native時間との交換条件があるため、既存nibble flag内の選択とする。
+[実装・段階別評価](optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md)。
