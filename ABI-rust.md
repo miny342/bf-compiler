@@ -143,6 +143,7 @@ cleanup済みのroot内workspaceで分解し、関数frameへ値を戻してか�
 2026-11-01以降、nibble有効時の動的wide portal応答は、2桁の数値nibbleではなく8本のbitへ分解する。
 1のbitだけ重みを加えてcallerへ返すため、1byteあたりの往復は最大30回から8回になる。
 rootの既存9セルworkspaceを使い、sourceは消費し、bitとflagは0へ戻す。
+resolver終了時点でこの9セルは0なので、応答の分解前に再clearしない。通常の数値nibble copyは初期化を維持する。
 callerの返値領域は既存の要求準備で0になっている。要求側のnibbleと固定contextの搬送は変更しない。
 評価は[wide portal応答のbit搬送](optimize_logs/RUST_WIDE_PORTAL_RESPONSE_BITS_EVALUATION_20261101.md)を参照。
 

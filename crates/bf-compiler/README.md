@@ -57,6 +57,11 @@ BFCソース
 割り当て前後は同じ `ContinuationProgram` 型を使うが、スロット再利用後に適用できる変換は異なる。
 ソース入力全体の処理順は [frontend/pipeline.rs](src/frontend/pipeline.rs) に集約している。
 
+`--enable-function-inline`（既定ON）が選ぶのは割当前CIRのforwarding inlineで、HIRのinlineではない。
+`--enable-generic-function-inline`は以前の汎用CIR複製方式を選ぶ。どちらも`--disable-function-inline`で無効化できる。
+backendのregion emissionも既定ONだが、こちらは複数continuationを一度のdispatcher訪問で実行する別機構で、
+`--disable-region-emission`で独立に無効化する。一様frame実験ではregion emissionを常に無効化する。
+
 `cir/argument_fields.rs`はinline選択後に1〜16cellのaggregate引数を既存のfield parameterへ分ける。
 callerの一時aggregateをscalar replacementとcopy forwardingの対象にし、calleeへ直接搬送する。
 値渡しと引数評価順は維持し、0cell・大きい引数・重複parameterは従来表現を使う。

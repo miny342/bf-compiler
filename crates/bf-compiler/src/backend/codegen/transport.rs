@@ -372,8 +372,8 @@ impl<'a> AbiEmitter<'a> {
     }
 
     /// Destructively return a portal response using one crossing per set bit.
-    /// The zero flag and eight bit cells must be disjoint from the source.
-    /// The destination must already be zero, as for numeric return transport.
+    /// The zero flag and eight bit cells must be zero and disjoint from the
+    /// source. The destination must also be zero, as for numeric returns.
     pub(super) fn global_to_relative_bits_at(
         &mut self,
         base: usize,
@@ -401,8 +401,12 @@ impl<'a> AbiEmitter<'a> {
         // Reuse exactly nine cells. Put the bit-case flag after the vector,
         // toward the response, to avoid long data/flag moves in every static
         // countdown case. Numeric transport retains its original layout.
-        for offset in 0..9 {
-            self.clear(zero + offset);
+        // The wide resolver already drained all nine response-workspace
+        // cells. Generic numeric copies still establish their own zero entry.
+        if !BITWISE {
+            for offset in 0..9 {
+                self.clear(zero + offset);
+            }
         }
 
         // Numeric digits use the established distance-dependent decomposition.
