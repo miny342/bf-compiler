@@ -1,9 +1,10 @@
-//! Forward dead aggregate fields directly into single-cell global portals.
+//! Forward dead aggregate fields directly into global portals.
 //!
 //! Only a suffix of field-to-temporary copies is removed. No writes or control
 //! boundaries are crossed, both the temporary and field must die at the
-//! portal, and payload aliases are excluded. Multi-cell portals mutate their
-//! offsets, so they deliberately retain private scalar snapshots.
+//! portal, and payload aliases are excluded. Final source lowering also permits
+//! multi-cell portals: their offset writes are unobservable only when both
+//! original fields and temporaries are dead, as required by the same checks.
 
 use std::collections::HashMap;
 
@@ -17,18 +18,35 @@ pub(crate) fn optimize(
     f: FunctionDescriptor,
     nodes: Vec<Continuation>,
 ) -> (FunctionDescriptor, Vec<Continuation>) {
+    optimize_impl(f, nodes, false)
+}
+
+/// Keep inline cost trials on the original single-cell policy. Enable wider
+/// span forwarding only after inline choices have been fixed.
+pub(crate) fn optimize_spans(
+    f: FunctionDescriptor,
+    nodes: Vec<Continuation>,
+) -> (FunctionDescriptor, Vec<Continuation>) {
+    optimize_impl(f, nodes, true)
+}
+
+fn optimize_impl(
+    f: FunctionDescriptor,
+    nodes: Vec<Continuation>,
+    spans: bool,
+) -> (FunctionDescriptor, Vec<Continuation>) {
     if !nodes.iter().any(|c| {
         matches!(
             c.terminator(),
             Terminator::AggregateLoad {
                 source: AggregateRegion::Global(_),
-                cells: 1,
+                cells,
                 ..
             } | Terminator::AggregateStore {
                 destination: AggregateRegion::Global(_),
-                cells: 1,
+                cells,
                 ..
-            }
+            } if *cells == 1 || spans
         ) && matches!(
             c.body().last(),
             Some(I::Copy {
@@ -56,17 +74,17 @@ pub(crate) fn optimize(
                 Terminator::AggregateLoad {
                     source: AggregateRegion::Global(_),
                     offset,
-                    cells: 1,
+                    cells,
                     destination,
                     return_to,
-                } => (offset, *destination, *return_to),
+                } if *cells == 1 || spans => (offset, *destination, *return_to),
                 Terminator::AggregateStore {
                     destination: AggregateRegion::Global(_),
                     offset,
-                    cells: 1,
+                    cells,
                     source,
                     return_to,
-                } => (offset, *source, *return_to),
+                } if *cells == 1 || spans => (offset, *source, *return_to),
                 _ => return c.clone(),
             };
             let live = &entries[&return_to];
@@ -267,6 +285,195 @@ mod tests {
                     panic!()
                 };
                 assert_ne!(offset.low, offset.high);
+            }
+        }
+    }
+    #[test]
+    fn span_forwarding_preserves_page_carries_live_offsets_and_payload_aliases() {
+        use crate::{ContinuationProgram, FrameSlot, GlobalDescriptor};
+        let at = |array, index| Address::ArrayElement { array, index };
+        let pointer = AggregateRegion::Frame(FrameAggregateId::new(0));
+        let values = AggregateRegion::Frame(FrameAggregateId::new(1));
+        let global = AggregateRegion::Global(GlobalId::new(0));
+        let slot = |i| Address::Frame(FrameSlot::new(i));
+        for load in [false, true] {
+            for (live, alias) in [
+                (None, false),
+                (Some(at(pointer, 1)), false),
+                (Some(slot(1)), false),
+                (None, true),
+            ] {
+                let (f, mut nodes) = fixture(true, 3, live, slot(2));
+                let f = FunctionDescriptor::new_aggregates(
+                    f.id(),
+                    vec![],
+                    3,
+                    vec![
+                        FrameAggregateDescriptor::new(FrameAggregateId::new(0), 4),
+                        FrameAggregateDescriptor::new(FrameAggregateId::new(1), 3),
+                    ],
+                    0,
+                    ValueType::Void,
+                    f.entry(),
+                );
+                let payload = V::Aggregate {
+                    region: if alias { pointer } else { values },
+                    offset: usize::from(alias),
+                    cells: 3,
+                };
+                let mut prefix = vec![
+                    I::Input {
+                        dst: at(pointer, 0),
+                    },
+                    I::Input {
+                        dst: at(pointer, 1),
+                    },
+                    I::Set {
+                        dst: at(pointer, 2),
+                        value: 51,
+                    },
+                    I::Set {
+                        dst: at(pointer, 3),
+                        value: 107,
+                    },
+                ];
+                prefix.extend(
+                    [255, 0, 127]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, value)| I::Set {
+                            dst: at(values, i),
+                            value,
+                        }),
+                );
+                let starts = [0, 255, 510, 7935];
+                for start in starts {
+                    prefix.extend(
+                        [53, 0, 107]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, value)| I::Set {
+                                dst: at(global, start + i),
+                                value,
+                            }),
+                    );
+                }
+                prefix.extend_from_slice(nodes[0].body());
+                let Terminator::AggregateStore {
+                    offset, return_to, ..
+                } = *nodes[0].terminator()
+                else {
+                    unreachable!()
+                };
+                let terminal = if load {
+                    Terminator::AggregateLoad {
+                        source: global,
+                        offset,
+                        destination: payload,
+                        cells: 3,
+                        return_to,
+                    }
+                } else {
+                    Terminator::AggregateStore {
+                        destination: global,
+                        offset,
+                        source: payload,
+                        cells: 3,
+                        return_to,
+                    }
+                };
+                nodes[0] = Continuation::new(nodes[0].id(), f.id(), prefix, terminal);
+                let mut observed = nodes[1].body().to_vec();
+                let (region, offset) = if alias { (pointer, 1) } else { (values, 0) };
+                observed.extend((0..3).map(|i| I::Output {
+                    src: at(region, offset + i),
+                }));
+                for start in starts {
+                    observed.extend((0..3).map(|i| I::Output {
+                        src: at(global, start + i),
+                    }));
+                }
+                nodes[1] = Continuation::new(nodes[1].id(), f.id(), observed, Terminator::Halt);
+                let (optimized_f, optimized_nodes) = optimize_spans(f.clone(), nodes.clone());
+                let make = |f: FunctionDescriptor, nodes| {
+                    ContinuationProgram::new_with_globals(
+                        f.id(),
+                        vec![GlobalDescriptor::aggregate(GlobalId::new(0), 8192)],
+                        vec![f],
+                        nodes,
+                    )
+                    .unwrap()
+                };
+                let original = make(f, nodes);
+                let optimized = make(optimized_f, optimized_nodes);
+                for input in [[0, 0], [0, 255], [1, 254], [30, 255]] {
+                    let mut expected = Vec::new();
+                    crate::run_continuations_with_io(
+                        &original,
+                        &mut input.as_slice(),
+                        &mut expected,
+                        Default::default(),
+                        |_| {},
+                    )
+                    .unwrap();
+                    let mut actual = Vec::new();
+                    crate::run_continuations_with_io(
+                        &optimized,
+                        &mut input.as_slice(),
+                        &mut actual,
+                        Default::default(),
+                        |_| {},
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        actual, expected,
+                        "load={load} live={live:?} alias={alias} input={input:?}"
+                    );
+                    for left_stack in [false, true] {
+                        let bf = crate::optimize_bf(
+                            &crate::lower_continuations_with_codegen_options(
+                                &optimized,
+                                crate::AbiCodegenOptions {
+                                    left_stack,
+                                    nibble_transfer: true,
+                                    static_frames: false,
+                                    unlimited_tape: true,
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap(),
+                        );
+                        let mut code = Vec::new();
+                        bf.write_compressed_source(&mut code).unwrap();
+                        let mut count = None;
+                        for rle in [false, true] {
+                            let actual = bf_interpreter::run_with_options(
+                                &code,
+                                &input,
+                                bf_interpreter::RunOptions {
+                                    unbounded_tape: true,
+                                    collect_stats: true,
+                                    disable_clear: rle,
+                                    disable_scan: rle,
+                                    disable_transfer: rle,
+                                    disable_countdown: rle,
+                                    disable_remote_transfer: rle,
+                                    disable_compare: rle,
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                actual.output, expected,
+                                "load={load} live={live:?} alias={alias} input={input:?} left={left_stack} RLE={rle}"
+                            );
+                            if let Some(previous) = count {
+                                assert_eq!(previous, actual.stats.executed_rle_instructions);
+                            }
+                            count = Some(actual.stats.executed_rle_instructions);
+                        }
+                    }
+                }
             }
         }
     }

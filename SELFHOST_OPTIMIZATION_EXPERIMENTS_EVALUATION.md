@@ -739,3 +739,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-11-01: Rust pool範囲検査の最後のbyteで、上限1〜31を「x <= bound」から「x < bound+1」のCompare一回へ簡略化し、不要な差分／borrow／等値分岐を省略。0／255の既存簡略化と、大きい上限の定数btree経路は維持する。元indexとslice検査の契約は保持、整数oracle・欠損byte mask・24bit境界を確認。selfhost未変更。評価: optimize_logs/RUST_PORTAL_POST_LOWERING_CLEANUP_EVALUATION_20261101.md。
 
 2026-11-01: Rust wide portalのterminal resumeを同じ関数の空Returnへ融合し、既存aggregate転送省略を有効化。scalarも末尾local Copy→Returnを直接source返却にし、global副作用／計算suffix／実験bindingのmaterializationは維持する。検査OFFの同一入力はuniform＋nibble＋比較663.86→656.68億、D16 3option616.35→608.96億RLE。9形状のscalar oracle／native・RLEと既存wide回帰を確認、展開BFは数KB増。selfhost未変更。評価: optimize_logs/RUST_PORTAL_POST_LOWERING_CLEANUP_EVALUATION_20261101.md。
+
+2026-11-01: Rust最終virtual CIRでglobal複数セルportalの末尾field→temp Copyを、双方deadかつpayload非aliasの場合に省略（inline cost trialは従来1-cellのみ）。検査OFFの同一入力はuniform＋nibble＋比較656.68→646.60億、D16 3option608.96→598.88億RLE。今回3変更全体では起点616.35→598.88億（−2.834%）、検査ON635.96→615.20億（−3.266%）。6出力一致・page carry／live offset／payload overlapを含む659 tests・clippy/fmt確認、selfhost未変更。評価: optimize_logs/RUST_PORTAL_POST_LOWERING_CLEANUP_EVALUATION_20261101.md。

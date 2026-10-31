@@ -97,7 +97,11 @@ fn allocate_impl(
         } else {
             (descriptor, fused)
         };
-        let (descriptor, fused) = crate::cir::portal_offset::optimize(descriptor, fused);
+        let (descriptor, fused) = if fields {
+            crate::cir::portal_offset::optimize_spans(descriptor, fused)
+        } else {
+            crate::cir::portal_offset::optimize(descriptor, fused)
+        };
         let (descriptor, allocated) = if reuse_slots {
             let (descriptor, fused) = crate::cir::value_placement::optimize(descriptor, fused);
             let (descriptor, allocated) = crate::cir::frame_allocation::allocate(descriptor, fused);
