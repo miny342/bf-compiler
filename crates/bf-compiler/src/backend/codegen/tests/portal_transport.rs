@@ -717,7 +717,13 @@ fn nibble_global_aggregate_returns_survive_recursive_frames_and_repeated_request
 
 #[test]
 fn return_transport_consumes_every_byte_and_clears_shared_scratch() {
-    for (padding, nibble_transfer) in [(16, false), (16, true), (1024, true)] {
+    for (padding, nibble_transfer, bit_response) in [
+        (16, false, false),
+        (16, true, false),
+        (1024, true, false),
+        (16, true, true),
+        (1024, true, true),
+    ] {
         let program = crate::lower_source("cell[16] data; void main() {}").unwrap();
         let config = AbiConfig::default();
         let layouts = build_layouts(&program, config).unwrap();
@@ -745,12 +751,24 @@ fn return_transport_consumes_every_byte_and_clears_shared_scratch() {
         emitter.emit_operation(AnnotatedBfOperation::Input);
         let body = emitter
             .capture(|emitter| {
+                if bit_response {
+                    emitter.clear(value);
+                }
                 emitter.move_to(0);
                 emitter.emit_context_to_global(base, config.portal_chunks());
                 emitter.move_to(value);
                 emitter.emit_operation(AnnotatedBfOperation::Input);
                 emitter.move_to(0);
-                emitter.move_global_portal_value_to_context(base, value)?;
+                if bit_response {
+                    emitter.global_to_relative_bits_at(
+                        base,
+                        value,
+                        value,
+                        static_layout.remote_copy_scratch_position(0).unwrap(),
+                    );
+                } else {
+                    emitter.move_global_portal_value_to_context(base, value)?;
+                }
                 emitter.move_to(value);
                 emitter.emit_operation(AnnotatedBfOperation::Output);
                 emitter.move_to(0);
@@ -783,20 +801,31 @@ fn return_transport_consumes_every_byte_and_clears_shared_scratch() {
             expected.extend([0; 10]);
         }
         input.push(0);
+        let mut count = None;
         for disabled in [false, true] {
             let result = bf_interpreter::run_with_options(
                 &compressed,
                 &input,
                 bf_interpreter::RunOptions {
+                    collect_stats: true,
+                    disable_clear: disabled,
+                    disable_scan: disabled,
+                    disable_transfer: disabled,
+                    disable_countdown: disabled,
                     disable_remote_transfer: disabled,
+                    disable_compare: disabled,
                     ..Default::default()
                 },
             )
             .unwrap();
             assert_eq!(
                 result.output, expected,
-                "padding={padding}, nibble={nibble_transfer}, disabled={disabled}"
+                "padding={padding}, nibble={nibble_transfer}, bits={bit_response}, disabled={disabled}"
             );
+            if let Some(previous) = count {
+                assert_eq!(previous, result.stats.executed_rle_instructions);
+            }
+            count = Some(result.stats.executed_rle_instructions);
         }
     }
 }

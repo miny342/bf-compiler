@@ -103,7 +103,8 @@ pub struct AbiCodegenOptions {
     pub region_emission: bool,
     /// Skip the standard tape capacity check during code generation.
     pub unlimited_tape: bool,
-    /// Bound byte-wise frame/global crossings using two nibble counters.
+    /// Bound byte-wise frame/global crossings using nibble counters, or bit
+    /// lanes for dynamic wide-portal responses.
     /// Off by default: RemoteTransfer can execute unary loops directly.
     /// This does not change offset decomposition or portal window jumps.
     pub nibble_transfer: bool,

@@ -362,28 +362,67 @@ impl<'a> AbiEmitter<'a> {
         restore_source: bool,
         scratch: usize,
     ) {
+        self.global_to_relative_counters_at::<false>(
+            base,
+            source,
+            destination,
+            restore_source,
+            scratch,
+        );
+    }
+
+    /// Destructively return a portal response using one crossing per set bit.
+    /// The zero flag and eight bit cells must be disjoint from the source.
+    /// The destination must already be zero, as for numeric return transport.
+    pub(super) fn global_to_relative_bits_at(
+        &mut self,
+        base: usize,
+        source: isize,
+        destination: isize,
+        scratch: usize,
+    ) {
+        self.global_to_relative_counters_at::<true>(base, source, destination, false, scratch);
+    }
+
+    fn global_to_relative_counters_at<const BITWISE: bool>(
+        &mut self,
+        base: usize,
+        source: isize,
+        destination: isize,
+        restore_source: bool,
+        scratch: usize,
+    ) {
         debug_assert!(self.config.chunk_cells() >= 9);
         let context_chunks = self.navigation_context_chunks();
         let zero = scratch as isize - base as isize;
-        let bits = std::array::from_fn::<_, 8, _>(|index| {
-            scratch as isize + 1 + index as isize - base as isize
-        });
+        let first = zero + if BITWISE { 0 } else { 1 };
+        let bits = std::array::from_fn::<_, 8, _>(|index| first + index as isize);
 
-        // Both shared static scratch and the callee's reused route scratch
-        // must establish and restore their zero contract locally, including
-        // copies supplied by public Continuation IR.
-        self.clear(zero);
-        for bit in bits {
-            self.clear(bit);
+        // Reuse exactly nine cells. Put the bit-case flag after the vector,
+        // toward the response, to avoid long data/flag moves in every static
+        // countdown case. Numeric transport retains its original layout.
+        for offset in 0..9 {
+            self.clear(zero + offset);
         }
 
-        // Produce the two digits directly. A distant source is moved into
-        // the unused zero lane first, keeping long moves outside the 255-level
-        // countdown. Packing a temporary bit vector is unnecessary here.
-        self.decompose_transport_nibbles(source, zero, bits[0], bits[4]);
+        // Numeric digits use the established distance-dependent decomposition.
+        // Bitwise responses split at the source directly, avoiding the unary
+        // byte bridge into scratch before their bounded crossings.
+        if BITWISE {
+            debug_assert!(!(zero..zero + 9).contains(&source));
+            self.decompose_unrolled_bits(source, bits[0], zero + 8, 8, 6);
+        } else {
+            self.decompose_transport_nibbles(source, zero, bits[0], bits[4]);
+        }
 
-        // Only these two loop bodies contain stack-navigation code.
-        for (digit, contribution) in [(bits[0], 1_u8), (bits[4], 16_u8)] {
+        // Only digit loop bodies contain stack-navigation code. Bitwise
+        // responses bound crossings by popcount rather than the digit sum.
+        for index in 0..if BITWISE { 8 } else { 2 } {
+            let (digit, contribution) = if BITWISE {
+                (bits[index], 1_u8 << index)
+            } else {
+                (bits[4 * index], if index == 0 { 1 } else { 16 })
+            };
             self.move_to(digit);
             let transport = self.capture_infallible(|emitter| {
                 emitter.adjust(255);

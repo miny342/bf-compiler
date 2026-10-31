@@ -140,6 +140,12 @@ cleanup済みのroot内workspaceで分解し、関数frameへ値を戻してか�
 既存のcaller/callee返値規約とframe幅を使う。
 評価は[copy・portal搬送の調整](optimize_logs/RUST_PORTAL_TRANSPORT_EVALUATION_20261031.md)を参照。
 
+2026-11-01以降、nibble有効時の動的wide portal応答は、2桁の数値nibbleではなく8本のbitへ分解する。
+1のbitだけ重みを加えてcallerへ返すため、1byteあたりの往復は最大30回から8回になる。
+rootの既存9セルworkspaceを使い、sourceは消費し、bitとflagは0へ戻す。
+callerの返値領域は既存の要求準備で0になっている。要求側のnibbleと固定contextの搬送は変更しない。
+評価は[wide portal応答のbit搬送](optimize_logs/RUST_WIDE_PORTAL_RESPONSE_BITS_EVALUATION_20261101.md)を参照。
+
 ## 目的
 
 このABIの目的は次のとおりである。
@@ -376,6 +382,7 @@ Scanを含む転送loopを一括実行するため、byteの分解と転送loop�
 `bfc --enable-nibble-transfer`で従来の方式を選択できる。
 global scalarからframeへのcopy、global portalのload返値、および要求offsetのlow/high byteを
 二つのnibbleへ分解し、各byteの値に依存するstack往復を最大30回に抑える。
+動的wide portalの応答だけは上記のbit搬送を使い、最大8回に抑える。
 汎用portal経路ではaccessor/resumeのlow PC byteにも適用する。
 store payloadと汎用経路のhigh PC byteはunaryのままとする。
 小さいhigh byteでは分解費用が増えるため、nibbleは引き続き選択式とする。

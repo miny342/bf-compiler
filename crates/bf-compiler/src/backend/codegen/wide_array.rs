@@ -592,12 +592,18 @@ impl AbiEmitter<'_> {
                     // request cleanup cleared it).
                     // Decompose beside the response, then return directly;
                     // no caller/root round trip or anchor-side byte bridge.
-                    self.global_to_relative_nibbles_at(
-                        root,
-                        (DATA as usize + a.width + i) as isize,
-                        dst,
-                        false,
-                        root + LOW as usize,
+                    self.with_profile_site_infallible(
+                        "abi",
+                        "abi.portal.wide.response.bits",
+                        "bitwise portal response",
+                        |e| {
+                            e.global_to_relative_bits_at(
+                                root,
+                                (DATA as usize + a.width + i) as isize,
+                                dst,
+                                root + LOW as usize,
+                            )
+                        },
                     );
                 } else {
                     self.move_location_to_zero(Location::Global(src), destination);
