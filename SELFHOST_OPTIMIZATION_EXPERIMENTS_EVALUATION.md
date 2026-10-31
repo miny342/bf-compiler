@@ -737,3 +737,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-11-01: Rust wide portalの応答を動的callerの共通返値領域へ直接搬送し、空helperのデータ再clearと小poolの未使用上位index引数を省略。検査OFFのuniform＋nibble＋比較673.17→663.86億（−1.383%）、D16 3option627.11→616.35億（−1.716%）RLE、検査ONでも−1.344%／−1.664%。展開BF微減・max pointer不変・12出力一致、閾値／不正上位byte／outbox保存を含む657 tests・clippy/fmt確認。right-default BFとselfhost実装は不変。評価: optimize_logs/RUST_WIDE_PORTAL_DIRECT_RESULT_EVALUATION_20261101.md。
 
 2026-11-01: Rust pool範囲検査の最後のbyteで、上限1〜31を「x <= bound」から「x < bound+1」のCompare一回へ簡略化し、不要な差分／borrow／等値分岐を省略。0／255の既存簡略化と、大きい上限の定数btree経路は維持する。元indexとslice検査の契約は保持、整数oracle・欠損byte mask・24bit境界を確認。selfhost未変更。評価: optimize_logs/RUST_PORTAL_POST_LOWERING_CLEANUP_EVALUATION_20261101.md。
+
+2026-11-01: Rust wide portalのterminal resumeを同じ関数の空Returnへ融合し、既存aggregate転送省略を有効化。scalarも末尾local Copy→Returnを直接source返却にし、global副作用／計算suffix／実験bindingのmaterializationは維持する。検査OFFの同一入力はuniform＋nibble＋比較663.86→656.68億、D16 3option616.35→608.96億RLE。9形状のscalar oracle／native・RLEと既存wide回帰を確認、展開BFは数KB増。selfhost未変更。評価: optimize_logs/RUST_PORTAL_POST_LOWERING_CLEANUP_EVALUATION_20261101.md。

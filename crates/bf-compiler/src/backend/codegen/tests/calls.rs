@@ -988,3 +988,162 @@ fn direct_global_scalar_and_array_arguments_normalize_to_the_caller() {
         assert_eq!(execute_continuations(&program, chunk_cells), b"QAB");
     }
 }
+
+#[test]
+fn immediate_scalar_returns_preserve_aliases_global_writes_and_noncopy_suffixes() {
+    let f = FunctionId::new(0);
+    let callee = FunctionId::new(1);
+    let at = |i| Address::Frame(FrameSlot::new(i));
+    let g = Address::Global(GlobalId::new(0));
+    let out = Address::ArrayElement {
+        array: AggregateRegion::Outbox,
+        index: 1,
+    };
+    for shape in 0..9 {
+        let mut body = vec![
+            FrameInstruction::Set { dst: g, value: 17 },
+            FrameInstruction::Set {
+                dst: Address::AbiValue,
+                value: 201,
+            },
+        ];
+        let (src, dst) = match shape {
+            1 => (at(0), Address::AbiValue),
+            2 => {
+                body.push(FrameInstruction::Copy {
+                    src: at(0),
+                    dst: out,
+                });
+                (out, at(1))
+            }
+            3 => (at(0), out),
+            4 => (g, at(1)),
+            5 => (at(0), g),
+            8 => (at(0), at(0)),
+            _ => (at(0), at(1)),
+        };
+        body.push(FrameInstruction::Copy { src, dst });
+        if shape == 6 {
+            body.push(FrameInstruction::AddConst { dst, value: 1 });
+        }
+        if shape == 7 {
+            body.push(FrameInstruction::Copy { src: dst, dst });
+        }
+        let p = ContinuationProgram::new_with_globals(
+            f,
+            vec![crate::GlobalDescriptor::cell(GlobalId::new(0))],
+            vec![
+                FunctionDescriptor::new(f, vec![], 2, ValueType::Void, id(1)),
+                FunctionDescriptor::new_aggregates(
+                    callee,
+                    vec![crate::ParameterLocation::Cell(FrameSlot::new(0))],
+                    2,
+                    vec![],
+                    2,
+                    ValueType::Cell,
+                    id(4),
+                ),
+            ],
+            vec![
+                Continuation::new(
+                    id(1),
+                    f,
+                    vec![FrameInstruction::Input { dst: at(0) }],
+                    Terminator::Branch {
+                        condition: at(0),
+                        then_target: id(2),
+                        else_target: id(5),
+                    },
+                ),
+                Continuation::new(
+                    id(2),
+                    f,
+                    vec![FrameInstruction::Input { dst: at(1) }],
+                    Terminator::Call {
+                        callee,
+                        arguments: vec![ValueOperand::Cell(at(1))],
+                        return_to: id(3),
+                    },
+                ),
+                Continuation::new(
+                    id(3),
+                    f,
+                    vec![
+                        FrameInstruction::Output {
+                            src: Address::AbiValue,
+                        },
+                        FrameInstruction::Output { src: g },
+                    ],
+                    Terminator::Goto { target: id(1) },
+                ),
+                Continuation::new(
+                    id(4),
+                    callee,
+                    body,
+                    Terminator::Return {
+                        value: Some(ValueOperand::Cell(dst)),
+                    },
+                ),
+                Continuation::new(id(5), f, vec![], Terminator::Halt),
+            ],
+        )
+        .unwrap();
+        let input = [1, 0, 1, 1, 1, 127, 1, 255, 0];
+        let mut expected = Vec::new();
+        crate::run_continuations_with_io(
+            &p,
+            &mut input.as_slice(),
+            &mut expected,
+            Default::default(),
+            |_| {},
+        )
+        .unwrap();
+        for (left_stack, uniform_frames) in [(false, false), (true, false), (true, true)] {
+            for nibble_transfer in [false, true] {
+                let bf = optimize_bf(
+                    &lower_continuations_with_codegen_options(
+                        &p,
+                        AbiCodegenOptions {
+                            left_stack,
+                            uniform_frames,
+                            nibble_transfer,
+                            static_frames: false,
+                            unlimited_tape: true,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap(),
+                );
+                let mut code = Vec::new();
+                bf.write_compressed_source(&mut code).unwrap();
+                let mut count = None;
+                for rle in [false, true] {
+                    let actual = bf_interpreter::run_with_options(
+                        &code,
+                        &input,
+                        bf_interpreter::RunOptions {
+                            unbounded_tape: true,
+                            collect_stats: true,
+                            disable_clear: rle,
+                            disable_scan: rle,
+                            disable_transfer: rle,
+                            disable_countdown: rle,
+                            disable_remote_transfer: rle,
+                            disable_compare: rle,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        actual.output, expected,
+                        "shape={shape} left={left_stack} uniform={uniform_frames} nibble={nibble_transfer} RLE={rle}"
+                    );
+                    if let Some(previous) = count {
+                        assert_eq!(previous, actual.stats.executed_rle_instructions);
+                    }
+                    count = Some(actual.stats.executed_rle_instructions);
+                }
+            }
+        }
+    }
+}

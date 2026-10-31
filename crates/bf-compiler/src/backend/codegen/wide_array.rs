@@ -390,12 +390,20 @@ impl Plan {
                     });
                 }
             }
-            nodes.push(Continuation::new(
-                resume,
-                c.function(),
-                body,
-                Terminator::Goto { target: return_to },
-            ));
+            // A terminal portal often resumes into an empty Return. Keep
+            // the generated result copy and Return in one continuation so
+            // immediate-return forwarding can bypass the intermediate local.
+            // Live offset updates must still run after writing the destination.
+            let tail_return = original.continuation(return_to).filter(|next| {
+                next.function() == c.function()
+                    && next.body().is_empty()
+                    && !advance_offset
+                    && matches!(next.terminator(), Terminator::Return { value } if *value == output)
+            });
+            let terminator = tail_return.map_or(Terminator::Goto { target: return_to }, |next| {
+                next.terminator().clone()
+            });
+            nodes.push(Continuation::new(resume, c.function(), body, terminator));
         }
         nodes.extend(helpers);
         let program = ContinuationProgram::new_with_globals(

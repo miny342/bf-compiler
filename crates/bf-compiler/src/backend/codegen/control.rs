@@ -3,10 +3,43 @@
 use super::provenance::terminator_kind;
 use super::*;
 
-/// A copied local aggregate that is returned immediately needs no intermediate
+/// A copied local result that is returned immediately needs no intermediate
 /// storage. Keep the original body slice so lifetime-plan instruction identities
 /// and source paths remain valid. No calls, writes or control edges are crossed.
-fn aggregate_return_source(c: &Continuation) -> Option<(usize, ValueOperand)> {
+fn immediate_return_source(c: &Continuation) -> Option<(usize, ValueOperand)> {
+    if let Terminator::Return {
+        value: Some(ValueOperand::Cell(returned)),
+    } = *c.terminator()
+        && let Some(FrameInstruction::Copy { src, dst }) = c.body().last()
+        && *dst == returned
+        // Borrowed parameters may need materialization at the omitted Copy.
+        // Keep this decision stable between body and terminator emission even
+        // if prefix instructions change the experimental binding state.
+        && !matches!(
+            std::env::var("BFC_EVAL_DIRECT_BINDINGS").as_deref(),
+            Ok("1" | "2")
+        )
+        && matches!(
+            dst,
+            Address::Frame(_)
+                | Address::AbiValue
+                | Address::ArrayElement {
+                    array: AggregateRegion::Frame(_) | AggregateRegion::Outbox,
+                    ..
+                }
+        )
+        && matches!(
+            src,
+            Address::Frame(_)
+                | Address::AbiValue
+                | Address::ArrayElement {
+                    array: AggregateRegion::Frame(_) | AggregateRegion::Outbox,
+                    ..
+                }
+        )
+    {
+        return Some((c.body().len() - 1, ValueOperand::Cell(*src)));
+    }
     let Terminator::Return {
         value:
             Some(ValueOperand::Aggregate {
@@ -99,7 +132,7 @@ fn aggregate_return_source(c: &Continuation) -> Option<(usize, ValueOperand)> {
 
 impl<'a> AbiEmitter<'a> {
     pub(super) fn return_body_length(&self, c: &Continuation) -> usize {
-        aggregate_return_source(c).map_or(c.body().len(), |(end, _)| end)
+        immediate_return_source(c).map_or(c.body().len(), |(end, _)| end)
     }
     pub(super) fn emit_terminator(
         &mut self,
@@ -164,7 +197,7 @@ impl<'a> AbiEmitter<'a> {
             )?,
             Terminator::Return { value } => self.emit_return(
                 continuation.function(),
-                aggregate_return_source(continuation)
+                immediate_return_source(continuation)
                     .map(|(_, value)| value)
                     .or(*value),
             )?,
