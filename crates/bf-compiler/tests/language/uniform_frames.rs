@@ -25,11 +25,15 @@ fn check(source: &str, input: &[u8], expected: &[u8]) {
     )
     .unwrap();
     assert_eq!(vm_output, expected, "CIR oracle");
+    check_bf(&cir, input, expected);
+}
+
+fn check_bf(cir: &bf_compiler::ContinuationProgram, input: &[u8], expected: &[u8]) {
     for nibble in [false, true] {
         for compare in [false, true] {
             let bf = optimize_bf(
                 &lower_continuations_with_codegen_options(
-                    &cir,
+                    cir,
                     AbiCodegenOptions {
                         uniform_frames: true,
                         unlimited_tape: true,
@@ -136,4 +140,48 @@ fn uniform_global_bulk_load_and_store_cross_pages() {
         &[0, 255, 127, 0, 255],
         &[0, 255, 127, 0, 255],
     );
+}
+
+#[test]
+fn uniform_pooled_bulk_bounds_reject_the_whole_span_and_keep_neighbours() {
+    let source = "cell[32][256][256] arena;cell[256] neighbour;void main(){cell go=input();while(go){cell b=input();cell p=input();cell s=input();arena[31][255][255]=91;arena[0][0][0]=92;neighbour[0]=93;cell[3] bytes;bytes[0]=1;bytes[1]=2;bytes[2]=3;store(arena[b][p][s],bytes);load(bytes,arena[b][p][s]);output(bytes[0]);output(bytes[1]);output(bytes[2]);output(b);output(p);output(s);output(arena[31][255][255]);output(arena[0][0][0]);output(neighbour[0]);go=input();}}";
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for (b, p, s) in [
+        (0, 0, 0),
+        (0, 255, 255),
+        (1, 0, 0),
+        (31, 255, 252),
+        (31, 255, 253),
+        (31, 255, 254),
+        (31, 255, 255),
+        (32, 0, 0),
+        (255, 255, 255),
+    ] {
+        input.extend([1, b, p, s]);
+        let index = (usize::from(b) << 16) | (usize::from(p) << 8) | usize::from(s);
+        let valid = index <= 0x1ffffd;
+        expected.extend(if valid { [1, 2, 3] } else { [0, 0, 0] });
+        expected.extend([
+            b,
+            p,
+            s,
+            if index == 0x1ffffd { 3 } else { 91 },
+            if index == 0 { 1 } else { 92 },
+            93,
+        ]);
+    }
+    input.push(0);
+    // The CIR VM reports an error on an invalid span; BF portals retain their
+    // existing zero-read/no-write contract and must not touch a pooled neighbour.
+    let cir = lower_source_with_options(
+        source,
+        ContinuationOptimizationOptions {
+            inline_functions: false,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0;
+    check_bf(&cir, &input, &expected);
 }

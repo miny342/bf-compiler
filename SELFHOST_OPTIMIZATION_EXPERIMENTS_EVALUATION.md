@@ -725,3 +725,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-31: Rustにselfhost型uniform frameを選択式で追加（既定OFF）。全関数共通W116・13bit、flat locals／aggregate・短命packet scratch・使用領域のみreturn clearで、同一入力のanchor OFF D16比RLE−47.69%／−27.57%／−33.52%（通常／nibble／nibble＋直接比較）。展開BF＋21.43%／＋13.08%／＋9.39%、既存anchor併用版には未勝利。3生成物一致・native/RLE counter回帰・公開CIR・clippy/fmt確認、selfhost実装は未変更。評価: optimize_logs/RUST_UNIFORM_FRAME_EVALUATION_20261031.md。
 
 2026-10-31: Rustの定数右辺SubWithBorrowを、6＋2 bit分解・定数境界tree・差分のbit同時再構成へ変更（既存nibble flag内、動的frontier用）。順序変更前の同一入力でもuniform＋直接比較895.04→855.32億／旧D16＋3option849.13→809.42億RLE、4生成物一致。全byte pair・全入出力alias・native/RLE counter一致、追加常設cellなし、selfhost変更なし。評価: optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md。
+
+2026-10-31: Rust pool範囲検査をbank→page→slotの短絡treeへ変更し、常時valid／zero境界を簡略化。bit判定と合わせてuniform＋nibble＋直接比較895.04→800.16億（−10.60%）、旧D16＋3option849.13→754.30億（−11.17%）。展開BF＋1.185%／＋0.589%、uniform native単発38.69→34.92秒。順序変更はnibble OFFにも適用（1525.68→1422.19億）。5生成物一致・全byte/alias・24bit範囲/不正span/近傍保持・651 tests・clippy/fmt確認、selfhost未変更。評価: optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md。

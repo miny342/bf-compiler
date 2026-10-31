@@ -139,72 +139,17 @@ pub(super) fn lower(
         // Reject a slice-local out-of-range request before adding the pool
         // base, so a bad index can never read/write its neighboring object.
         let maximum = slice.cells.checked_sub(request.width);
-        let mut valid = true;
-        let mut known = true;
-        if let Some(maximum) = maximum {
-            for (byte, source) in request.index.into_iter().enumerate() {
-                let bound = ((maximum >> (byte * 8)) & 255) as u8;
-                if source.is_none() {
-                    if bound > 0 {
-                        body.push(FrameInstruction::Set {
-                            dst: temp(3),
-                            value: 1,
-                        });
-                        known = true;
-                    }
-                    continue;
-                }
-                if bound == 255 && known {
-                    continue;
-                }
-                if valid {
-                    body.push(FrameInstruction::Set {
-                        dst: temp(3),
-                        value: 1,
-                    });
-                    valid = false;
-                }
-                body.extend([
-                    FrameInstruction::Copy {
-                        src: index[byte],
-                        dst: temp(4),
-                    },
-                    FrameInstruction::Set {
-                        dst: temp(5),
-                        value: bound,
-                    },
-                    FrameInstruction::SubWithBorrow {
-                        left: temp(4),
-                        right: temp(5),
-                        difference: temp(6),
-                        borrow: temp(7),
-                        true_value: 1,
-                        false_value: 0,
-                    },
-                    FrameInstruction::Branch {
-                        condition: temp(7),
-                        then_body: vec![FrameInstruction::Set {
-                            dst: temp(3),
-                            value: 1,
-                        }],
-                        else_body: vec![FrameInstruction::Branch {
-                            condition: temp(6),
-                            then_body: vec![FrameInstruction::Set {
-                                dst: temp(3),
-                                value: 0,
-                            }],
-                            else_body: vec![],
-                        }],
-                    },
-                ]);
-                known = false;
-            }
-        } else {
+        let check = maximum.and_then(|maximum| {
+            range_check(index, request.index.map(|a| a.is_some()), maximum, start, 2)
+        });
+        let valid = maximum.is_some() && check.is_none();
+        if let Some(check) = check {
+            body.extend(check);
+        } else if maximum.is_none() {
             body.push(FrameInstruction::Set {
                 dst: temp(3),
                 value: 0,
             });
-            valid = false;
         }
         // Preserve the offset mutation specified by aggregate CIR, including
         // destination/offset aliasing: advance the original cells after output.
@@ -317,6 +262,84 @@ pub(super) fn lower(
     ContinuationProgram::new_with_globals(original.main(), globals, functions, continuations)
         .map(|p| p.with_source_files(original.source_files().to_vec()))
         .map_err(AbiCodegenError::GlobalPoolValidation)
+}
+
+/// Lexicographic <= against a constant. None means every representable input
+/// is valid. Test the most significant byte first so a strict comparison can
+/// stop without decomposing the lower bytes. The original index is preserved.
+fn range_check(
+    index: [Address; 3],
+    present: [bool; 3],
+    maximum: usize,
+    start: usize,
+    byte: usize,
+) -> Option<Vec<FrameInstruction>> {
+    use FrameInstruction as I;
+    let temp = |i| Address::Frame(FrameSlot::new(start + i));
+    let yes = || {
+        vec![I::Set {
+            dst: temp(3),
+            value: 1,
+        }]
+    };
+    let no = || {
+        vec![I::Set {
+            dst: temp(3),
+            value: 0,
+        }]
+    };
+    let bound = ((maximum >> (byte * 8)) & 255) as u8;
+    let lower = || {
+        if byte == 0 {
+            None
+        } else {
+            range_check(index, present, maximum, start, byte - 1)
+        }
+    };
+    if !present[byte] {
+        return if bound == 0 { lower() } else { None };
+    }
+    let lower = lower();
+    if bound == 255 && lower.is_none() {
+        return None;
+    }
+    let equal = lower.unwrap_or_else(yes);
+    let mut body = vec![I::Copy {
+        src: index[byte],
+        dst: temp(4),
+    }];
+    if bound == 0 {
+        body.push(I::Branch {
+            condition: temp(4),
+            then_body: no(),
+            else_body: equal,
+        });
+    } else {
+        body.extend([
+            I::Set {
+                dst: temp(5),
+                value: bound,
+            },
+            I::SubWithBorrow {
+                left: temp(4),
+                right: temp(5),
+                difference: temp(6),
+                borrow: temp(7),
+                true_value: 1,
+                false_value: 0,
+            },
+            I::Branch {
+                condition: temp(7),
+                then_body: yes(),
+                else_body: vec![I::Branch {
+                    condition: temp(6),
+                    then_body: no(),
+                    else_body: equal,
+                }],
+            },
+        ]);
+    }
+    Some(body)
 }
 
 fn increment(body: &mut Vec<FrameInstruction>, index: &[Address], test: Address) {
@@ -623,6 +646,132 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lexicographic_bounds_match_integer_comparison_and_preserve_indices() {
+        use FrameInstruction as I;
+        let f = FunctionId::new(0);
+        let at = |i| Address::Frame(FrameSlot::new(i));
+        let entry = ContinuationId::new(1).unwrap();
+        for maximum in [
+            0, 1, 253, 255, 256, 257, 511, 65533, 65535, 65536, 0x1ffffd, 0xffffff,
+        ] {
+            for mask in 0..8 {
+                let present = std::array::from_fn(|i| mask & (1 << i) != 0);
+                let mut body = Vec::new();
+                for (i, yes) in present.into_iter().enumerate() {
+                    body.push(if yes {
+                        I::Input { dst: at(i) }
+                    } else {
+                        I::Set {
+                            dst: at(i),
+                            value: 0,
+                        }
+                    });
+                }
+                body.extend(
+                    range_check([at(0), at(1), at(2)], present, maximum, 3, 2).unwrap_or_else(
+                        || {
+                            vec![I::Set {
+                                dst: at(6),
+                                value: 1,
+                            }]
+                        },
+                    ),
+                );
+                body.push(I::Output { src: at(6) });
+                body.extend((0..3).map(|i| I::Output { src: at(i) }));
+                body.push(I::Input { dst: at(11) });
+                let p = ContinuationProgram::new(
+                    f,
+                    vec![FunctionDescriptor::new(
+                        f,
+                        vec![],
+                        12,
+                        ValueType::Void,
+                        entry,
+                    )],
+                    vec![Continuation::new(
+                        entry,
+                        f,
+                        vec![
+                            I::Input { dst: at(11) },
+                            I::Loop {
+                                condition: at(11),
+                                body,
+                            },
+                        ],
+                        Terminator::Halt,
+                    )],
+                )
+                .unwrap();
+                let mut values = vec![
+                    0,
+                    1,
+                    maximum.saturating_sub(1),
+                    maximum,
+                    (maximum + 1).min(0xffffff),
+                    0xffffff,
+                ];
+                for bank in [0usize, 1, 31, 32, 255] {
+                    for page in [0, 1, 254, 255] {
+                        for slot in [0, 1, 253, 254, 255] {
+                            values.push((bank << 16) | (page << 8) | slot);
+                        }
+                    }
+                }
+                let mut input = Vec::new();
+                let mut expected = Vec::new();
+                for value in values {
+                    input.push(1);
+                    let bytes = std::array::from_fn::<_, 3, _>(|i| {
+                        if present[i] {
+                            ((value >> (8 * i)) & 255) as u8
+                        } else {
+                            0
+                        }
+                    });
+                    for (i, yes) in present.into_iter().enumerate() {
+                        if yes {
+                            input.push(bytes[i]);
+                        }
+                    }
+                    let index = usize::from(bytes[0])
+                        | (usize::from(bytes[1]) << 8)
+                        | (usize::from(bytes[2]) << 16);
+                    expected.push(u8::from(index <= maximum));
+                    expected.extend(bytes);
+                }
+                input.push(0);
+                let mut actual = Vec::new();
+                crate::run_continuations_with_io(
+                    &p,
+                    &mut input.as_slice(),
+                    &mut actual,
+                    Default::default(),
+                    |_| {},
+                )
+                .unwrap();
+                assert_eq!(actual, expected, "maximum={maximum} present={present:?}");
+                let bf = lower_continuations_with_codegen_options(
+                    &p,
+                    AbiCodegenOptions {
+                        uniform_frames: true,
+                        nibble_transfer: true,
+                        unlimited_tape: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let mut code = Vec::new();
+                bf.write_compressed_source(&mut code).unwrap();
+                assert_eq!(
+                    bf_interpreter::run_unbounded(&code, &input).unwrap(),
+                    expected,
+                    "BF maximum={maximum} present={present:?}"
+                );
+            }
+        }
+    }
     #[test]
     fn packed_cir_preserves_direct_aggregates_and_argument_snapshots() {
         let source = "struct P{cell a;cell b;cell c;}P first;P second;cell[256] a;cell[256] b;

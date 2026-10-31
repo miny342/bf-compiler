@@ -1536,3 +1536,8 @@ counterは6＋2方式で分解する。判定が確定した枝は残るbitsの�
 終わりにscratchはzeroとなる。公開CIR・VMの意味やportal wireは変更しない。
 native時間との交換条件があるため、既存nibble flag内の選択とする。
 [実装・段階別評価](optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md)。
+
+global poolのslice範囲検査もbank→page→slotの順で短絡する。上位で大小が確定したら
+下位の比較は行わず、上位が一致した場合だけ次のbyteを調べる。常時validの部分木と
+zeroとの比較は生成時に簡略化する。この順序変更はnibble OFFにも適用する。
+pool baseを加える前に要求span全体の範囲を確認し、従来の範囲外read=zero／write無効果を保つ。

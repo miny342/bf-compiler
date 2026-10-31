@@ -93,7 +93,7 @@ nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。bit
 
 | CLI | `AbiCodegenOptions` | 動作 |
 |---|---|---|
-| `--enable-nibble-transfer` | `nibble_transfer` | global搬送のbyteをnibbleへ分解する。 |
+| `--enable-nibble-transfer` | `nibble_transfer` | global搬送のbyteをnibbleへ分解する。動的frontierの定数右辺SubWithBorrowもbit treeで生成する。 |
 | `--enable-inplace-compare` | `inplace_compare` | 比較に使うFrameSlotにzero/flagを予約し、ABI Scratchへのoperand搬送を省く。 |
 | `--enable-anchor-bank` | `anchor_bank` | 16 anchorsを使い、stackのglobal往復を272 cells刻みで走査する。 |
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
