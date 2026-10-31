@@ -77,7 +77,7 @@ pub enum ProfileGranularity {
 pub struct AbiCodegenOptions {
     /// Experimental selfhost-style persistent activation with one program-wide
     /// width. Selects left stack, pooled portals and dynamic calls without
-    /// region emission or hierarchical anchors.
+    /// region emission. Hierarchical anchors remain independently selectable.
     pub uniform_frames: bool,
     /// Reserve a bounded stack before static storage and grow activations left.
     /// Currently requires the frontier bit-PC ABI. Opt-in during migration.
@@ -115,7 +115,8 @@ pub struct AbiCodegenOptions {
     /// Off by default; changes physical frame sizes, not CIR/inlining.
     /// Aggregate elements (including imported flat CIR) retain scratch staging.
     pub inplace_compare: bool,
-    /// Use 16 static anchors and 272-cell stack scans for global crossings.
+    /// Use 16 static anchors and scan 16 allocation units for global crossings
+    /// (272 cells for D16, or 16 whole activations for uniform frames).
     /// Off by default; also supported at fixed/dynamic boundaries.
     pub anchor_bank: bool,
     /// Compile-time bit PCs with destructive binary selection; on by default.
@@ -313,7 +314,6 @@ fn lower_continuations_annotated_with_options(
             array_portal: true,
             static_frames: false,
             region_emission: false,
-            anchor_bank: false,
             ..options
         }
     } else {

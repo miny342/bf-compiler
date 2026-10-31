@@ -136,15 +136,20 @@ fn uniform_frames_support_source_and_public_cir() {
     .unwrap();
     fs::write(root.join("main.cir"), cir_fixture()).unwrap();
     for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
-        let mut args = vec![
-            "--enable-uniform-frames",
-            "--stack-kib=4",
-            "--compressed-bf",
-        ];
-        args.extend(input);
-        let result = run_bfc(&root, &args);
-        assert!(result.status.success(), "{:?}", result.stderr);
-        assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
+        for anchor_bank in [false, true] {
+            let mut args = vec![
+                "--enable-uniform-frames",
+                "--stack-kib=4",
+                "--compressed-bf",
+            ];
+            if anchor_bank {
+                args.push("--enable-anchor-bank");
+            }
+            args.extend(input.iter().copied());
+            let result = run_bfc(&root, &args);
+            assert!(result.status.success(), "{:?}", result.stderr);
+            assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
+        }
     }
     let result = run_bfc(&root, &["--run-ir", "--enable-uniform-frames", "main.bfc"]);
     assert!(!result.status.success());

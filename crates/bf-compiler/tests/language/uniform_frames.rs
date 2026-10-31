@@ -31,58 +31,61 @@ fn check(source: &str, input: &[u8], expected: &[u8]) {
 fn check_bf(cir: &bf_compiler::ContinuationProgram, input: &[u8], expected: &[u8]) {
     for nibble in [false, true] {
         for compare in [false, true] {
-            let bf = optimize_bf(
-                &lower_continuations_with_codegen_options(
-                    cir,
-                    AbiCodegenOptions {
-                        uniform_frames: true,
-                        unlimited_tape: true,
-                        stack_cells: 8192,
-                        nibble_transfer: nibble,
-                        inplace_compare: compare,
-                        ..Default::default()
-                    },
-                )
-                .unwrap(),
-            );
-            let mut code = Vec::new();
-            bf.write_compressed_source(&mut code).unwrap();
-            let mut count = None;
-            for rle in [false, true] {
-                let run = run_with_options(
-                    &code,
-                    input,
-                    RunOptions {
-                        unbounded_tape: true,
-                        collect_stats: true,
-                        disable_clear: rle,
-                        disable_scan: rle,
-                        disable_transfer: rle,
-                        disable_countdown: rle,
-                        disable_remote_transfer: rle,
-                        disable_compare: rle,
-                        progress: Some(ProgressOptions {
-                            interval: Some(Duration::from_millis(50)),
-                            interrupted: || false,
-                            callback: Arc::new(|p| {
-                                assert!(
-                                    p.elapsed < Duration::from_secs(5),
-                                    "uniform frames did not terminate: {p:?}"
-                                )
-                            }),
-                        }),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-                assert_eq!(
-                    run.output, expected,
-                    "nibble={nibble}, compare={compare}, rle={rle}"
+            for anchor_bank in [false, true] {
+                let bf = optimize_bf(
+                    &lower_continuations_with_codegen_options(
+                        cir,
+                        AbiCodegenOptions {
+                            uniform_frames: true,
+                            anchor_bank,
+                            unlimited_tape: true,
+                            stack_cells: 8192,
+                            nibble_transfer: nibble,
+                            inplace_compare: compare,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap(),
                 );
-                if let Some(previous) = count {
-                    assert_eq!(previous, run.stats.executed_rle_instructions);
+                let mut code = Vec::new();
+                bf.write_compressed_source(&mut code).unwrap();
+                let mut count = None;
+                for rle in [false, true] {
+                    let run = run_with_options(
+                        &code,
+                        input,
+                        RunOptions {
+                            unbounded_tape: true,
+                            collect_stats: true,
+                            disable_clear: rle,
+                            disable_scan: rle,
+                            disable_transfer: rle,
+                            disable_countdown: rle,
+                            disable_remote_transfer: rle,
+                            disable_compare: rle,
+                            progress: Some(ProgressOptions {
+                                interval: Some(Duration::from_millis(50)),
+                                interrupted: || false,
+                                callback: Arc::new(|p| {
+                                    assert!(
+                                        p.elapsed < Duration::from_secs(5),
+                                        "uniform frames did not terminate: {p:?}"
+                                    )
+                                }),
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        run.output, expected,
+                        "nibble={nibble}, compare={compare}, anchor={anchor_bank}, rle={rle}"
+                    );
+                    if let Some(previous) = count {
+                        assert_eq!(previous, run.stats.executed_rle_instructions);
+                    }
+                    count = Some(run.stats.executed_rle_instructions);
                 }
-                count = Some(run.stats.executed_rle_instructions);
             }
         }
     }
@@ -206,4 +209,28 @@ fn uniform_pooled_bulk_bounds_reject_the_whole_span_and_keep_neighbours() {
     .unwrap()
     .0;
     check_bf(&cir, &input, &expected);
+}
+
+#[test]
+fn uniform_anchor_phases_survive_recursive_global_and_portal_accesses() {
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    let initial = 247_u8;
+    for depth in [0_u8, 1, 2, 14, 15, 16, 17, 30, 31, 32, 33, 63, 64] {
+        input.extend([1, initial, depth]);
+        for level in (0..depth).rev() {
+            let saved = initial.wrapping_add(level);
+            expected.extend([saved, saved]);
+        }
+        expected.extend([
+            initial.wrapping_add(depth.wrapping_mul(2)).wrapping_add(1),
+            initial.wrapping_add(depth).wrapping_add(1),
+        ]);
+    }
+    input.push(0);
+    check(
+        "cell g;cell[2][256] arena;cell f(cell n){cell saved=g;arena[1][n]=saved;g+=1;if(n){cell r=f(n-1);output(saved);output(arena[1][n]);return r+1;}return g;}void main(){cell go=input();while(go){g=input();output(f(input()));output(g);go=input();}}",
+        &input,
+        &expected,
+    );
 }

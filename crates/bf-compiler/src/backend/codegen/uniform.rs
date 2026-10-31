@@ -66,7 +66,7 @@ pub(super) fn configure(
         config,
         program.globals(),
         !options.unlimited_tape,
-        false,
+        options.anchor_bank,
         0,
         options.stack_cells,
     )?;
@@ -75,6 +75,7 @@ pub(super) fn configure(
 
 impl AbiEmitter<'_> {
     pub(super) fn initialize_uniform_main(&mut self) -> Result<(), AbiCodegenError> {
+        self.initialize_anchor_bank();
         let width = self.config.stride();
         let base = self.static_layout.anchor_head() - width;
         self.set_raw(base as isize, 1);

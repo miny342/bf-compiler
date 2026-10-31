@@ -1494,8 +1494,8 @@ payload→scratch、mailbox→payload、scratch→mailboxの3破壊transferと�
 
 `--enable-uniform-frames`／`AbiCodegenOptions::uniform_frames`は、通常関数を
 selfhost型のpersistent activationへ置く比較用の実験経路である。既定OFF。
-left stack・bit-PC・共有global poolを選び、static frames・region emission・anchor bankを無効にする。
-前段のCIR最適化・CIR inlineは変更しない。`--stack-kib`、nibble、直接比較は使用できる。
+left stack・bit-PC・共有global poolを選び、static frames・region emissionを無効にする。
+前段のCIR最適化・CIR inlineは変更しない。`--stack-kib`、nibble、直接比較、Anchor16は使用できる。
 
 全関数に共通の幅`W`を使う。`M`はscalar guardとflat aggregateを含む最大local幅、
 `O`は共通返値buffer幅、`b`はprivate dispatch codeに必要なbit数である。
@@ -1535,6 +1535,12 @@ nibble−27.57%、nibble＋直接比較−33.52%。展開BFはそれぞれ＋21.
 sourceで直接countdownし、追加のbyte bridgeを省く。展開を共有するindex／store payloadのhelperだけに適用する。
 通常global copyの32セル判定は維持する。同一入力のuniform＋nibble＋比較は623.23→599.07億RLE、
 展開BF＋1.23%。[調整と従来stackとの比較](optimize_logs/RUST_UNIFORM_STACK_GAP_EVALUATION_20261101.md)。
+
+`--enable-anchor-bank`との併用では、従来と同じ16本のanchor・phase guide・breadcrumbを
+activation幅`W`で配置する。粗いScanは16 activation、すなわち`16W`セルを飛ばす。
+W116なら往路`[>1856]`／復路`[<1856]`で、4＋4のphase guideにより元のactivationへ戻る。
+通常D16の16 chunk／272セルScanは変わらない。anchorは既定OFF、stackの予約容量とWも変えない。
+[実装と同一入力比較](optimize_logs/RUST_UNIFORM_ANCHOR16_EVALUATION_20261101.md)。
 
 ### 定数境界のbit tree（2026-10-31）
 
