@@ -29,6 +29,7 @@ mod bit_portal;
 mod control;
 mod direct_regions;
 mod global_pool;
+mod uniform;
 mod wide_array;
 use direct_regions::{DirectCallSetup, DirectRegionState};
 mod dispatch;
@@ -73,6 +74,10 @@ pub enum ProfileGranularity {
 /// BF backend choices independent of source/CIR lowering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbiCodegenOptions {
+    /// Experimental selfhost-style persistent activation with one program-wide
+    /// width. Selects left stack, pooled portals and dynamic calls without
+    /// region emission or hierarchical anchors.
+    pub uniform_frames: bool,
     /// Reserve a bounded stack before static storage and grow activations left.
     /// Currently requires the frontier bit-PC ABI. Opt-in during migration.
     pub left_stack: bool,
@@ -119,6 +124,7 @@ pub struct AbiCodegenOptions {
 impl Default for AbiCodegenOptions {
     fn default() -> Self {
         Self {
+            uniform_frames: false,
             left_stack: false,
             stack_cells: 256 * 1024,
             shared_global_pool: true,
@@ -291,6 +297,20 @@ fn lower_continuations_annotated_with_options(
     granularity: ProfileGranularity,
     options: AbiCodegenOptions,
 ) -> Result<AnnotatedBfProgram, AbiCodegenError> {
+    let options = if options.uniform_frames {
+        AbiCodegenOptions {
+            left_stack: true,
+            bit_pc: true,
+            shared_global_pool: true,
+            array_portal: true,
+            static_frames: false,
+            region_emission: false,
+            anchor_bank: false,
+            ..options
+        }
+    } else {
+        options
+    };
     match lower_continuations_annotated_with_plans(program, config, granularity, options) {
         Err(
             AbiCodegenError::ContinuationIdsExhausted
@@ -340,7 +360,7 @@ fn lower_continuations_annotated_with_plans(
     let program = &wide_array.program;
     // The default follows the selected ABI. A legacy byte/context ablation
     // must stay usable without requiring callers to override two options.
-    let array_portal = (options.array_portal && config.frontier())
+    let array_portal = (options.array_portal && config.frontier() && !options.uniform_frames)
         .then(|| {
             array_portal::Plan::new(
                 program,
@@ -637,7 +657,9 @@ fn lower_continuations_annotated_with_plans(
         layout.frame.set_function_scratch(function_scratch);
     }
     let make_plans = |shared: bool, layouts: &HashMap<FunctionId, FunctionLayout>| {
-        let mut portal = if shared && !options.bit_pc {
+        let mut portal = if options.uniform_frames {
+            PortalPlan::empty()
+        } else if shared && !options.bit_pc {
             PortalPlan::with_fixed_contexts(program, true, &fixed_functions)?
         } else {
             PortalPlan::with_frame_returns(program, false)?
@@ -681,7 +703,7 @@ fn lower_continuations_annotated_with_plans(
         // Frontier functions reserve those bits plus one zero and pack the
         // remaining lanes. The older context layout remains an ablation.
         let packing = std::env::var("BFC_EVAL_RESUME_LOCALS").unwrap_or_else(|_| "header".into());
-        if config.frontier() {
+        if config.frontier() && !options.uniform_frames {
             for layout in layouts.values_mut() {
                 layout
                     .frame
@@ -697,7 +719,7 @@ fn lower_continuations_annotated_with_plans(
             encoding.enable_bits();
             assert_eq!(encoding.bit_width, dispatch_encoding.bit_width);
             dispatch_encoding = encoding;
-        } else if matches!(packing.as_str(), "1" | "header") {
+        } else if !options.uniform_frames && matches!(packing.as_str(), "1" | "header") {
             let mut changed = false;
             let header = std::env::var("BFC_EVAL_HEADER_LOCALS").as_deref() != Ok("0")
                 && std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() != Ok("0");
@@ -748,7 +770,17 @@ fn lower_continuations_annotated_with_plans(
             }
         }
     }
-    let static_layout = planned_storage;
+    let (config, static_layout) = if options.uniform_frames {
+        uniform::configure(
+            program,
+            &mut layouts,
+            config,
+            dispatch_encoding.bit_width,
+            options,
+        )?
+    } else {
+        (config, planned_storage)
+    };
     let mut emitter = AbiEmitter::new(
         program,
         &layouts,
@@ -791,13 +823,21 @@ fn lower_continuations_annotated_with_plans(
     emitter.regions = regions.as_ref();
     emitter.fixed = fixed.as_ref();
     emitter.dispatch_encoding = dispatch_encoding;
+    let mut initialization_attributes = fixed
+        .as_ref()
+        .map_or_else(BTreeMap::new, StaticFramePlan::profile_attributes);
+    if config.uniform_frames() {
+        initialization_attributes.insert("uniform_frame_cells".into(), config.stride().to_string());
+        initialization_attributes.insert(
+            "resume_pc_bits".into(),
+            emitter.dispatch_encoding.bit_width.to_string(),
+        );
+    }
     emitter.with_profile_attributes(
         "abi",
         "abi.initialization",
         "ABI initialization",
-        fixed
-            .as_ref()
-            .map_or_else(BTreeMap::new, StaticFramePlan::profile_attributes),
+        initialization_attributes,
         |emitter| emitter.initialize_main(check_capacity),
     )?;
     emitter.with_profile_site("abi", "abi.dispatcher", "ABI dispatcher", |emitter| {
@@ -1004,6 +1044,8 @@ struct AbiEmitter<'a> {
     shared_fixed_portal_requests: bool,
     inplace_compare: bool,
     current_source: Option<SourceSpan>,
+    uniform_body: bool,
+    uniform_exit_packet: bool,
 }
 
 impl<'a> AbiEmitter<'a> {
@@ -1084,6 +1126,8 @@ impl<'a> AbiEmitter<'a> {
             ),
             inplace_compare: false,
             current_source: None,
+            uniform_body: false,
+            uniform_exit_packet: false,
         }
     }
 }

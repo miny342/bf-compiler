@@ -322,7 +322,7 @@ impl<'a> AbiEmitter<'a> {
         Ok(())
     }
 
-    fn bit_dispatch_entries(&self) -> Vec<(u16, DispatchEntry<'a>)> {
+    pub(super) fn bit_dispatch_entries(&self) -> Vec<(u16, DispatchEntry<'a>)> {
         let mut entries = self
             .program
             .continuations()

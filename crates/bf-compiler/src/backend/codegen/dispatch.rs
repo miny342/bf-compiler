@@ -187,6 +187,9 @@ impl DispatchEncoding {
 
 impl<'a> AbiEmitter<'a> {
     pub(super) fn initialize_main(&mut self, check_capacity: bool) -> Result<(), AbiCodegenError> {
+        if self.config.uniform_frames() {
+            return self.initialize_uniform_main();
+        }
         if self.fixed.is_some() {
             return self.initialize_fixed_main(check_capacity);
         }
@@ -265,6 +268,14 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn emit_dispatcher(&mut self) -> Result<(), AbiCodegenError> {
+        if self.config.uniform_frames() {
+            return self.with_profile_site(
+                "abi",
+                "abi.dispatch.bits",
+                "uniform bit PC tree",
+                |e| e.emit_uniform_dispatcher(),
+            );
+        }
         if self.config.bit_pc() {
             return self.emit_bit_dispatcher();
         }

@@ -101,6 +101,9 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn navigation_context_chunks(&self) -> usize {
+        if self.config.uniform_frames() {
+            return 1;
+        }
         if self.config.frontier() && self.frontier_origin {
             0
         } else {
@@ -109,6 +112,12 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn current_abi_offset(&self, field: AbiField) -> Result<isize, AbiCodegenError> {
+        if self.config.uniform_frames() && self.uniform_body {
+            return Ok(self
+                .layout(self.program.main())?
+                .frame
+                .function_scratch_offset(field));
+        }
         // Fixed protocol geometry for portals, byte dispatch and the remaining
         // function interface. Ordinary temporary fields use the separate
         // function_scratch_offset even when these old offsets hold locals.

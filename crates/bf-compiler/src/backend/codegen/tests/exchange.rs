@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn uniform_frame_exchange_preserves_snapshot_and_take_semantics() {
+    for global in [false, true] {
+        let program = exchange_program(global, 257, 256);
+        for nibble_transfer in [false, true] {
+            let bf = lower_continuations_with_codegen_options(
+                &program,
+                AbiCodegenOptions {
+                    uniform_frames: true,
+                    unlimited_tape: true,
+                    nibble_transfer,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut code = Vec::new();
+            bf.write_compressed_source(&mut code).unwrap();
+            for value in [0, 1, 127, 255] {
+                let mut count = None;
+                for disabled in [false, true] {
+                    let result = bf_interpreter::run_with_options(
+                        &code,
+                        &[0, 1, value],
+                        bf_interpreter::RunOptions {
+                            unbounded_tape: true,
+                            collect_stats: true,
+                            disable_clear: disabled,
+                            disable_scan: disabled,
+                            disable_transfer: disabled,
+                            disable_countdown: disabled,
+                            disable_remote_transfer: disabled,
+                            disable_compare: disabled,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        result.output,
+                        [211, value, value, 0, 77, 0, 1],
+                        "global={global}, nibble={nibble_transfer}, rle={disabled}"
+                    );
+                    if let Some(previous) = count {
+                        assert_eq!(previous, result.stats.executed_rle_instructions);
+                    }
+                    count = Some(result.stats.executed_rle_instructions);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn scalar_portal_repeated_page_roundtrips_preserve_neighbours_and_counters() {
     let program = crate::lower_source(
         "cell[256][256] arena;

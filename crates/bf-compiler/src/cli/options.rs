@@ -32,6 +32,7 @@ impl Options {
         let executable = arguments.next().unwrap_or_default();
         let mut unlimited_tape = false;
         let mut left_stack = false;
+        let mut uniform_frames = false;
         let mut stack_cells = 256 * 1024;
         let mut shared_global_pool = true;
         let mut compressed_bf = false;
@@ -103,6 +104,10 @@ impl Options {
                 array_portal = Some(true);
             } else if argument == "--disable-array-portal" {
                 array_portal = Some(false);
+            } else if argument == "--enable-uniform-frames" {
+                uniform_frames = true;
+            } else if argument == "--disable-uniform-frames" {
+                uniform_frames = false;
             } else if argument == "--enable-nibble-transfer" {
                 nibble_transfer = true;
             } else if argument == "--enable-inplace-compare" {
@@ -174,7 +179,7 @@ impl Options {
         }
         if source_paths.is_empty() && cir_input.is_none() {
             return Err(format!(
-                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
+                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
                 executable.to_string_lossy(),
                 executable.to_string_lossy()
             )
@@ -212,6 +217,7 @@ impl Options {
                 || bit_pc.is_some()
                 || array_portal.is_some()
                 || nibble_transfer
+                || uniform_frames
                 || inplace_compare
                 || anchor_bank
                 || !region_emission
@@ -267,6 +273,7 @@ impl Options {
         });
 
         let codegen_options = bf_compiler::AbiCodegenOptions {
+            uniform_frames,
             left_stack,
             stack_cells,
             shared_global_pool,

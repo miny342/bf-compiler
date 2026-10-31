@@ -1481,3 +1481,44 @@ byte-PC／bound accessorも同じpayload生成helperを通し、操作が既知�
 payload→scratch、mailbox→payload、scratch→mailboxの3破壊transferとなる。
 言語構文と公開BFCIR binary opcodeは追加せず、既存のimport経路も従来のload/storeを受け取る。
 [実装・検証・命令コスト](optimize_logs/RUST_PORTAL_EXCHANGE_EVALUATION_20261012.md)。
+
+## 選択式selfhost型uniform frame（2026-10-31）
+
+`--enable-uniform-frames`／`AbiCodegenOptions::uniform_frames`は、通常関数を
+selfhost型のpersistent activationへ置く比較用の実験経路である。既定OFF。
+left stack・bit-PC・共有global poolを選び、static frames・region emission・anchor bankを無効にする。
+前段のCIR最適化・CIR inlineは変更しない。`--stack-kib`、nibble、直接比較は使用できる。
+
+全関数に共通の幅`W`を使う。`M`はscalar guardとflat aggregateを含む最大local幅、
+`O`は共通返値buffer幅、`b`はprivate dispatch codeに必要なbit数である。
+
+```text
+左に成長するstack。各領域のdata offsetは右向き。
+F = B-W: free packet/scratch
+B: head=1 | saved resume[b] | zero | locals[M] | outbox[O]
+            +1..b            b+1    b+2
+
+W = max(b+2+M+O, 96, local access snapshotの必要幅)
+```
+
+scalar slotとaggregateは連続配置し、内部に16-cellごとのflagを挟まない。
+最大幅は256に制限しない。比較scratchはF+1以降、nibble routeはF+17以降、
+local動的accessのsnapshotはF+48以降を一時利用する。常設のroute chunkは持たない。
+snapshot・dispatchのzero landingが隣のlive frameへ侵入しないようWを決める。
+
+gotoはFへnext PCを書く。callはFをchildのsaved resume/headへ変え、childのFへentry PCを書き、
+引数をchild localへ直接搬送する。引数copyのRestoreはfuture saved resumeの先頭bitを借りる。
+returnはcallerの共通outboxへ返値を送り、calleeが所有するlocal・guard・返値bufferだけをclearし、
+saved resume/headを次のdispatch packetとして露出する。未使用paddingを全幅clearしない。
+dispatcherはincoming packetを消費してBへ移動し、古いtreeの括弧をoutgoing packet+17の
+zero windowで閉じる。これはWから独立している。
+
+globalのpage/header/payloadは既存wide portalの16-cell wire配置を維持する。
+wide accessor自体のcall frameにはuniform方式を使うが、resolver内部の座標は通常関数と区別する。
+local動的accessはsnapshot付きの関数内countdown selectorで処理する。大きいlocal配列や
+多数のaccess siteではその展開費用が増えるため、既定への置換ではない。
+
+同一compiler入力でW116・13bitとなり、anchor OFFの既存D16比RLEは通常−47.69%、
+nibble−27.57%、nibble＋直接比較−33.52%。展開BFはそれぞれ＋21.43%、＋13.08%、＋9.39%。
+既存anchor併用版／selfhostにはまだRLE・展開BFで劣る。
+[実装・同一入力比較](optimize_logs/RUST_UNIFORM_FRAME_EVALUATION_20261031.md)。

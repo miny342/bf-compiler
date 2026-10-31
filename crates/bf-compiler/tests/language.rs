@@ -21,3 +21,6 @@ mod left_stack;
 
 #[path = "language/stack_geometry.rs"]
 mod stack_geometry;
+
+#[path = "language/uniform_frames.rs"]
+mod uniform_frames;

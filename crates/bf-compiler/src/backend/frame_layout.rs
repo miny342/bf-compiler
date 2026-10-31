@@ -33,6 +33,7 @@ pub(crate) const GLOBAL_STORAGE_CHUNK_CELLS: usize = 16;
 pub struct AbiConfig {
     chunk_cells: usize,
     check_frame_capacity: bool,
+    uniform_frames: bool,
     bit_pc: bool,
     frontier: bool,
     array_portal: bool,
@@ -49,6 +50,7 @@ impl AbiConfig {
             cells if cells >= PROTOCOL_CELLS && cells < isize::MAX as usize => Ok(Self {
                 chunk_cells,
                 check_frame_capacity: true,
+                uniform_frames: false,
                 bit_pc: false,
                 frontier: false,
                 array_portal: false,
@@ -64,12 +66,28 @@ impl AbiConfig {
     /// Global portal wire geometry is independent of stack allocation units.
     pub(crate) const fn global_storage(mut self) -> Self {
         self.chunk_cells = GLOBAL_STORAGE_CHUNK_CELLS;
+        self.uniform_frames = false;
         self
     }
 
     pub(crate) const fn with_frame_capacity_check(mut self, enabled: bool) -> Self {
         self.check_frame_capacity = enabled;
         self
+    }
+
+    pub(crate) fn with_stack_chunk_cells(mut self, cells: usize) -> Result<Self, FrameLayoutError> {
+        Self::new(cells)?;
+        self.chunk_cells = cells;
+        Ok(self)
+    }
+
+    pub(crate) const fn with_uniform_frames(mut self, enabled: bool) -> Self {
+        self.uniform_frames = enabled;
+        self
+    }
+
+    pub(crate) const fn uniform_frames(self) -> bool {
+        self.uniform_frames
     }
 
     pub const fn chunk_cells(self) -> usize {
@@ -208,6 +226,7 @@ impl Default for AbiConfig {
         Self {
             chunk_cells: DEFAULT_CHUNK_CELLS,
             check_frame_capacity: true,
+            uniform_frames: false,
             bit_pc: false,
             frontier: false,
             array_portal: false,
@@ -297,6 +316,7 @@ impl FunctionScratchLayout {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameLayout {
     config: AbiConfig,
+    uniform: Option<UniformFrame>,
     function_scratch: FunctionScratchLayout,
     value_cells: usize,
     /// Logical data offsets when some scalar slots reserve comparison guards.
@@ -330,6 +350,13 @@ struct FrameAggregateLayout {
     portal_chunks: usize,
     base_chunk: usize,
     chunks: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UniformFrame {
+    data_base: usize,
+    outbox_base: usize,
+    aggregate_bases: BTreeMap<FrameAggregateId, usize>,
 }
 
 impl FrameLayout {
@@ -435,6 +462,7 @@ impl FrameLayout {
 
         let layout = Self {
             config,
+            uniform: None,
             function_scratch: FunctionScratchLayout::Fixed,
             value_cells,
             scalar_offsets: None,
@@ -470,6 +498,67 @@ impl FrameLayout {
 
         debug_assert!(layout.regions_do_not_overlap());
         Ok(layout)
+    }
+
+    pub(crate) fn uniform_local_cells(&self) -> usize {
+        self.reserved_value_cells
+            + self
+                .frame_aggregates
+                .iter()
+                .map(|a| a.descriptor.cells())
+                .sum::<usize>()
+    }
+
+    pub(crate) fn uniform_aggregate_prefix(&self) -> usize {
+        self.return_buffer.map_or(0, |(_, prefix)| prefix)
+    }
+
+    pub(crate) fn uniform_result_cells(&self) -> usize {
+        self.return_buffer
+            .map_or(self.outbox_cells, |(cells, _)| cells)
+    }
+
+    pub(crate) fn make_uniform(&mut self, config: AbiConfig, bits: u8, locals: usize) {
+        let data_base = usize::from(bits) + 2;
+        let mut cursor = data_base + self.reserved_value_cells;
+        let mut aggregate_bases = BTreeMap::new();
+        for a in &self.frame_aggregates {
+            aggregate_bases.insert(a.descriptor.id(), cursor);
+            cursor += a.descriptor.cells();
+        }
+        self.config = config;
+        self.uniform = Some(UniformFrame {
+            data_base,
+            outbox_base: data_base + locals,
+            aggregate_bases,
+        });
+        self.resume_slots.clear();
+        self.context_slots.clear();
+        self.resume_bits = bits;
+        self.frame_chunks = 1;
+        self.context_chunks = 1;
+        self.resume_chunks = 1;
+        self.route_chunks = 0;
+    }
+
+    /// Only cells actually owned by this function need clearing on return.
+    pub(crate) fn uniform_cleanup_offsets(&self) -> BTreeSet<isize> {
+        let mut offsets = BTreeSet::new();
+        for slot in 0..self.value_cells {
+            let value = self.frame_offset(FrameSlot::new(slot));
+            offsets.insert(value);
+            if self.compare_slots.contains(&slot) {
+                offsets.extend(value - 1..=value + 2);
+            }
+        }
+        for a in &self.frame_aggregates {
+            let base = self.uniform.as_ref().unwrap().aggregate_bases[&a.descriptor.id()] as isize;
+            offsets.extend(base..base + a.descriptor.cells() as isize);
+        }
+        let u = self.uniform.as_ref().unwrap();
+        offsets
+            .extend(u.outbox_base as isize..(u.outbox_base + self.uniform_result_cells()) as isize);
+        offsets
     }
 
     /// Put result transport in scalar padding before allocating extra chunks.
@@ -558,6 +647,9 @@ impl FrameLayout {
 
     /// The scalar result lane shares aggregate[0] unless CIR observes both.
     pub(crate) fn scalar_result_offset(&self) -> isize {
+        if let Some(u) = &self.uniform {
+            return u.outbox_base as isize;
+        }
         if self.return_buffer.is_some() {
             self.return_lane_offset(0)
         } else {
@@ -677,6 +769,9 @@ impl FrameLayout {
     }
 
     pub(crate) fn resume_zero_offset(&self) -> isize {
+        if self.uniform.is_some() {
+            return 1 + isize::from(self.resume_bits);
+        }
         if self.config.left_stack() {
             return self.left_resume_data_offset(usize::from(self.resume_bits));
         }
@@ -849,6 +944,9 @@ impl FrameLayout {
         index: usize,
     ) -> Result<Option<(isize, isize)>, FrameLayoutError> {
         let layout = self.aggregate_layout(aggregate)?;
+        if self.uniform.is_some() {
+            return Ok(None);
+        }
         let cells = layout.descriptor.cells();
         if cells == 0
             || cells
@@ -895,6 +993,9 @@ impl FrameLayout {
     }
 
     pub(crate) fn route_offset(&self, index: usize) -> Result<isize, FrameLayoutError> {
+        if self.uniform.is_some() {
+            return Self::route_lane_offset(self.config, 16, index);
+        }
         Self::route_lane_offset(self.config, self.route_cells, index)
     }
 
@@ -907,6 +1008,9 @@ impl FrameLayout {
     ) -> Result<isize, FrameLayoutError> {
         if index >= route_cells {
             return Err(FrameLayoutError::SizeOverflow);
+        }
+        if config.uniform_frames() {
+            return Ok(config.stack_stride() + 17 + index as isize);
         }
         let route_chunks = checked_chunks(route_cells, config)?;
         if config.left_stack() {
@@ -982,6 +1086,10 @@ impl FrameLayout {
             });
         }
 
+        if let Some(u) = &self.uniform {
+            let offset = self.scalar_offsets.as_ref().map_or(index, |xs| xs[index]);
+            return Ok((u.data_base + offset) as isize);
+        }
         if let Some(&data) = self.resume_slots.get(&index) {
             if self.config.left_stack() {
                 return Ok(self.left_resume_data_offset(data));
@@ -1018,6 +1126,9 @@ impl FrameLayout {
         aggregate: FrameAggregateId,
     ) -> Result<isize, FrameLayoutError> {
         let layout = self.aggregate_layout(aggregate)?;
+        if let Some(u) = &self.uniform {
+            return Ok(u.aggregate_bases[&aggregate] as isize - 1);
+        }
         if layout.descriptor.cells() == 0 {
             return Err(FrameLayoutError::ZeroSizedFrameAggregate { aggregate });
         }
@@ -1054,6 +1165,9 @@ impl FrameLayout {
                 index,
                 cells: layout.descriptor.cells(),
             });
+        }
+        if let Some(u) = &self.uniform {
+            return Ok((u.aggregate_bases[&aggregate] + index) as isize);
         }
         Ok(self.aggregate_base_offset(aggregate)?
             + aggregate_element_offset_with_portals(index, layout.config, layout.portal_chunks)?
@@ -1167,6 +1281,11 @@ impl FrameLayout {
 
     /// Callee transport cannot depend on the caller's logical result width.
     pub(crate) fn outbox_transport_offset(&self, index: usize) -> isize {
+        if let Some(u) = &self.uniform {
+            let prefix = self.return_buffer.map_or(0, |(_, prefix)| prefix);
+            return (u.outbox_base + prefix + index) as isize;
+        }
+
         if let Some((_, prefix)) = self.return_buffer {
             return self.return_lane_offset(index + prefix);
         }
@@ -1194,6 +1313,20 @@ impl FrameLayout {
 
     /// Portal fields retain abi_offset; only ordinary instructions use this.
     pub(crate) fn function_scratch_offset(&self, field: AbiField) -> isize {
+        if self.uniform.is_some() {
+            if field == AbiField::Value {
+                return self.scalar_result_offset();
+            }
+            if field == AbiField::Active {
+                return 0;
+            }
+            return self.config.stack_stride()
+                + self
+                    .function_scratch
+                    .packet_cell(field)
+                    .map_or(self.abi_offset(field), |cell| cell as isize);
+        }
+
         self.function_scratch.packet_cell(field).map_or_else(
             || self.abi_offset(field),
             |cell| {
@@ -1217,6 +1350,10 @@ impl FrameLayout {
 
     /// Enumerate the saved-resume chunk first, then all other allocated heads.
     pub(crate) fn allocated_head_offset(&self, chunk: usize) -> isize {
+        if self.uniform.is_some() {
+            return 0;
+        }
+
         if self.config.left_stack() {
             let head = if chunk < self.resume_chunks {
                 self.frame_chunks - chunk

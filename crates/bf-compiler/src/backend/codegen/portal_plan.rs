@@ -130,6 +130,16 @@ pub(super) struct PortalPlan {
 }
 
 impl PortalPlan {
+    pub(super) fn empty() -> Self {
+        Self {
+            accessors: vec![],
+            sites: HashMap::new(),
+            ordered_sites: vec![],
+            routers: vec![],
+            return_globals: vec![],
+            frame_returns: false,
+        }
+    }
     pub(super) fn specialize_bit_accessors(
         &mut self,
         program: &ContinuationProgram,

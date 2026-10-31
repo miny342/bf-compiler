@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn uniform_frames_support_source_and_public_cir() {
+    let root = test_root().with_file_name(format!("uniform-frame-options-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("main.bfc"),
+        "cell f(cell x){return x+1;}void main(){output(f(64));}",
+    )
+    .unwrap();
+    fs::write(root.join("main.cir"), cir_fixture()).unwrap();
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        let mut args = vec![
+            "--enable-uniform-frames",
+            "--stack-kib=4",
+            "--compressed-bf",
+        ];
+        args.extend(input);
+        let result = run_bfc(&root, &args);
+        assert!(result.status.success(), "{:?}", result.stderr);
+        assert_eq!(bf_interpreter::run(&result.stdout, b"").unwrap(), b"A");
+    }
+    let result = run_bfc(&root, &["--run-ir", "--enable-uniform-frames", "main.bfc"]);
+    assert!(!result.status.success());
+}
+
+#[test]
 fn left_stack_options_cover_source_and_public_cir() {
     let root = test_root().with_file_name(format!("left-stack-options-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();

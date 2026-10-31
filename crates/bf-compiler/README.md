@@ -97,6 +97,7 @@ nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。bit
 | `--enable-inplace-compare` | `inplace_compare` | 比較に使うFrameSlotにzero/flagを予約し、ABI Scratchへのoperand搬送を省く。 |
 | `--enable-anchor-bank` | `anchor_bank` | 16 anchorsを使い、stackのglobal往復を272 cells刻みで走査する。 |
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
+| `--enable-uniform-frames` / `--disable-uniform-frames` | `uniform_frames`（既定false） | 実験用selfhost型の一様activation。幅を全関数の最大local・返値幅から決定し、left stack／bit-PC／共有poolを使用する。static frames・region emission・anchor bankは無効になる。nibble・直接比較・stack容量指定は併用可能。 |
 | `--disable-bit-pc` / `--enable-bit-pc` | `bit_pc`（既定true） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。無効化すると従来byte-PCへ戻す。旧`--experimental-bit-pc`は有効化alias。 |
 | `--disable-array-portal` / `--enable-array-portal` | `array_portal`（既定true） | frontier bit-PC上で新版array portalを使う。無効化やbyte-PC選択では従来portalへ戻す。旧`--experimental-array-portal`は有効化alias。 |
 

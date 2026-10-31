@@ -484,7 +484,9 @@ impl<'a> AbiEmitter<'a> {
                         .context_local_field(AbiField::Scratch0)
                     || std::env::var("BFC_EVAL_TRANSIENT_COMPARE").as_deref() == Ok("1"))
             {
-                if self.config.frontier() {
+                if self.config.uniform_frames() {
+                    self.config.stack_stride() + 1
+                } else if self.config.frontier() {
                     1
                 } else {
                     self.config.stride() as isize + 1

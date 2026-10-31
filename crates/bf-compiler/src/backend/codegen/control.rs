@@ -128,6 +128,9 @@ impl<'a> AbiEmitter<'a> {
         &mut self,
         continuation: &Continuation,
     ) -> Result<(), AbiCodegenError> {
+        if self.config.uniform_frames() && self.emit_uniform_local_access(continuation)? {
+            return Ok(());
+        }
         match continuation.terminator() {
             Terminator::Goto { target } => self.set_next_pc(*target)?,
             Terminator::Branch {
@@ -309,7 +312,7 @@ impl<'a> AbiEmitter<'a> {
         let restore = Location::Relative(if self.config.frontier() {
             // Arguments may occupy padding in the consumed caller packet.
             // Borrow the future callee's free packet instead, beyond all params.
-            callee_context_delta + 5
+            callee_context_delta + if self.config.uniform_frames() { 1 } else { 5 }
         } else {
             self.function_scratch_offset(caller, AbiField::Restore)?
         });
@@ -530,6 +533,15 @@ impl<'a> AbiEmitter<'a> {
             );
         }
 
+        if self.config.uniform_frames() {
+            for offset in callee_frame.uniform_cleanup_offsets() {
+                self.clear(offset);
+            }
+            self.move_to(0);
+            self.uniform_exit_packet = true;
+            return Ok(());
+        }
+
         // The bottom head is below the context by every non-context chunk.
         // Clearing data as well as flags establishes the allocation invariant
         // needed by the next activation, including recursive calls.
@@ -570,6 +582,21 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn set_next_pc(&mut self, id: ContinuationId) -> Result<(), AbiCodegenError> {
+        if self.config.uniform_frames() {
+            let head = self.config.stack_stride();
+            // Scratch is drained before publishing the first PC. A Branch
+            // first writes its else PC and then overwrites it on the true arm.
+            if self.bit_pc_packet_zero {
+                self.set_bit_code_to_zero(Location::Relative(head), id);
+                self.move_to(head);
+                self.adjust(1);
+            } else {
+                self.set_bit_code(head, id);
+                self.set(head, 1);
+            }
+            self.move_to(0);
+            return Ok(());
+        }
         if self.config.bit_pc() {
             let packet_zero = self.bit_pc_packet_zero;
             let head = if self.config.frontier() {
@@ -600,6 +627,11 @@ impl<'a> AbiEmitter<'a> {
 
     pub(super) fn set_pc_raw(&mut self, context_base: isize, id: ContinuationId) {
         let config = self.config;
+        if config.uniform_frames() {
+            self.set_bit_code_raw(context_base + config.stack_stride(), id);
+            self.set_raw(context_base + config.stack_stride(), 1);
+            return;
+        }
         if config.bit_pc() {
             let head = context_base
                 + if config.frontier() {
@@ -631,6 +663,14 @@ impl<'a> AbiEmitter<'a> {
         high: AbiField,
         id: ContinuationId,
     ) {
+        if self.config.uniform_frames() && low == AbiField::NextPcLow {
+            let head = context_base + self.config.stack_stride();
+            self.set_bit_code_to_zero(Location::Relative(head), id);
+            self.move_to(head);
+            self.adjust(1);
+            self.move_to(0);
+            return;
+        }
         if self.config.bit_pc() && low == AbiField::NextPcLow {
             self.set_bit_code_to_zero(
                 Location::Relative(
