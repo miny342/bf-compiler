@@ -257,12 +257,31 @@ impl Plan {
                 }
                 *f = f.clone().with_outbox_cells(f.outbox_cells().max(width));
             }
+            // Aggregate CIR advances the original index after writing output.
+            // Private pool indices and other dead local offsets have no observer;
+            // do not manufacture a resume-side carry chain just to discard it.
+            let advance_offset = width > 1
+                && offset
+                    .addresses()
+                    .any(|address| !lifetime.terminal_dead(c.id(), address));
             let offset_test = slots;
-            if width > 1 {
+            if advance_offset {
                 slots += 1;
             }
             let result_scratch = slots;
-            if width > 1 && output.is_some() {
+            // Stage only when restoring a caller outbox would overwrite the
+            // result, or when an overlapping shifted destination needs snapshots.
+            let restores_result = restored.iter().any(|i| {
+                matches!(i,
+                    FrameInstruction::Copy { dst: Address::ArrayElement {
+                        array: AggregateRegion::Outbox, index }, .. } if *index < width)
+            });
+            let overlaps_result = matches!(output, Some(ValueOperand::Aggregate {
+                region: AggregateRegion::Outbox, offset, ..
+            }) if offset > 0 && offset < width);
+            let stage_result =
+                width > 1 && output.is_some() && (restores_result || overlaps_result);
+            if stage_result {
                 slots += width;
             }
             *f = f.clone().with_frame_slots(slots);
@@ -281,7 +300,7 @@ impl Plan {
                 .with_source_spans(source_spans, c.terminator_source()),
             );
             let mut body = Vec::new();
-            if width > 1 && output.is_some() {
+            if stage_result {
                 for i in 0..width {
                     body.push(FrameInstruction::Copy {
                         src: Address::ArrayElement {
@@ -307,8 +326,13 @@ impl Plan {
                     };
                     let src = if width == 1 {
                         Address::AbiValue
-                    } else {
+                    } else if stage_result {
                         Address::Frame(FrameSlot::new(result_scratch + i))
+                    } else {
+                        Address::ArrayElement {
+                            array: AggregateRegion::Outbox,
+                            index: i,
+                        }
                     };
                     body.push(FrameInstruction::Copy { src, dst });
                 }
@@ -316,7 +340,7 @@ impl Plan {
             if width == 1 {
                 body.extend(restored);
             }
-            if width > 1 {
+            if advance_offset {
                 let test = Address::Frame(FrameSlot::new(offset_test));
                 for _ in 1..width {
                     let bank = offset.bank.unwrap();
@@ -399,12 +423,27 @@ impl AbiEmitter<'_> {
         self.uniform_body = self.config.uniform_frames();
         let root = self.static_layout.aggregate_base_head(a.region)?
             - self.config.wide_portal_bias() as usize;
+        // Pool bounds are established before base addition (or assumed by the
+        // explicit unchecked option). Keep page digits produced for transport
+        // instead of repacking and splitting them again at the root. Standalone
+        // portals still validate raw bytes and preserve their return digits.
+        let page_digits = self.nibble_transfer
+            && self.fixed_context.is_none()
+            && self.wide_array.is_some_and(|plan| plan.scan_banks);
         for (n, target) in [LOW, MID, BANK].into_iter().enumerate() {
             let source = self
                 .layout(a.function)?
                 .frame
                 .frame_offset(FrameSlot::new(n));
-            if self.nibble_transfer && self.fixed_context.is_none() {
+            if page_digits && target == MID {
+                self.relative_to_global_digits(
+                    source,
+                    root + PAGE_LOW as usize,
+                    Some(root + PAGE_HIGH as usize),
+                    false,
+                    "abi.portal.wide.index",
+                )?;
+            } else if self.nibble_transfer && self.fixed_context.is_none() {
                 self.relative_to_global_nibbles(
                     source,
                     root + target as usize,
@@ -455,14 +494,18 @@ impl AbiEmitter<'_> {
         } else {
             self.wide_validate(a.cells.saturating_sub(a.width))?;
         }
-        self.emit_consuming_case(VALID, |e| e.wide_resolve(a))?;
-        // Invalid requests leave input lanes; valid ones have drained them.
-        for field in LOW..DATA {
-            self.clear(field);
-        }
-        if a.operation != Operation::Load {
-            for i in 0..a.width {
-                self.clear(DATA + i as isize);
+        self.emit_consuming_case(VALID, |e| e.wide_resolve(a, page_digits))?;
+        // Only standalone portals can reject a request here. Pooled requests
+        // are already valid (checked or assumed); their consuming selector and
+        // payload drain all request lanes, including write/exchange inputs.
+        if !self.wide_array.is_some_and(|plan| plan.scan_banks) {
+            for field in LOW..DATA {
+                self.clear(field);
+            }
+            if a.operation != Operation::Load {
+                for i in 0..a.width {
+                    self.clear(DATA + i as isize);
+                }
             }
         }
         self.move_to(0);
@@ -657,7 +700,7 @@ impl AbiEmitter<'_> {
         )
     }
 
-    fn wide_resolve(&mut self, a: Accessor) -> Result<(), AbiCodegenError> {
+    fn wide_resolve(&mut self, a: Accessor, page_digits: bool) -> Result<(), AbiCodegenError> {
         let scan = self.wide_array.is_some_and(|p| p.scan_banks);
         if !scan {
             self.wide_split(
@@ -667,12 +710,14 @@ impl AbiEmitter<'_> {
                 Some((RETURN_BANK_LOW, RETURN_BANK_HIGH)),
             )?;
         }
-        self.wide_split(
-            MID,
-            PAGE_LOW,
-            PAGE_HIGH,
-            (!scan).then_some((RETURN_PAGE_LOW, RETURN_PAGE_HIGH)),
-        )?;
+        if !page_digits {
+            self.wide_split(
+                MID,
+                PAGE_LOW,
+                PAGE_HIGH,
+                (!scan).then_some((RETURN_PAGE_LOW, RETURN_PAGE_HIGH)),
+            )?;
+        }
         let page = aggregate_page_portal_offset(1, self.config.global_storage())? as isize;
         let bank = page * 256;
         let mut fields = vec![LOW, PAGE_LOW, PAGE_HIGH];

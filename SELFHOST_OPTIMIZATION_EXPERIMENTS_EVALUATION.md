@@ -729,3 +729,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-31: Rust pool範囲検査をbank→page→slotの短絡treeへ変更し、常時valid／zero境界を簡略化。bit判定と合わせてuniform＋nibble＋直接比較895.04→800.16億（−10.60%）、旧D16＋3option849.13→754.30億（−11.17%）。展開BF＋1.185%／＋0.589%、uniform native単発38.69→34.92秒。順序変更はnibble OFFにも適用（1525.68→1422.19億）。5生成物一致・全byte/alias・24bit範囲/不正span/近傍保持・651 tests・clippy/fmt確認、selfhost未変更。評価: optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md。
 
 2026-10-31: Rustの共有pool slice検査を`--disable-pool-bounds-checks`で省略可能にした（既定ON、範囲外は生成BF上のUB）。同一compiler入力はuniform＋nibble＋直接比較800.16→780.82億（−2.417%）、旧D16 3option754.30→735.16億。既定BF3本とOFF時のstage2 3本がbyte一致、source／公開CIR・有効span／alias・native/RLE・653 tests・clippy/fmt確認。selfhost実装は未変更。評価: optimize_logs/RUST_POOL_BOUNDS_FLAG_EVALUATION_20261031.md。
+
+2026-10-31: Rust wide portalでpage nibbleの再構成／再分解、消費済みheader clear、dead offsetの復帰更新、不要な返値snapshotを削減。範囲検査OFFの同一compiler入力はuniform＋nibble＋直接比較780.82→719.23億（−7.888%）、D16 3option735.16→673.27億（−8.419%）RLE。展開BF微減、max pointer不変、stage2 byte一致・654 tests・clippy/fmt、selfhost未変更。評価: optimize_logs/RUST_WIDE_PORTAL_RESUME_EVALUATION_20261031.md。

@@ -41,7 +41,7 @@ fn check_saved_page_constants(compact: bool) {
         accessors: vec![],
         scan_banks: true,
     };
-    for nibble in [false, true] {
+    for (nibble, page_digits) in [(false, false), (true, false), (true, true)] {
         let mut e = AbiEmitter::new(
             &program,
             &layouts,
@@ -77,16 +77,23 @@ fn check_saved_page_constants(compact: bool) {
         };
         for index in indices {
             e.set(LOW, index as u8);
-            e.set(MID, (index >> 8) as u8);
+            if page_digits {
+                e.set(PAGE_LOW, ((index >> 8) & 15) as u8);
+                e.set(PAGE_HIGH, ((index >> 12) & 15) as u8);
+            } else {
+                e.set(MID, (index >> 8) as u8);
+            }
             e.set(BANK, (index >> 16) as u8);
-            e.wide_resolve(a).unwrap();
+            e.wide_resolve(a, page_digits).unwrap();
             e.move_to(DATA + 1);
             e.emit_operation(AnnotatedBfOperation::Output);
             e.clear(DATA + 1);
         }
         for page in 0..cells / 256 {
             let base = aggregate_page_portal_offset(page, config).unwrap() as isize;
-            for field in [RETURN_PAGE_LOW, RETURN_PAGE_HIGH] {
+            // No cleanup between requests: all selector, breadcrumb, marker,
+            // bit scratch and payload input lanes must already be drained.
+            for field in LOW..=DATA + 1 {
                 e.move_to(base + field);
                 e.emit_operation(AnnotatedBfOperation::Output);
             }
@@ -101,7 +108,7 @@ fn check_saved_page_constants(compact: bool) {
         let mut source = Vec::new();
         bf.write_compressed_source(&mut source).unwrap();
         let mut expected = vec![41, 42, 43, 44, 45, 46];
-        expected.resize(expected.len() + cells / 256 * 2, 0);
+        expected.resize(expected.len() + cells / 256 * (DATA + 2 - LOW) as usize, 0);
         if compact {
             expected.resize(expected.len() + config.wide_portal_bias() as usize, 173);
         }
@@ -123,7 +130,10 @@ fn check_saved_page_constants(compact: bool) {
                 },
             )
             .unwrap();
-            assert_eq!(result.output, expected, "nibble={nibble} rle={rle}");
+            assert_eq!(
+                result.output, expected,
+                "nibble={nibble} digits={page_digits} compact={compact} rle={rle}"
+            );
             if let Some(previous) = counts {
                 assert_eq!(previous, result.stats.executed_rle_instructions);
             }
