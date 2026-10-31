@@ -733,3 +733,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-31: Rust wide portalでpage nibbleの再構成／再分解、消費済みheader clear、dead offsetの復帰更新、不要な返値snapshotを削減。範囲検査OFFの同一compiler入力はuniform＋nibble＋直接比較780.82→719.23億（−7.888%）、D16 3option735.16→673.27億（−8.419%）RLE。展開BF微減、max pointer不変、stage2 byte一致・654 tests・clippy/fmt、selfhost未変更。評価: optimize_logs/RUST_WIDE_PORTAL_RESUME_EVALUATION_20261031.md。
 
 2026-10-31: Rust共有poolでdead offsetの更新用resumeと、base加算／carryで変化しない添字byteのprivate snapshotを省略。検査OFFのuniform＋nibble＋直接比較719.23→673.17億（−6.405%）、D16 3option673.27→627.11億（−6.856%）RLE、検査ONでも−6.223%／−6.636%。展開BF微減・max pointer不変・6出力一致、scalar alias／非frame index／page-bank carryを含む656 tests・clippy/fmt確認。right-default BFとselfhost実装は不変。評価: optimize_logs/RUST_POOL_REQUEST_FORWARDING_EVALUATION_20261031.md。
+
+2026-11-01: Rust wide portalの応答を動的callerの共通返値領域へ直接搬送し、空helperのデータ再clearと小poolの未使用上位index引数を省略。検査OFFのuniform＋nibble＋比較673.17→663.86億（−1.383%）、D16 3option627.11→616.35億（−1.716%）RLE、検査ONでも−1.344%／−1.664%。展開BF微減・max pointer不変・12出力一致、閾値／不正上位byte／outbox保存を含む657 tests・clippy/fmt確認。right-default BFとselfhost実装は不変。評価: optimize_logs/RUST_WIDE_PORTAL_DIRECT_RESULT_EVALUATION_20261101.md。

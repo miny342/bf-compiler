@@ -522,6 +522,39 @@ impl<'a> AbiEmitter<'a> {
             }
         }
 
+        self.emit_dynamic_return_cleanup(callee, true)
+    }
+
+    /// A private portal consumed every parameter and its route scratch. Any
+    /// response is already in the suspended caller's ordinary return lanes;
+    /// callee payload cells remain zero. Only heads and resume control need
+    /// cleanup, without a callee result or another value-dependent move.
+    pub(super) fn emit_drained_portal_return(
+        &mut self,
+        callee: FunctionId,
+    ) -> Result<(), AbiCodegenError> {
+        debug_assert!(self.config.frontier());
+        debug_assert!(self.fixed_context.is_none() && !self.has_direct_return(callee));
+        self.with_profile_site("abi", "abi.return", "ABI return", |e| {
+            if !matches!(e.function(callee)?.return_type(), ValueType::Cell)
+                && e.clear_return_scalar(callee)
+            {
+                let frame = &e.layout(callee)?.frame;
+                let caller_delta = -(frame.frame_chunks() as isize * e.config.stack_stride());
+                e.clear(caller_delta + e.common_scalar_result_offset());
+            }
+            e.emit_dynamic_return_cleanup(callee, false)?;
+            e.set_known_return_pc(callee)
+        })
+    }
+
+    fn emit_dynamic_return_cleanup(
+        &mut self,
+        callee: FunctionId,
+        clear_payload: bool,
+    ) -> Result<(), AbiCodegenError> {
+        let callee_frame = self.layout(callee)?.frame.clone();
+        let caller_delta = -(callee_frame.frame_chunks() as isize * self.config.stack_stride());
         if !self.config.bit_pc() && !self.has_direct_return(callee) {
             self.move_value(
                 callee_frame.abi_offset(AbiField::ReturnPcLow),
@@ -534,8 +567,10 @@ impl<'a> AbiEmitter<'a> {
         }
 
         if self.config.uniform_frames() {
-            for offset in callee_frame.uniform_cleanup_offsets() {
-                self.clear(offset);
+            if clear_payload {
+                for offset in callee_frame.uniform_cleanup_offsets() {
+                    self.clear(offset);
+                }
             }
             self.move_to(0);
             self.uniform_exit_packet = true;
@@ -544,11 +579,15 @@ impl<'a> AbiEmitter<'a> {
 
         // The bottom head is below the context by every non-context chunk.
         // Clearing data as well as flags establishes the allocation invariant
-        // needed by the next activation, including recursive calls.
+        // needed by the next activation, including recursive calls. A drained
+        // private portal has already established the zero-data invariant.
         for chunk in 0..callee_frame.frame_chunks() {
             let head = callee_frame.allocated_head_offset(chunk);
             if !(self.config.frontier() && chunk == 0 && !self.has_direct_return(callee)) {
                 self.clear(head);
+            }
+            if !clear_payload {
+                continue;
             }
             for data in 0..self.config.chunk_cells() {
                 if self.config.frontier() && chunk < callee_frame.resume_chunks() {

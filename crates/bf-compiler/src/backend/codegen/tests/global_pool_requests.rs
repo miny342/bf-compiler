@@ -295,3 +295,149 @@ fn scalar_aliases_and_non_frame_indices_keep_wide_cir_valid() {
         }
     }
 }
+
+#[test]
+fn compact_pool_checks_high_bytes_before_omitting_portal_arguments() {
+    let id = |n| ContinuationId::new(n).unwrap();
+    let f = FunctionId::new(0);
+    let g = GlobalId::new(0);
+    let at = |i| Address::Frame(FrameSlot::new(i));
+    let global = |i| Address::ArrayElement {
+        array: AggregateRegion::Global(g),
+        index: i,
+    };
+    for cells in [1, 256, 257, 65536, 65537] {
+        let p = ContinuationProgram::new_with_globals(
+            f,
+            vec![GlobalDescriptor::aggregate(g, cells)],
+            vec![FunctionDescriptor::new(
+                f,
+                vec![],
+                5,
+                ValueType::Void,
+                id(1),
+            )],
+            vec![
+                Continuation::new(
+                    id(1),
+                    f,
+                    vec![
+                        FrameInstruction::Set {
+                            dst: global(0),
+                            value: 41,
+                        },
+                        FrameInstruction::Set {
+                            dst: global(cells - 1),
+                            value: 107,
+                        },
+                    ],
+                    Terminator::Goto { target: id(2) },
+                ),
+                Continuation::new(
+                    id(2),
+                    f,
+                    vec![FrameInstruction::Input { dst: at(4) }],
+                    Terminator::Branch {
+                        condition: at(4),
+                        then_target: id(3),
+                        else_target: id(5),
+                    },
+                ),
+                Continuation::new(
+                    id(3),
+                    f,
+                    (0..3)
+                        .map(|i| FrameInstruction::Input { dst: at(i) })
+                        .chain([FrameInstruction::Set {
+                            dst: at(3),
+                            value: 211,
+                        }])
+                        .collect(),
+                    Terminator::AggregateLoad {
+                        source: AggregateRegion::Global(g),
+                        offset: LogicalOffset::wide(at(0), at(1), at(2)),
+                        destination: ValueOperand::Cell(at(3)),
+                        cells: 1,
+                        return_to: id(4),
+                    },
+                ),
+                Continuation::new(
+                    id(4),
+                    f,
+                    [at(3), global(0), global(cells - 1), at(0), at(1), at(2)]
+                        .into_iter()
+                        .map(|src| FrameInstruction::Output { src })
+                        .collect(),
+                    Terminator::Goto { target: id(2) },
+                ),
+                Continuation::new(id(5), f, vec![], Terminator::Halt),
+            ],
+        )
+        .unwrap();
+        let mut input = Vec::new();
+        let mut expected = Vec::new();
+        for index in [0usize, 255, 256, 65535, 65536, 0xffffff, 0, cells - 1] {
+            let bytes = [index as u8, (index >> 8) as u8, (index >> 16) as u8];
+            input.extend([1, bytes[0], bytes[1], bytes[2]]);
+            let first = if cells == 1 { 107 } else { 41 };
+            let value = if index >= cells {
+                0
+            } else if index == cells - 1 {
+                107
+            } else if index == 0 {
+                first
+            } else {
+                0
+            };
+            expected.extend([value, first, 107, bytes[0], bytes[1], bytes[2]]);
+        }
+        input.push(0);
+        for (uniform_frames, static_frames) in [(true, false), (false, false), (false, true)] {
+            for nibble_transfer in [false, true] {
+                let bf = optimize_bf(
+                    &lower_continuations_with_codegen_options(
+                        &p,
+                        AbiCodegenOptions {
+                            left_stack: true,
+                            uniform_frames,
+                            static_frames,
+                            nibble_transfer,
+                            unlimited_tape: true,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap(),
+                );
+                let mut code = Vec::new();
+                bf.write_compressed_source(&mut code).unwrap();
+                let mut count = None;
+                for rle in [false, true] {
+                    let actual = bf_interpreter::run_with_options(
+                        &code,
+                        &input,
+                        bf_interpreter::RunOptions {
+                            unbounded_tape: true,
+                            collect_stats: true,
+                            disable_clear: rle,
+                            disable_scan: rle,
+                            disable_transfer: rle,
+                            disable_countdown: rle,
+                            disable_remote_transfer: rle,
+                            disable_compare: rle,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        actual.output, expected,
+                        "cells={cells} uniform={uniform_frames} fixed={static_frames} nibble={nibble_transfer} RLE={rle}"
+                    );
+                    if let Some(previous) = count {
+                        assert_eq!(previous, actual.stats.executed_rle_instructions);
+                    }
+                    count = Some(actual.stats.executed_rle_instructions);
+                }
+            }
+        }
+    }
+}

@@ -41,6 +41,19 @@ pub(super) struct Accessor {
     width: usize,
 }
 
+fn index_bytes(cells: usize, pooled: bool) -> usize {
+    // Pooled requests are checked before base addition, or carry an
+    // explicit valid-span precondition. Unused high bytes are therefore
+    // zero; standalone portals still need all bytes to reject bad input.
+    if !pooled || cells > 65536 {
+        3
+    } else if cells > 256 {
+        2
+    } else {
+        1
+    }
+}
+
 pub(super) struct Plan {
     pub program: ContinuationProgram,
     pub accessors: Vec<Accessor>,
@@ -136,7 +149,7 @@ impl Plan {
                 } else {
                     vec![]
                 };
-                let mut parameters = (0..3)
+                let mut parameters = (0..index_bytes(cells, scan_banks))
                     .map(|n| ParameterLocation::Cell(FrameSlot::new(n)))
                     .collect::<Vec<_>>();
                 if has_input {
@@ -207,6 +220,7 @@ impl Plan {
             let resume = allocate_hidden_id(&mut used)?;
             let mut arguments = offset
                 .addresses()
+                .take(index_bytes(a.cells, scan_banks))
                 .map(ValueOperand::Cell)
                 .collect::<Vec<_>>();
             if let Some(source) = input {
@@ -430,7 +444,8 @@ impl AbiEmitter<'_> {
         let page_digits = self.nibble_transfer
             && self.fixed_context.is_none()
             && self.wide_array.is_some_and(|plan| plan.scan_banks);
-        for (n, target) in [LOW, MID, BANK].into_iter().enumerate() {
+        let index_bytes = index_bytes(a.cells, self.wide_array.is_some_and(|plan| plan.scan_banks));
+        for (n, target) in [LOW, MID, BANK].into_iter().take(index_bytes).enumerate() {
             let source = self
                 .layout(a.function)?
                 .frame
@@ -484,6 +499,24 @@ impl AbiEmitter<'_> {
                 }
             }
         }
+        let drained_return = self.config.frontier()
+            && self.fixed_context.is_none()
+            && !self.has_direct_return(a.function);
+        let deliver_to_caller = drained_return && a.operation != Operation::Store;
+        let caller_delta =
+            -(self.layout(a.function)?.frame.frame_chunks() as isize * self.config.stack_stride());
+        if deliver_to_caller {
+            // Input parameters are already consumed. Caller outbox contents
+            // remain live until then (including aliased aggregate inputs).
+            for i in 0..a.width {
+                let offset = if a.width == 1 {
+                    self.common_scalar_result_offset()
+                } else {
+                    self.common_outbox_offset(i)
+                };
+                self.clear(caller_delta + offset);
+            }
+        }
         self.emit_context_to_global(root, self.navigation_context_chunks());
         self.fixed_context = None;
         self.frontier_origin = true;
@@ -530,13 +563,25 @@ impl AbiEmitter<'_> {
         }
         if let Some(value) = value {
             for i in 0..a.width {
-                let destination = self.value_operand_element_location(value, i, a.function)?;
+                let destination = if deliver_to_caller {
+                    Location::Relative(
+                        caller_delta
+                            + if a.width == 1 {
+                                self.common_scalar_result_offset()
+                            } else {
+                                self.common_outbox_offset(i)
+                            },
+                    )
+                } else {
+                    self.value_operand_element_location(value, i, a.function)?
+                };
                 let src = root + DATA as usize + a.width + i;
                 if return_from_root && let Location::Relative(dst) = destination {
                     if i != 0 {
                         self.emit_context_to_global(root, self.navigation_context_chunks());
                     }
-                    // The resolver has finished and LOW..DATA was cleared.
+                    // The resolver drained its header scratch (or invalid
+                    // request cleanup cleared it).
                     // Decompose beside the response, then return directly;
                     // no caller/root round trip or anchor-side byte bridge.
                     self.global_to_relative_nibbles_at(
@@ -553,7 +598,11 @@ impl AbiEmitter<'_> {
         }
         self.uniform_body = self.config.uniform_frames();
         self.move_to(0);
-        self.emit_return(a.function, value)
+        if drained_return {
+            self.emit_drained_portal_return(a.function)
+        } else {
+            self.emit_return(a.function, value)
+        }
     }
 
     fn wide_validate(&mut self, maximum: usize) -> Result<(), AbiCodegenError> {
