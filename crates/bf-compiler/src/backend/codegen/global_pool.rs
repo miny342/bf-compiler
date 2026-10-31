@@ -16,6 +16,7 @@ pub(super) fn lower(
     original: &ContinuationProgram,
     bounds_checks: bool,
 ) -> Result<ContinuationProgram, AbiCodegenError> {
+    let lifetime = lifetime::Plan::new(original);
     let mut globals = original
         .globals()
         .iter()
@@ -127,15 +128,64 @@ pub(super) fn lower(
         touched.insert(c.function());
         let start = scratch[&c.function()];
         let temp = |i| Address::Frame(FrameSlot::new(start + i));
-        let index = [temp(0), temp(1), temp(2)];
-        for (dst, src) in index.into_iter().zip(request.index) {
-            body.push(match src {
-                Some(src) => FrameInstruction::Copy {
-                    src: map_address(src, &slices),
-                    dst,
-                },
-                None => FrameInstruction::Set { dst, value: 0 },
-            });
+        let advance_offset = request.advance > 0
+            && request
+                .index
+                .into_iter()
+                .flatten()
+                .any(|address| !lifetime.terminal_dead(c.id(), address));
+        let mut index = [temp(0), temp(1), temp(2)];
+        // The scalar array CIR permits index==operand; wide CIR requires a
+        // frame-owned offset disjoint from scalar inputs/outputs. Preserve
+        // that invariant even when the call setup could handle the alias.
+        let scalar_operand = match term {
+            Terminator::ArrayLoad { destination, .. }
+            | Terminator::AggregateLoad {
+                destination: ValueOperand::Cell(destination),
+                ..
+            }
+            | Terminator::AggregateExchange { destination, .. } => Some(destination),
+            Terminator::ArrayStore { value, .. }
+            | Terminator::AggregateStore {
+                source: ValueOperand::Cell(value),
+                ..
+            } => Some(value),
+            _ => None,
+        };
+        for (byte, src) in request.index.into_iter().enumerate() {
+            let src = src.map(|src| map_address(src, &slices));
+            // Call setup already snapshots the indices into callee parameters.
+            // Bypass a private snapshot when no pool-base addition (including
+            // carries from lower bytes) can change this byte. A live original
+            // word offset still needs separate storage: the private portal's
+            // resume must not advance it in addition to our own resume.
+            let unchanged = slice.base & ((1usize << ((byte + 1) * 8)) - 1) == 0;
+            if !advance_offset
+                && unchanged
+                && let Some(src) = src
+                && Some(src) != scalar_operand
+                && matches!(
+                    src,
+                    Address::Frame(_)
+                        | Address::ArrayElement {
+                            array: AggregateRegion::Frame(_),
+                            ..
+                        }
+                )
+            {
+                index[byte] = src;
+            } else {
+                body.push(match src {
+                    Some(src) => FrameInstruction::Copy {
+                        src,
+                        dst: index[byte],
+                    },
+                    None => FrameInstruction::Set {
+                        dst: index[byte],
+                        value: 0,
+                    },
+                });
+            }
         }
         // Check the original slice before adding the pool base. Unchecked
         // emission instead assumes that the whole requested span is valid.
@@ -154,12 +204,12 @@ pub(super) fn lower(
         }
         // Preserve the offset mutation specified by aggregate CIR, including
         // destination/offset aliasing: advance the original cells after output.
-        let resume = if request.advance > 0 {
+        let resume = if advance_offset {
             allocate_hidden_id(&mut used)?
         } else {
             request.return_to
         };
-        if request.advance > 0 {
+        if advance_offset {
             let mapped = request.index.map(|a| a.map(|a| map_address(a, &slices)));
             let mut advance = Vec::new();
             for _ in 0..request.advance {
@@ -919,3 +969,7 @@ mod exchange_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/global_pool_requests.rs"]
+mod request_tests;

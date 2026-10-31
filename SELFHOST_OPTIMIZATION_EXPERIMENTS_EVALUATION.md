@@ -731,3 +731,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-31: Rustの共有pool slice検査を`--disable-pool-bounds-checks`で省略可能にした（既定ON、範囲外は生成BF上のUB）。同一compiler入力はuniform＋nibble＋直接比較800.16→780.82億（−2.417%）、旧D16 3option754.30→735.16億。既定BF3本とOFF時のstage2 3本がbyte一致、source／公開CIR・有効span／alias・native/RLE・653 tests・clippy/fmt確認。selfhost実装は未変更。評価: optimize_logs/RUST_POOL_BOUNDS_FLAG_EVALUATION_20261031.md。
 
 2026-10-31: Rust wide portalでpage nibbleの再構成／再分解、消費済みheader clear、dead offsetの復帰更新、不要な返値snapshotを削減。範囲検査OFFの同一compiler入力はuniform＋nibble＋直接比較780.82→719.23億（−7.888%）、D16 3option735.16→673.27億（−8.419%）RLE。展開BF微減、max pointer不変、stage2 byte一致・654 tests・clippy/fmt、selfhost未変更。評価: optimize_logs/RUST_WIDE_PORTAL_RESUME_EVALUATION_20261031.md。
+
+2026-10-31: Rust共有poolでdead offsetの更新用resumeと、base加算／carryで変化しない添字byteのprivate snapshotを省略。検査OFFのuniform＋nibble＋直接比較719.23→673.17億（−6.405%）、D16 3option673.27→627.11億（−6.856%）RLE、検査ONでも−6.223%／−6.636%。展開BF微減・max pointer不変・6出力一致、scalar alias／非frame index／page-bank carryを含む656 tests・clippy/fmt確認。right-default BFとselfhost実装は不変。評価: optimize_logs/RUST_POOL_REQUEST_FORWARDING_EVALUATION_20261031.md。
