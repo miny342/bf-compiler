@@ -354,6 +354,7 @@ fn range_check(
     if bound == 255 && lower.is_none() {
         return None;
     }
+    let last_comparison = lower.is_none();
     let equal = lower.unwrap_or_else(yes);
     let mut body = vec![I::Copy {
         src: index[byte],
@@ -365,6 +366,24 @@ fn range_check(
             then_body: no(),
             else_body: equal,
         });
+    } else if last_comparison && bound <= 31 {
+        // With no stricter lower byte, <=bound is exactly <bound+1.
+        // Keep this for small bounds: a large constant would make Compare
+        // clear a large unary remainder, while nibble's constant-borrow tree
+        // remains useful there. No wrapping or three-way result is needed.
+        body.extend([
+            I::Set {
+                dst: temp(5),
+                value: bound + 1,
+            },
+            I::Compare {
+                left: temp(4),
+                right: temp(5),
+                dst: temp(3),
+                true_value: 1,
+                false_value: 0,
+            },
+        ]);
     } else {
         body.extend([
             I::Set {
