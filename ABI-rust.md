@@ -1526,10 +1526,15 @@ wide accessor自体のcall frameにはuniform方式を使うが、resolver内部
 local動的accessはsnapshot付きの関数内countdown selectorで処理する。大きいlocal配列や
 多数のaccess siteではその展開費用が増えるため、既定への置換ではない。
 
-同一compiler入力でW116・13bitとなり、anchor OFFの既存D16比RLEは通常−47.69%、
+初回実装時の同一compiler入力でW116・13bitとなり、anchor OFFの既存D16比RLEは通常−47.69%、
 nibble−27.57%、nibble＋直接比較−33.52%。展開BFはそれぞれ＋21.43%、＋13.08%、＋9.39%。
-既存anchor併用版／selfhostにはまだRLE・展開BFで劣る。
+この初回測定では既存anchor併用版／selfhostにはRLE・展開BFで劣った。
 [実装・同一入力比較](optimize_logs/RUST_UNIFORM_FRAME_EVALUATION_20261031.md)。
+
+2026-11-01以降、nibble有効時のwide要求では、sourceとroute scratchが256セル以内なら
+sourceで直接countdownし、追加のbyte bridgeを省く。展開を共有するindex／store payloadのhelperだけに適用する。
+通常global copyの32セル判定は維持する。同一入力のuniform＋nibble＋比較は623.23→599.07億RLE、
+展開BF＋1.23%。[調整と従来stackとの比較](optimize_logs/RUST_UNIFORM_STACK_GAP_EVALUATION_20261101.md)。
 
 ### 定数境界のbit tree（2026-10-31）
 

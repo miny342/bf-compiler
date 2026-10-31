@@ -465,13 +465,16 @@ impl AbiEmitter<'_> {
                     Some(root + PAGE_HIGH as usize),
                     false,
                     "abi.portal.wide.index",
+                    true,
                 )?;
             } else if self.nibble_transfer && self.fixed_context.is_none() {
-                self.relative_to_global_nibbles(
+                self.relative_to_global_digits(
                     source,
                     root + target as usize,
+                    None,
                     false,
                     "abi.portal.wide.index",
+                    true,
                 )?;
             } else {
                 self.move_location_to_zero(
@@ -496,11 +499,13 @@ impl AbiEmitter<'_> {
                     && self.fixed_context.is_none()
                     && let Location::Relative(src) = source
                 {
-                    self.relative_to_global_nibbles(
+                    self.relative_to_global_digits(
                         src,
                         root + DATA as usize + i,
+                        None,
                         false,
                         "abi.portal.wide.input",
+                        true,
                     )?;
                 } else {
                     self.move_location_to_zero(source, target);

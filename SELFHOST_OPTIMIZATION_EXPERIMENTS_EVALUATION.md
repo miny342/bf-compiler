@@ -745,3 +745,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-11-01: Rust動的wide portalの返値を既存nibble flag内で8本のbitへ分解し、最大30→8往復へ削減。検査OFFのD16 3option598.88→579.42億（−3.250%）、uniform＋nibble＋比較646.60→623.75億（−3.534%）RLE。展開BF＋0.460%／＋0.433%、frame・scratch幅不変。全256値native/RLE counter・6出力一致・659 tests・clippy/fmt確認、selfhost未変更。評価: optimize_logs/RUST_WIDE_PORTAL_RESPONSE_BITS_EVALUATION_20261101.md。
 
 2026-11-01: Rust動的wide portalのbit応答で、resolverが既に0へ戻した9セルworkspaceの再clearを省略。D16 3option・検査OFF579.42→578.89億RLE（−0.09025%）、4設定すべて52,291,872 RLE／native op削減、展開BF−312文字・scratch/frame幅不変。nibble OFF BF不変、全256値／page-bank後始末を含む659 tests・clippy/fmt・生成物一致を確認。selector再分岐／bit保存copyは不採用、selfhost未変更。評価: optimize_logs/RUST_WIDE_SELECTOR_AND_ZERO_EVALUATION_20261101.md。
+
+2026-11-01: Rust uniform frameのwide portal要求で、256セル以内のsourceから直接countdownしてnibbleを生成し、中間byte bridgeを省略。共有helperのindex／store payloadだけに限定し、通常copyはサイズ優先経路を維持。検査OFFのuniform623.23→599.07億RLE（−3.877%）、展開BF＋1.232%・native op−0.715%、frame/max pointer不変。全byte反復・live index・page/bank境界を含む660 tests／clippy/fmt、D16等5生成BF不変・stage2一致。selfhost未変更。評価: optimize_logs/RUST_UNIFORM_STACK_GAP_EVALUATION_20261101.md。

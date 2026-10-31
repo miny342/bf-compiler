@@ -653,6 +653,7 @@ impl<'a> AbiEmitter<'a> {
                             Some(high),
                             false,
                             "abi.portal.route",
+                            false,
                         );
                     }
                     // Bound both offset bytes: large arenas can make the high

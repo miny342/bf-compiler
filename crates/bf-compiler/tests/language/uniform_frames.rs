@@ -143,6 +143,28 @@ fn uniform_global_bulk_load_and_store_cross_pages() {
 }
 
 #[test]
+fn uniform_wide_requests_preserve_every_byte_and_live_indices() {
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for value in 0..=u8::MAX {
+        let bank = value & 1;
+        let page = value;
+        let slot = value.wrapping_mul(7);
+        let bytes = [value, value.wrapping_add(1), 255 - value];
+        input.extend([1, bank, page, slot]);
+        input.extend(bytes);
+        expected.extend(bytes);
+        expected.extend([bank, page, slot]);
+    }
+    input.push(0);
+    check(
+        "cell[2][256][256] arena;void main(){cell go=input();while(go){cell b=input();cell p=input();cell s=input();cell[3] bytes;bytes[0]=input();bytes[1]=input();bytes[2]=input();store(arena[b][p][s],bytes);bytes[0]=9;bytes[1]=9;bytes[2]=9;load(bytes,arena[b][p][s]);output(bytes[0]);output(bytes[1]);output(bytes[2]);output(b);output(p);output(s);go=input();}}",
+        &input,
+        &expected,
+    );
+}
+
+#[test]
 fn uniform_pooled_bulk_bounds_reject_the_whole_span_and_keep_neighbours() {
     let source = "cell[32][256][256] arena;cell[256] neighbour;void main(){cell go=input();while(go){cell b=input();cell p=input();cell s=input();arena[31][255][255]=91;arena[0][0][0]=92;neighbour[0]=93;cell[3] bytes;bytes[0]=1;bytes[1]=2;bytes[2]=3;store(arena[b][p][s],bytes);load(bytes,arena[b][p][s]);output(bytes[0]);output(bytes[1]);output(bytes[2]);output(b);output(p);output(s);output(arena[31][255][255]);output(arena[0][0][0]);output(neighbour[0]);go=input();}}";
     let mut input = Vec::new();
