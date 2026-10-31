@@ -1541,3 +1541,22 @@ global poolのslice範囲検査もbank→page→slotの順で短絡する。上�
 下位の比較は行わず、上位が一致した場合だけ次のbyteを調べる。常時validの部分木と
 zeroとの比較は生成時に簡略化する。この順序変更はnibble OFFにも適用する。
 pool baseを加える前に要求span全体の範囲を確認し、従来の範囲外read=zero／write無効果を保つ。
+
+### 共有pool範囲検査の選択（2026-10-31）
+
+`--disable-pool-bounds-checks`／`AbiCodegenOptions { pool_bounds_checks: false, .. }`は、
+backendがglobal pool化で追加するsliceの動的範囲検査を省く。
+既定はtrue、`--enable-pool-bounds-checks`で明示的に有効化できる。
+left stack＋共有pool、およびuniformのsource／公開CIR入力で使用する。
+同じoptionを繰り返した場合は最後の指定を使う。
+
+OFFの前提は `logical_offset + requested_cells <= original_region_cells`。
+読み書きのspan全体が元の領域内に収まる必要があり、範囲外は生成BF上の未定義動作となる。
+隣のpool objectを触らない保証やzero-read/no-writeの保証はない。
+添字のsnapshot、pool baseの加算、page/bank跨ぎのcarryとデータ搬送は維持する。
+selectorに必要な分岐・移動を一律除去するflagではない。
+
+これはBF backendのoptionであり、CIRの型・配置検証やCIR VMは従来の検査を使う。
+`--run-ir`への併用指定はerrorとする。自己入力のuniform＋nibble＋直接比較で
+800.16→780.82億RLE（−2.42%）、既定ONのBFは従来とbyte一致。
+[検証・測定](optimize_logs/RUST_POOL_BOUNDS_FLAG_EVALUATION_20261031.md)。

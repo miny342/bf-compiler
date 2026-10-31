@@ -1,6 +1,131 @@
 use super::*;
 
 #[test]
+fn pool_bounds_flags_apply_to_source_and_public_cir_and_can_restore_checks() {
+    let root = test_root().with_file_name(format!("pool-bounds-options-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("main.bfc"),
+        "cell[5] a;void main(){cell i=input();a[i]=65;output(a[i]);}",
+    )
+    .unwrap();
+    use SelfhostCirInstruction as I;
+    let wire = SelfhostCirProgram::new(
+        5,
+        0,
+        vec![SelfhostCirFunction {
+            id: 0,
+            entry: 1,
+            frame_cells: 4,
+            return_type: SelfhostCirReturnType::Void,
+            parameters: vec![],
+        }],
+        vec![SelfhostCirContinuation {
+            id: 1,
+            function: 0,
+            instructions: vec![
+                I::Input { destination: 0 },
+                I::Set {
+                    destination: 1,
+                    value: 65,
+                },
+                I::Set {
+                    destination: 2,
+                    value: 0,
+                },
+                I::Copy {
+                    destination: 3,
+                    source: 0,
+                },
+                I::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Store,
+                    data: 1,
+                    offset_low: 3,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 5,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                I::Copy {
+                    destination: 3,
+                    source: 0,
+                },
+                I::Array {
+                    op: bf_compiler::SelfhostCirArrayOp::Load,
+                    data: 1,
+                    offset_low: 3,
+                    offset_high: 2,
+                    base: 0,
+                    cells: 5,
+                    storage: bf_compiler::SelfhostCirStorage::Global,
+                },
+                I::Output { source: 1 },
+            ],
+            terminator: SelfhostCirTerminator::Halt,
+        }],
+    )
+    .unwrap();
+    fs::write(root.join("main.cir"), wire.encode().unwrap()).unwrap();
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        let mut baseline = None;
+        let mut unchecked = None;
+        for (flags, checked) in [
+            (vec![], true),
+            (vec!["--enable-pool-bounds-checks"], true),
+            (vec!["--disable-pool-bounds-checks"], false),
+            (
+                vec![
+                    "--disable-pool-bounds-checks",
+                    "--enable-pool-bounds-checks",
+                ],
+                true,
+            ),
+            (
+                vec![
+                    "--enable-pool-bounds-checks",
+                    "--disable-pool-bounds-checks",
+                ],
+                false,
+            ),
+        ] {
+            let mut args = vec![
+                "--enable-uniform-frames",
+                "--stack-kib=4",
+                "--compressed-bf",
+            ];
+            args.extend_from_slice(&flags);
+            args.extend_from_slice(&input);
+            let result = run_bfc(&root, &args);
+            assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
+            assert_eq!(bf_interpreter::run(&result.stdout, &[4]).unwrap(), b"A");
+            if !checked {
+                if let Some(unchecked) = &unchecked {
+                    assert_eq!(&result.stdout, unchecked);
+                } else {
+                    unchecked = Some(result.stdout);
+                }
+            } else {
+                assert_eq!(bf_interpreter::run(&result.stdout, &[5]).unwrap(), [0]);
+                if let Some(baseline) = &baseline {
+                    assert_eq!(&result.stdout, baseline);
+                } else {
+                    baseline = Some(result.stdout);
+                }
+            }
+        }
+        assert_ne!(unchecked, baseline);
+    }
+    for flag in [
+        "--disable-pool-bounds-checks",
+        "--enable-pool-bounds-checks",
+    ] {
+        let result = run_bfc(&root, &["--run-ir", flag, "main.bfc"]);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--run-ir cannot be combined"));
+    }
+}
+
+#[test]
 fn uniform_frames_support_source_and_public_cir() {
     let root = test_root().with_file_name(format!("uniform-frame-options-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();

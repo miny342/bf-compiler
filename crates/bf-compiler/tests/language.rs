@@ -24,3 +24,6 @@ mod stack_geometry;
 
 #[path = "language/uniform_frames.rs"]
 mod uniform_frames;
+
+#[path = "language/pool_bounds.rs"]
+mod pool_bounds;

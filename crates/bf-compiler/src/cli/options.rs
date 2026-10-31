@@ -35,6 +35,7 @@ impl Options {
         let mut uniform_frames = false;
         let mut stack_cells = 256 * 1024;
         let mut shared_global_pool = true;
+        let mut pool_bounds_checks = None;
         let mut compressed_bf = false;
         let mut bit_pc = None;
         let mut array_portal = None;
@@ -66,6 +67,10 @@ impl Options {
                 shared_global_pool = false;
             } else if argument == "--enable-global-pool" {
                 shared_global_pool = true;
+            } else if argument == "--disable-pool-bounds-checks" {
+                pool_bounds_checks = Some(false);
+            } else if argument == "--enable-pool-bounds-checks" {
+                pool_bounds_checks = Some(true);
             } else if argument == "--stack-kib"
                 || argument
                     .to_str()
@@ -179,7 +184,7 @@ impl Options {
         }
         if source_paths.is_empty() && cir_input.is_none() {
             return Err(format!(
-                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
+                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--enable-pool-bounds-checks|--disable-pool-bounds-checks] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--enable-pool-bounds-checks|--disable-pool-bounds-checks] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
                 executable.to_string_lossy(),
                 executable.to_string_lossy()
             )
@@ -218,6 +223,7 @@ impl Options {
                 || array_portal.is_some()
                 || nibble_transfer
                 || uniform_frames
+                || pool_bounds_checks.is_some()
                 || inplace_compare
                 || anchor_bank
                 || !region_emission
@@ -277,6 +283,7 @@ impl Options {
             left_stack,
             stack_cells,
             shared_global_pool,
+            pool_bounds_checks: pool_bounds_checks.unwrap_or(true),
             static_frames: static_frames
                 .unwrap_or_else(|| bf_compiler::AbiCodegenOptions::default().static_frames),
             unlimited_tape,

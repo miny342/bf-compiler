@@ -87,6 +87,11 @@ pub struct AbiCodegenOptions {
     /// Share global aggregate storage and bank Scan accessors in left-stack
     /// mode. Disable for comparisons with per-array portals.
     pub shared_global_pool: bool,
+    /// Check the original slice before accessing pooled global aggregates.
+    /// On by default. When false, the whole requested span must be in bounds;
+    /// out-of-bounds pooled accesses have undefined behavior in generated BF.
+    /// This does not change the source/CIR validator or the CIR VM.
+    pub pool_bounds_checks: bool,
     /// Fixed global contexts for closed nonrecursive call graphs that
     /// access globals. Functions reaching recursion keep dynamic activations.
     /// Unrelated activation paths share storage; callers and descendants never
@@ -129,6 +134,7 @@ impl Default for AbiCodegenOptions {
             left_stack: false,
             stack_cells: 256 * 1024,
             shared_global_pool: true,
+            pool_bounds_checks: true,
             static_frames: true,
             region_emission: true,
             unlimited_tape: false,
@@ -354,7 +360,7 @@ fn lower_continuations_annotated_with_plans(
         ));
     }
     let pooled = (options.left_stack && options.shared_global_pool && options.array_portal)
-        .then(|| global_pool::lower(program))
+        .then(|| global_pool::lower(program, options.pool_bounds_checks))
         .transpose()?;
     let program = pooled.as_ref().unwrap_or(program);
     let wide_array = wide_array::Plan::new(program, pooled.is_some())?;

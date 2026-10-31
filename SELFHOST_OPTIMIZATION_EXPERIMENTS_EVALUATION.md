@@ -727,3 +727,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-10-31: Rustの定数右辺SubWithBorrowを、6＋2 bit分解・定数境界tree・差分のbit同時再構成へ変更（既存nibble flag内、動的frontier用）。順序変更前の同一入力でもuniform＋直接比較895.04→855.32億／旧D16＋3option849.13→809.42億RLE、4生成物一致。全byte pair・全入出力alias・native/RLE counter一致、追加常設cellなし、selfhost変更なし。評価: optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md。
 
 2026-10-31: Rust pool範囲検査をbank→page→slotの短絡treeへ変更し、常時valid／zero境界を簡略化。bit判定と合わせてuniform＋nibble＋直接比較895.04→800.16億（−10.60%）、旧D16＋3option849.13→754.30億（−11.17%）。展開BF＋1.185%／＋0.589%、uniform native単発38.69→34.92秒。順序変更はnibble OFFにも適用（1525.68→1422.19億）。5生成物一致・全byte/alias・24bit範囲/不正span/近傍保持・651 tests・clippy/fmt確認、selfhost未変更。評価: optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md。
+
+2026-10-31: Rustの共有pool slice検査を`--disable-pool-bounds-checks`で省略可能にした（既定ON、範囲外は生成BF上のUB）。同一compiler入力はuniform＋nibble＋直接比較800.16→780.82億（−2.417%）、旧D16 3option754.30→735.16億。既定BF3本とOFF時のstage2 3本がbyte一致、source／公開CIR・有効span／alias・native/RLE・653 tests・clippy/fmt確認。selfhost実装は未変更。評価: optimize_logs/RUST_POOL_BOUNDS_FLAG_EVALUATION_20261031.md。

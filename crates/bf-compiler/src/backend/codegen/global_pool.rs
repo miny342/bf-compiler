@@ -14,6 +14,7 @@ struct Slice {
 
 pub(super) fn lower(
     original: &ContinuationProgram,
+    bounds_checks: bool,
 ) -> Result<ContinuationProgram, AbiCodegenError> {
     let mut globals = original
         .globals()
@@ -136,16 +137,16 @@ pub(super) fn lower(
                 None => FrameInstruction::Set { dst, value: 0 },
             });
         }
-        // Reject a slice-local out-of-range request before adding the pool
-        // base, so a bad index can never read/write its neighboring object.
+        // Check the original slice before adding the pool base. Unchecked
+        // emission instead assumes that the whole requested span is valid.
         let maximum = slice.cells.checked_sub(request.width);
-        let check = maximum.and_then(|maximum| {
+        let check = maximum.filter(|_| bounds_checks).and_then(|maximum| {
             range_check(index, request.index.map(|a| a.is_some()), maximum, start, 2)
         });
-        let valid = maximum.is_some() && check.is_none();
+        let valid = !bounds_checks || (maximum.is_some() && check.is_none());
         if let Some(check) = check {
             body.extend(check);
-        } else if maximum.is_none() {
+        } else if bounds_checks && maximum.is_none() {
             body.push(FrameInstruction::Set {
                 dst: temp(3),
                 value: 0,
@@ -779,9 +780,10 @@ mod tests {
           void main(){first=P{a:65,c:70};second=first;cell i=input();a[i]=77;b[i]=88;
             output(f(first,change()));output(second.c);output(a[i]);output(b[i]);}";
         let program = crate::lower_source(source).unwrap();
-        let pooled = lower(&program).unwrap();
+        let pooled = lower(&program, true).unwrap();
+        let unchecked = lower(&program, false).unwrap();
         let mut outputs = Vec::new();
-        for p in [&program, &pooled] {
+        for p in [&program, &pooled, &unchecked] {
             let mut out = Vec::new();
             crate::run_continuations_with_io(
                 p,
@@ -795,11 +797,12 @@ mod tests {
         }
         assert_eq!(outputs[0], b"BFMX");
         assert_eq!(outputs[0], outputs[1]);
+        assert_eq!(outputs[0], outputs[2]);
     }
     #[test]
     fn capacity_above_twenty_four_bits_uses_separate_pools() {
         let source = "cell[256][256][256] a;cell[256][256][256] b;void main(){output(a[0][0][0]);output(b[0][0][0]);}";
-        let p = lower(&crate::lower_source(source).unwrap()).unwrap();
+        let p = lower(&crate::lower_source(source).unwrap(), true).unwrap();
         assert_eq!(p.globals().len(), 2);
         assert!(
             p.globals()
