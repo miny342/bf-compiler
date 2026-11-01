@@ -1,6 +1,195 @@
 use super::*;
 
 #[test]
+fn callee_packet_results_are_consumed_before_repeated_calls_and_dispatch() {
+    use FrameInstruction as I;
+    for shape in 0..3 {
+        let main = FunctionId::new(0);
+        let f = FunctionId::new(1);
+        let at = |i| Address::Frame(FrameSlot::new(i));
+        let program = ContinuationProgram::new(
+            main,
+            vec![
+                FunctionDescriptor::new(main, vec![], 4, ValueType::Void, id(1)),
+                // The returned first slot initially lies outside the resume tail.
+                FunctionDescriptor::new(f, vec![FrameSlot::new(0)], 6, ValueType::Cell, id(6)),
+            ],
+            {
+                let mut continuations = vec![
+                    Continuation::new(
+                        id(1),
+                        main,
+                        vec![I::Input { dst: at(0) }],
+                        Terminator::Branch {
+                            condition: at(0),
+                            then_target: id(4),
+                            else_target: id(5),
+                        },
+                    ),
+                    Continuation::new(
+                        id(4),
+                        main,
+                        vec![I::Input { dst: at(1) }],
+                        Terminator::Call {
+                            callee: f,
+                            arguments: vec![ValueOperand::Cell(at(1))],
+                            return_to: id(2),
+                        },
+                    ),
+                    Continuation::new(
+                        id(2),
+                        main,
+                        vec![
+                            I::Set {
+                                dst: at(2),
+                                value: 0,
+                            },
+                            I::Transfer {
+                                src: Address::AbiValue,
+                                targets: vec![FrameTransferTarget {
+                                    dst: at(2),
+                                    factor: 1,
+                                }],
+                            },
+                            I::Output { src: at(2) },
+                        ],
+                        Terminator::Call {
+                            callee: f,
+                            arguments: vec![ValueOperand::Cell(at(1))],
+                            return_to: id(3),
+                        },
+                    ),
+                    Continuation::new(
+                        id(3),
+                        main,
+                        vec![
+                            I::Copy {
+                                src: Address::AbiValue,
+                                dst: at(2),
+                            },
+                            I::Output { src: at(2) },
+                        ],
+                        Terminator::Goto { target: id(1) },
+                    ),
+                    Continuation::new(id(5), main, vec![], Terminator::Halt),
+                    Continuation::new(
+                        id(6),
+                        f,
+                        vec![I::AddConst {
+                            dst: at(0),
+                            value: 3,
+                        }],
+                        Terminator::Return {
+                            value: Some(ValueOperand::Cell(at(0))),
+                        },
+                    ),
+                ];
+                if shape == 1 {
+                    // Both reachable calls resume at c2: the callee cannot select
+                    // a caller-specific retained-result contract on this edge.
+                    // Branch consumes its guard; keep the input argument in slot 3.
+                    continuations[1] = Continuation::new(
+                        id(4),
+                        main,
+                        vec![
+                            I::Input { dst: at(1) },
+                            I::Copy {
+                                src: at(1),
+                                dst: at(3),
+                            },
+                        ],
+                        Terminator::Branch {
+                            condition: at(3),
+                            then_target: id(7),
+                            else_target: id(8),
+                        },
+                    );
+                    for number in [7, 8] {
+                        continuations.push(Continuation::new(
+                            id(number),
+                            main,
+                            vec![],
+                            Terminator::Call {
+                                callee: f,
+                                arguments: vec![ValueOperand::Cell(at(1))],
+                                return_to: id(2),
+                            },
+                        ));
+                    }
+                } else if shape == 2 {
+                    // A preserving Copy uses packet scratch before the result read.
+                    let c = &continuations[2];
+                    let mut body = vec![I::Copy {
+                        src: at(1),
+                        dst: at(3),
+                    }];
+                    body.extend_from_slice(c.body());
+                    continuations[2] =
+                        Continuation::new(c.id(), c.function(), body, c.terminator().clone());
+                }
+                continuations
+            },
+        )
+        .unwrap();
+        let mut input = Vec::new();
+        let mut expected = Vec::new();
+        for value in 0..=255u8 {
+            input.extend([1, value]);
+            expected.extend([value.wrapping_add(3); 2]);
+        }
+        input.push(0);
+        for width in [16, 24, 32, 64] {
+            let annotated = lower_continuations_annotated_with_options(
+                &program,
+                AbiConfig::new(width).unwrap(),
+                ProfileGranularity::Continuation,
+                AbiCodegenOptions {
+                    left_stack: true,
+                    static_frames: false,
+                    region_emission: false,
+                    unlimited_tape: true,
+                    nibble_transfer: true,
+                    anchor_bank: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let artifact = optimize_annotated_bf(&annotated).profile_artifact(true);
+            assert_eq!(
+                shape == 0,
+                artifact.map.sites.iter().any(|site| {
+                    site.attributes
+                        .get("retained_result_callees")
+                        .is_some_and(|n| n == "1")
+                })
+            );
+            let mut logical_rle = None;
+            for rle_only in [false, true] {
+                let result = bf_interpreter::run_with_options(
+                    artifact.source.as_bytes(),
+                    &input,
+                    bf_interpreter::RunOptions {
+                        unbounded_tape: true,
+                        collect_stats: true,
+                        disable_clear: rle_only,
+                        disable_scan: rle_only,
+                        disable_transfer: rle_only,
+                        disable_countdown: rle_only,
+                        disable_remote_transfer: rle_only,
+                        disable_compare: rle_only,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(result.output, expected, "width={width} RLE-only={rle_only}");
+                let count = result.stats.executed_rle_instructions;
+                assert_eq!(*logical_rle.get_or_insert(count), count);
+            }
+        }
+    }
+}
+
+#[test]
 fn immediate_aggregate_returns_preserve_subranges_snapshots_and_reused_frames() {
     let main = FunctionId::new(0);
     let wrapper = FunctionId::new(1);

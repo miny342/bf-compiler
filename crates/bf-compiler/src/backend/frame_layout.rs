@@ -1151,6 +1151,29 @@ impl FrameLayout {
         self.resume_chunks
     }
 
+    /// Prefer a returned scalar in the saved packet's spare tail. Exchange
+    /// existing scalar homes only: no storage, guards or cleanup extent changes.
+    pub(crate) fn prefer_resume_result(&mut self, slot: FrameSlot) {
+        let slot = slot.index();
+        if self.compare_slots.contains(&slot) || self.resume_slots.contains_key(&slot) {
+            return;
+        }
+        let Some((&other, &data)) = self.resume_slots.iter().find(|(other, data)| {
+            !self.compare_slots.contains(other) && **data < self.config.chunk_cells()
+        }) else {
+            return;
+        };
+        let offsets = self
+            .scalar_offsets
+            .as_mut()
+            .expect("packed frontier scalars");
+        offsets[other] = offsets[slot];
+        offsets[slot] = 0;
+        self.resume_slots.remove(&other);
+        self.resume_slots.insert(slot, data);
+        debug_assert!(self.regions_do_not_overlap());
+    }
+
     pub(crate) fn resume_local_data(&self, data: usize) -> bool {
         self.resume_slots.iter().any(|(slot, &offset)| {
             if self.compare_slots.contains(slot) {
@@ -2656,6 +2679,57 @@ mod tests {
         assert_eq!(layout.abi_offset(AbiField::Scratch3), 16);
         assert_eq!(layout.abi_offset_from_frontier(AbiField::Value), -16);
         assert_eq!(layout.abi_offset_from_frontier(AbiField::Scratch3), -1);
+    }
+
+    #[test]
+    fn returned_scalar_preference_only_exchanges_existing_unguarded_homes() {
+        for data in [16, 24, 32, 64] {
+            for bits in [1, 13, 15, 16] {
+                let config = AbiConfig::new(data)
+                    .unwrap()
+                    .with_bit_pc(true)
+                    .with_frontier(true)
+                    .with_left_stack(true);
+                let mut frame = FrameLayout::with_aggregates(config, 12, &[], 3).unwrap();
+                frame.unify_return_buffer(3, true, 0, 0, false).unwrap();
+                frame
+                    .reserve_compare_slots(&BTreeSet::from([1, 2]))
+                    .unwrap();
+                frame.pack_frontier_locals(bits).unwrap();
+                frame.pack_resume_outbox();
+                let before = frame.clone();
+                frame.prefer_resume_result(FrameSlot::new(0));
+                assert_eq!(frame.frame_chunks(), before.frame_chunks());
+                assert_eq!(
+                    frame.frontier_cleanup_offsets(),
+                    before.frontier_cleanup_offsets()
+                );
+                let homes = |f: &FrameLayout| {
+                    (0..12)
+                        .map(|i| f.frame_offset(FrameSlot::new(i)))
+                        .collect::<BTreeSet<_>>()
+                };
+                assert_eq!(homes(&frame), homes(&before));
+                for i in [1, 2] {
+                    assert_eq!(
+                        frame.truth_guards(FrameSlot::new(i)),
+                        before.truth_guards(FrameSlot::new(i))
+                    );
+                    assert_eq!(
+                        frame.frame_offset(FrameSlot::new(i)),
+                        before.frame_offset(FrameSlot::new(i))
+                    );
+                }
+                for i in 0..3 {
+                    assert_eq!(frame.outbox_offset(i), before.outbox_offset(i));
+                }
+                let once = frame.clone();
+                frame.prefer_resume_result(FrameSlot::new(0));
+                assert_eq!(frame, once);
+                frame.prefer_resume_result(FrameSlot::new(1));
+                assert_eq!(frame, once); // Comparison banks never move individually.
+            }
+        }
     }
 
     #[test]

@@ -183,7 +183,9 @@ fn build_body(
                 effects::instruction(instruction, |e| node.effect(e, f, p));
                 if matches!(
                     instruction,
-                    FrameInstruction::Copy { .. } | FrameInstruction::AggregateCopy { .. }
+                    FrameInstruction::Copy { .. }
+                        | FrameInstruction::AggregateCopy { .. }
+                        | FrameInstruction::Transfer { .. }
                 ) {
                     node.instruction = Some(instruction);
                 }

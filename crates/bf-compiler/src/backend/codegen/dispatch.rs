@@ -638,14 +638,24 @@ impl<'a> AbiEmitter<'a> {
         continuation: &Continuation,
     ) -> Result<(), AbiCodegenError> {
         self.branch_temporary_depth = 0;
-        self.emit_all(
-            &continuation.body()[..self.return_body_length(continuation)],
-            continuation.function(),
-            Some(continuation.body_sources()),
-        )?;
-        self.with_source_span(continuation.terminator_source(), |emitter| {
-            emitter.emit_terminator(continuation)
-        })
+        let previous = self.retained_value;
+        self.retained_value = self
+            .retained_results
+            .resumes
+            .get(&continuation.id())
+            .map(|&offset| (continuation.function(), offset));
+        let result = (|| {
+            self.emit_all(
+                &continuation.body()[..self.return_body_length(continuation)],
+                continuation.function(),
+                Some(continuation.body_sources()),
+            )?;
+            self.with_source_span(continuation.terminator_source(), |emitter| {
+                emitter.emit_terminator(continuation)
+            })
+        })();
+        self.retained_value = previous;
+        result
     }
 
     pub(super) fn clear_branch_on_nonzero(

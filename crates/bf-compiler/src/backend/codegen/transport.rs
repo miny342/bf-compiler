@@ -84,6 +84,12 @@ impl<'a> AbiEmitter<'a> {
         address: Address,
         function: FunctionId,
     ) -> Result<Location, AbiCodegenError> {
+        if address == Address::AbiValue
+            && let Some((owner, offset)) = self.retained_value
+            && owner == function
+        {
+            return Ok(Location::Relative(offset));
+        }
         if let Some(location) = self.borrowed_location(function, address) {
             return Ok(location);
         }

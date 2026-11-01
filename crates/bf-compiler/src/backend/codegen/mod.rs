@@ -42,6 +42,7 @@ mod portal_page;
 mod portal_plan;
 mod provenance;
 mod region_emission;
+mod retained_results;
 mod return_buffer;
 mod selection;
 mod static_frames;
@@ -833,6 +834,25 @@ fn lower_continuations_annotated_with_plans(
     } else {
         (config, planned_storage)
     };
+    // Results may live in the consumed packet tail only for ordinary dynamic
+    // left activations. Fixed/region/uniform and portal wire ABIs stay separate.
+    let retain_callee_results = config.left_stack()
+        && config.frontier()
+        && !config.uniform_frames()
+        && fixed.is_none()
+        && regions.is_none()
+        && std::env::var("BFC_EVAL_CALLEE_RESULTS").as_deref() != Ok("0")
+        && !matches!(
+            std::env::var("BFC_EVAL_DIRECT_BINDINGS").as_deref(),
+            Ok("1" | "2")
+        );
+    if retain_callee_results {
+        for (&function, layout) in &mut layouts {
+            if let Some(slot) = retained_results::preferred_source(program, function) {
+                layout.frame.prefer_resume_result(slot);
+            }
+        }
+    }
     let mut emitter = AbiEmitter::new(
         program,
         &layouts,
@@ -875,9 +895,22 @@ fn lower_continuations_annotated_with_plans(
     emitter.regions = regions.as_ref();
     emitter.fixed = fixed.as_ref();
     emitter.dispatch_encoding = dispatch_encoding;
+    if retain_callee_results && std::env::var("BFC_EVAL_CALLEE_RESULTS").as_deref() != Ok("swap") {
+        emitter.retained_results = retained_results::Plan::new(&emitter);
+    }
     let mut initialization_attributes = fixed
         .as_ref()
         .map_or_else(BTreeMap::new, StaticFramePlan::profile_attributes);
+    if !emitter.retained_results.callees.is_empty() {
+        initialization_attributes.insert(
+            "retained_result_callees".into(),
+            emitter.retained_results.callees.len().to_string(),
+        );
+        initialization_attributes.insert(
+            "retained_result_resumes".into(),
+            emitter.retained_results.resumes.len().to_string(),
+        );
+    }
     if config.uniform_frames() {
         initialization_attributes.insert("uniform_frame_cells".into(), config.stride().to_string());
         initialization_attributes.insert(
@@ -1046,6 +1079,8 @@ struct AbiEmitter<'a> {
     program: &'a ContinuationProgram,
     lifetime: lifetime::Plan<'a>,
     return_buffers: Option<return_buffer::ReturnBufferPlan>,
+    retained_results: retained_results::Plan,
+    retained_value: Option<(FunctionId, isize)>,
     layouts: &'a HashMap<FunctionId, FunctionLayout>,
     static_layout: &'a StaticLayout,
     portal: &'a PortalPlan,
@@ -1127,6 +1162,8 @@ impl<'a> AbiEmitter<'a> {
             program,
             lifetime: lifetime::Plan::new(program),
             return_buffers: None,
+            retained_results: retained_results::Plan::default(),
+            retained_value: None,
             layouts,
             static_layout,
             portal,

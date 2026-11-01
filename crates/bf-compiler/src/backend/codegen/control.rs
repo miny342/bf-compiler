@@ -6,7 +6,7 @@ use super::*;
 /// A copied local result that is returned immediately needs no intermediate
 /// storage. Keep the original body slice so lifetime-plan instruction identities
 /// and source paths remain valid. No calls, writes or control edges are crossed.
-fn immediate_return_source(c: &Continuation) -> Option<(usize, ValueOperand)> {
+pub(super) fn immediate_return_source(c: &Continuation) -> Option<(usize, ValueOperand)> {
     if let Terminator::Return {
         value: Some(ValueOperand::Cell(returned)),
     } = *c.terminator()
@@ -520,7 +520,12 @@ impl<'a> AbiEmitter<'a> {
                 let callee_value = Location::Relative(callee_frame.abi_offset(AbiField::Value));
                 // The callee frame dies here; local results need no restore
                 // or staging through its ABI Value. Globals remain preserved.
-                if matches!(value, Location::Relative(_)) {
+                if self.retained_results.callees.contains_key(&callee) {
+                    debug_assert_eq!(
+                        value,
+                        Location::Relative(self.retained_results.callees[&callee])
+                    );
+                } else if matches!(value, Location::Relative(_)) {
                     self.move_location(value, caller_value);
                 } else if callee_frame.unified_returns() {
                     self.copy_locations(value, caller_value, restore);
@@ -647,6 +652,9 @@ impl<'a> AbiEmitter<'a> {
                     continue; // Leave the resume packet for the next dispatch.
                 }
                 let offset = head + 1 + data as isize;
+                if self.retained_results.callees.get(&callee) == Some(&offset) {
+                    continue;
+                }
                 if owned_data
                     .as_ref()
                     .is_none_or(|owned| owned.contains(&offset))

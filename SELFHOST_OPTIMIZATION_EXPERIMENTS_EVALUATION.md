@@ -761,3 +761,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-11-01: Rust pool loweringの一律8slot scratch予約を、生成body/base加算/offset更新resume/validity branchが実参照する上限へ縮小。arena_cell_readはscalar11→3、常設35→27セルでD32 2→1chunk。以前Anchor位相微増で見送った案を再評価し採用。自己入力D16 562.35→562.12億RLE、D32 551.45→551.11億、D64 547.96→547.71億、uniformも546.88億へ更新。677 tests（workspace676＋追加1）・clippy/fmt・全6出力一致、selfhost未変更。評価: optimize_logs/RUST_ARENA_CELL_FRAME_AUDIT_EVALUATION_20261101.md。
 
 2026-11-01: Rust frontierの隣接比較bankで不変zeroだけを共有（2bank 8→7セル、5bank 20→16セル）、value/flag/PC/head/outboxを保護。自己入力D16 562.12→560.33億RLE（−0.317%）／123.03→122.60MB、D64 547.71→547.21億／171.85→171.13MB、native opも減少。uniformにも同条件で適用し546.73億／215.93MBへ更新。679 tests・clippy/fmt・全6 stage2一致・最終BF再生成一致、selfhost未変更。評価: optimize_logs/RUST_SHARED_COMPARE_ZERO_EVALUATION_20261101.md。
+
+2026-11-01: Rust通常left frontierでcalleeのsaved resume末尾scalar返値をresumeまで残し、caller outbox中継を省略。既存home交換のみでframe/guard/outbox不変、単一返値slot・全caller即消費・単一predecessor限定。自己入力D16 560.33→559.92億RLE（−0.0733%）／122.60→122.57MB、D64 547.21→546.65億／171.13→171.19MB、native op減。全5出力一致、681 tests・clippy/fmt、selfhost未変更。評価: optimize_logs/RUST_CALLEE_RETAINED_RESULT_EVALUATION_20261101.md。
