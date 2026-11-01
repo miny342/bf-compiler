@@ -39,6 +39,18 @@ fn check(source: &str, input: &[u8], expected: &[u8]) -> ContinuationProgram {
 }
 
 #[test]
+fn one_cell_aggregate_uses_the_scalar_portal_call_signature() {
+    check(
+        "cell[256] arena; void main() { cell[1] bytes; \
+         bytes[0] = input(); cell i = input(); store(arena[i], bytes); \
+         output(bytes[0]); bytes[0] = 0; load(bytes, arena[i]); \
+         output(bytes[0]); output(arena[i]); }",
+        &[255, 127],
+        &[255, 255, 255],
+    );
+}
+
+#[test]
 fn memory_intrinsics_lower_three_cells_and_cross_page_without_loading_the_start() {
     let program = check(
         r#"

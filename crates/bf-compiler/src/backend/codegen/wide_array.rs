@@ -224,6 +224,23 @@ impl Plan {
                 .map(ValueOperand::Cell)
                 .collect::<Vec<_>>();
             if let Some(source) = input {
+                // A one-leaf aggregate is a valid public portal input, but
+                // this specialized helper takes a scalar value parameter.
+                let source = if width == 1 {
+                    match source {
+                        ValueOperand::Array(array) => {
+                            ValueOperand::Cell(Address::ArrayElement { array, index: 0 })
+                        }
+                        ValueOperand::Aggregate {
+                            region: array,
+                            offset: index,
+                            ..
+                        } => ValueOperand::Cell(Address::ArrayElement { array, index }),
+                        cell => cell,
+                    }
+                } else {
+                    source
+                };
                 arguments.push(source);
             }
             let mut call_body = c.body().to_vec();
