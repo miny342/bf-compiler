@@ -639,6 +639,12 @@ impl<'a> AbiEmitter<'a> {
     ) -> Result<(), AbiCodegenError> {
         self.branch_temporary_depth = 0;
         let previous = self.retained_value;
+        let previous_outbox = self.retained_outbox.take();
+        self.retained_outbox = self
+            .retained_aggregates
+            .resumes
+            .get(&continuation.id())
+            .map(|offsets| (continuation.function(), offsets.clone()));
         self.retained_value = self
             .retained_results
             .resumes
@@ -655,6 +661,7 @@ impl<'a> AbiEmitter<'a> {
             })
         })();
         self.retained_value = previous;
+        self.retained_outbox = previous_outbox;
         result
     }
 

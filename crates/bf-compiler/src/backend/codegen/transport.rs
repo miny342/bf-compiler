@@ -20,6 +20,12 @@ impl<'a> AbiEmitter<'a> {
                     .aggregate_element_position(global, index)?,
             ),
             AggregateRegion::Outbox => {
+                if let Some((owner, offsets)) = &self.retained_outbox
+                    && *owner == function
+                    && let Some(Some(offset)) = offsets.get(index)
+                {
+                    return Ok(Location::Relative(*offset));
+                }
                 Location::Relative(self.layout(function)?.frame.outbox_offset(index)?)
             }
         })

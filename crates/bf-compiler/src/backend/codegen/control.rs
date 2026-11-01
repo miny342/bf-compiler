@@ -425,7 +425,8 @@ impl<'a> AbiEmitter<'a> {
             }
         }
 
-        // Returned frames are all-zero, so allocation only marks their heads.
+        // Resume drained any retained leaves before reaching this call; the
+        // returned frames are all-zero, so allocation only marks their heads.
         // The first callee head is the caller's current frontier.
         for chunk in 0..callee_frame.frame_chunks() {
             self.set(
@@ -539,13 +540,24 @@ impl<'a> AbiEmitter<'a> {
                     ValueType::Array(cells) | ValueType::Aggregate { cells } => cells,
                     _ => unreachable!("validated aggregate return type"),
                 };
-                self.clear_location(restore);
+                let mut restore_ready = false;
                 for index in 0..cells {
                     let src = self.value_operand_element_location(operand, index, callee)?;
-                    let dst = Location::Relative(caller_delta + self.common_outbox_offset(index));
+                    let retained = self
+                        .retained_aggregates
+                        .callees
+                        .get(&callee)
+                        .and_then(|targets| targets[index]);
+                    let dst = Location::Relative(
+                        retained.unwrap_or_else(|| caller_delta + self.common_outbox_offset(index)),
+                    );
                     if matches!(src, Location::Relative(_)) {
                         self.move_location(src, dst);
                     } else {
+                        if !restore_ready {
+                            self.clear_location(restore);
+                            restore_ready = true;
+                        }
                         self.copy_locations_with_zeroed_restore(src, dst, restore);
                     }
                 }
@@ -653,6 +665,14 @@ impl<'a> AbiEmitter<'a> {
                 }
                 let offset = head + 1 + data as isize;
                 if self.retained_results.callees.get(&callee) == Some(&offset) {
+                    continue;
+                }
+                if self
+                    .retained_aggregates
+                    .callees
+                    .get(&callee)
+                    .is_some_and(|targets| targets.contains(&Some(offset)))
+                {
                     continue;
                 }
                 if owned_data

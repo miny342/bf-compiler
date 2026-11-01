@@ -17,5 +17,6 @@ mod portal_aggregate;
 mod portal_transport;
 mod portals;
 mod regions;
+mod retained_returns;
 mod support;
 mod wide_array;

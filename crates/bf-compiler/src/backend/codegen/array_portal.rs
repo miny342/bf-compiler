@@ -657,6 +657,13 @@ impl Plan {
 }
 
 impl AbiEmitter<'_> {
+    /// Ordinary dispatch polls only these data cells before entering resume.
+    /// Retained callee leaves must not impersonate a pending portal request.
+    pub(super) fn array_idle_guard_offsets(&self) -> [isize; 2] {
+        let bias = self.array_workspace_bias();
+        [bias + PENDING, bias + local::LOCAL_PENDING]
+    }
+
     pub(super) fn array_ingress_offset(&self) -> isize {
         -(((if self.config.left_stack() { 3 } else { 1 }) * self.config.stride()) as isize)
     }

@@ -42,6 +42,7 @@ mod portal_page;
 mod portal_plan;
 mod provenance;
 mod region_emission;
+mod retained_aggregates;
 mod retained_results;
 mod return_buffer;
 mod selection;
@@ -106,6 +107,8 @@ pub struct AbiCodegenOptions {
     pub unlimited_tape: bool,
     /// Bound byte-wise frame/global crossings using nibble counters, or bit
     /// lanes for dynamic wide-portal responses.
+    /// Also permits directly consumed aggregate return leaves in the dynamic
+    /// left ABI; that RLE tradeoff may cost native interpreter time.
     /// Off by default: RemoteTransfer can execute unary loops directly.
     /// This does not change offset decomposition or portal window jumps.
     pub nibble_transfer: bool,
@@ -897,6 +900,12 @@ fn lower_continuations_annotated_with_plans(
     emitter.dispatch_encoding = dispatch_encoding;
     if retain_callee_results && std::env::var("BFC_EVAL_CALLEE_RESULTS").as_deref() != Ok("swap") {
         emitter.retained_results = retained_results::Plan::new(&emitter);
+        let aggregate_mode = std::env::var("BFC_EVAL_CALLEE_AGGREGATES");
+        if aggregate_mode.as_deref() != Ok("0")
+            && (options.nibble_transfer || aggregate_mode.as_deref() == Ok("1"))
+        {
+            emitter.retained_aggregates = retained_aggregates::Plan::new(&emitter);
+        }
     }
     let mut initialization_attributes = fixed
         .as_ref()
@@ -909,6 +918,23 @@ fn lower_continuations_annotated_with_plans(
         initialization_attributes.insert(
             "retained_result_resumes".into(),
             emitter.retained_results.resumes.len().to_string(),
+        );
+    }
+    if !emitter.retained_aggregates.callees.is_empty() {
+        initialization_attributes.insert(
+            "retained_aggregate_callees".into(),
+            emitter.retained_aggregates.callees.len().to_string(),
+        );
+        initialization_attributes.insert(
+            "retained_aggregate_leaves".into(),
+            emitter
+                .retained_aggregates
+                .callees
+                .values()
+                .flatten()
+                .filter(|v| v.is_some())
+                .count()
+                .to_string(),
         );
     }
     if config.uniform_frames() {
@@ -1081,6 +1107,8 @@ struct AbiEmitter<'a> {
     return_buffers: Option<return_buffer::ReturnBufferPlan>,
     retained_results: retained_results::Plan,
     retained_value: Option<(FunctionId, isize)>,
+    retained_aggregates: retained_aggregates::Plan,
+    retained_outbox: Option<(FunctionId, Vec<Option<isize>>)>,
     layouts: &'a HashMap<FunctionId, FunctionLayout>,
     static_layout: &'a StaticLayout,
     portal: &'a PortalPlan,
@@ -1164,6 +1192,8 @@ impl<'a> AbiEmitter<'a> {
             return_buffers: None,
             retained_results: retained_results::Plan::default(),
             retained_value: None,
+            retained_aggregates: retained_aggregates::Plan::default(),
+            retained_outbox: None,
             layouts,
             static_layout,
             portal,

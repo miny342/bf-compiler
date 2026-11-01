@@ -8,7 +8,7 @@
 use super::*;
 
 const LOCAL_ID: isize = RETURN_LOW;
-const LOCAL_PENDING: isize = RETURN_HIGH;
+pub(super) const LOCAL_PENDING: isize = RETURN_HIGH;
 const LOCAL_ID_HIGH: isize = 48;
 
 #[derive(Clone, Copy)]

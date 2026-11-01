@@ -388,6 +388,16 @@ fn immediate_aggregate_returns_preserve_subranges_snapshots_and_reused_frames() 
                 static_frames: false,
                 ..Default::default()
             },
+            AbiCodegenOptions {
+                left_stack: true,
+                static_frames: false,
+                region_emission: false,
+                unlimited_tape: true,
+                nibble_transfer: true,
+                inplace_compare: true,
+                anchor_bank: true,
+                ..Default::default()
+            },
         ] {
             let bf = lower_continuations_with_codegen_options(&program, options).unwrap();
             let mut compressed = Vec::new();
@@ -399,6 +409,7 @@ fn immediate_aggregate_returns_preserve_subranges_snapshots_and_reused_frames() 
                     &compressed,
                     &input,
                     bf_interpreter::RunOptions {
+                        unbounded_tape: options.left_stack,
                         disable_clear: disabled,
                         disable_scan: disabled,
                         disable_transfer: disabled,
