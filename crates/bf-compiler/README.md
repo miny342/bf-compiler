@@ -132,7 +132,9 @@ cargo run --release -p bf-compiler -- \
 Anchor16とnibbleは`--cir-input`でも有効である。固定global contextも両入力経路で既定有効で、Anchor16と併用できる。
 これらのoptionはCIR出力・inline判断を変更せず、BFを生成する際だけ使う。
 通常frontier frameの静的local aggregateはresume余白とscalar/outbox領域へ詰め、
-動的local portalとaccessor内部bufferは整列を維持する。left stackのpooled経路では
+1pageのlocal scalar selectorも各caseでfieldの実配置を使う。複数page／legacy bulk portalと
+accessor内部bufferは整列を維持する。left stackの小activationでは右詰めoutboxもresume余白へ共有する。
+left stackのpooled経路では
 nibble scratchをconsume済みPC packetへ置き、専用route chunkを省く。
 scalar/outbox末尾の既知zero paddingもreturn時のclear対象に含めない。
 論理RLE op数の削減を目的とし、全最適化ONのinterpreterの実時間では遅くなる場合もある。

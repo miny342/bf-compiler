@@ -84,6 +84,15 @@ fn check_with_portal(source: &str, input: &[u8], expected: &[u8], array_portal: 
 }
 
 #[test]
+fn packed_single_page_local_arrays_work_in_fixed_and_dynamic_contexts() {
+    check(
+        "cell g;void f(cell i){cell marker=9;cell[7] a;a[i]=255;g+=1;output(a[i]);output(marker);output(g);}void main(){g=3;f(6);f(0);}",
+        &[],
+        &[255, 9, 4, 255, 9, 5],
+    );
+}
+
+#[test]
 fn left_stack_rejects_byte_pc_and_insufficient_reservation() {
     let program = lower_source_with_options("void main(){output(65);}", Default::default())
         .unwrap()

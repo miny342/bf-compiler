@@ -108,6 +108,35 @@ fn packed_fields_survive_recursive_calls_truth_tests_and_aggregate_returns() {
 }
 
 #[test]
+fn shared_resume_outboxes_preserve_live_arguments_and_mixed_result_widths() {
+    check(
+        "struct W{cell[33] a;}W wide(cell x){W w;w.a[0]=x;w.a[16]=x+1;w.a[32]=x+2;return w;}cell small(cell x){return x+3;}void main(){cell x=input();W a=wide(x);output(a.a[0]);output(a.a[16]);output(a.a[32]);output(small(x));W b=wide(x+7);output(a.a[0]);output(a.a[32]);output(b.a[0]);output(b.a[16]);output(b.a[32]);output(x);}",
+        &[251],
+        &[251, 252, 253, 254, 251, 253, 2, 3, 4, 251],
+    );
+}
+
+#[test]
+fn packed_local_selectors_keep_neighbouring_values_across_calls() {
+    check(
+        "cell f(cell n){cell left=37;cell[3] a;cell[7] b;cell right=251;cell i=input();cell j=input();a[i]=255;b[j]=128;if(n){output(f(n-1));}output(a[i]);output(b[j]);output(left);output(right);return a[i]+b[j];}void main(){output(f(2));}",
+        &[2, 6, 1, 5, 0, 0],
+        &[
+            255, 128, 37, 251, 127, 255, 128, 37, 251, 127, 255, 128, 37, 251, 127,
+        ],
+    );
+}
+
+#[test]
+fn single_page_selectors_follow_split_fields_and_clear_reused_arrays() {
+    check(
+        "void f(cell i){cell marker=37;cell[123] a;a[i]=255;output(a[i]);output(a[0]);output(a[122]);output(marker);}void main(){f(input());f(input());f(input());}",
+        &[0, 17, 122],
+        &[255, 255, 0, 37, 255, 0, 0, 37, 255, 0, 255, 37],
+    );
+}
+
+#[test]
 fn wide_stack_chunks_preserve_aggregate_arguments_results_and_local_fallback() {
     check(
         "struct P{cell a;cell b;cell c;}P f(P p){p.b+=1;return p;}void main(){P[17] local;cell i=input();local[i]=P{a:127,b:255,c:1};P p=f(local[i]);output(p.a);output(p.b);output(p.c);output(local[i].b);}",

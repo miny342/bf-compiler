@@ -1473,7 +1473,7 @@ byte-PCは明示選択の互換経路として保持する。selfhost BF backend
 通常frontier frameでも、静的アクセスだけのlocal aggregateは個別chunkへ切り上げず、
 resume bits＋zero＋scalarの後ろの空きdata lanes、次にscalar/outboxの共通領域へfieldを配置する。
 fieldごとの位置はコンパイル時に確定し、allocation headをデータには使わない。
-動的添え字やbulk load/store/exchangeでportalへ渡すlocal領域と、accessorのwire bufferは
+複数pageの動的local領域、legacy bulk load/storeの領域、accessorのwire bufferは
 従来の整列配置を維持する。aggregateは物理的な連続領域とは限らなくなる。
 直接比較optionの非破壊predicateが使う小aggregateには、payloadと等距離のflag/zeroを明示的に確保し、
 三つのbankが一つのdata chunk内に収まるよう配置する。
@@ -1485,6 +1485,16 @@ dispatchを跨ぐoffset/value/resume情報を使う旧global portalは従来rout
 returnではscalar/outboxの未使用末尾paddingをclearしない。aligned aggregate内部のpaddingは
 selectorやmarkerに使えるため従来どおりcleanupする。uniformの選択・既定chunk幅16は変更しない。
 [実装・測定](optimize_logs/RUST_FRAME_PACKING_EVALUATION_20261101.md)。
+
+同日の追加変更で、1page（256セル以内）のlocal scalar accessorもcountdown各caseから
+fieldの実配置へ直接移動する。virtual baseのセルを読んだり書いたりしないため、
+payloadをresume余白とscalar領域へ分散配置できる。専用chunkを減らせる場合だけ適用し、
+Scanでpageを探す複数page経路とlegacy headerは整列を維持する。
+またleft stackでresumeが1chunk、route／aligned aggregate／残余scalar領域がなく、
+resume bits＋zero＋local/guard＋返値が一つのdata領域へ収まる場合、右詰めoutboxも同じchunkへ置く。
+outboxのframe原点からのoffsetは変えず、専用outbox chunkだけを省く。
+共有した返値laneもresume localと同様にreturn cleanupへ含める。
+[outbox共有・local selector配置の評価](optimize_logs/RUST_RESUME_OUTBOX_AND_LOCAL_ARRAY_PACKING_EVALUATION_20261101.md)。
 
 ### portal exchangeと共有操作selector（2026-10-12）
 

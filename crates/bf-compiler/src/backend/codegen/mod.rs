@@ -3,7 +3,7 @@
 //! Planning, dispatch, instructions, calls, portals, transport, and provenance
 //! live in child modules. Each emitter keeps a single pointer/context state.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 
@@ -721,6 +721,8 @@ fn lower_continuations_annotated_with_plans(
         let packing = std::env::var("BFC_EVAL_RESUME_LOCALS").unwrap_or_else(|_| "header".into());
         if config.frontier() && !options.uniform_frames {
             let mut dynamic = crate::backend::layout_plan::local_portal_regions(program);
+            let mut indexed_arrays =
+                HashMap::<FunctionId, BTreeSet<crate::FrameAggregateId>>::new();
             let predicates = if options.inplace_compare {
                 crate::backend::layout_plan::aggregate_truth_regions(program)
             } else {
@@ -732,6 +734,12 @@ fn lower_continuations_annotated_with_plans(
                         (accessor.owner, accessor.region)
                     {
                         dynamic.entry(owner).or_default().insert(aggregate);
+                        // A single-page countdown addresses fields statically
+                        // and never touches its virtual base head. Multi-page
+                        // scans and legacy headers retain aligned geometry.
+                        if accessor.width == 1 && accessor.cells <= 256 {
+                            indexed_arrays.entry(owner).or_default().insert(aggregate);
+                        }
                     }
                 }
             }
@@ -745,10 +753,12 @@ fn lower_continuations_annotated_with_plans(
                     .as_ref()
                     .is_some_and(|plan| plan.accessors.iter().any(|a| a.function == *function))
                 {
-                    layout.frame.pack_static_aggregates(
+                    layout.frame.pack_frame_aggregates(
                         dynamic.get(function).unwrap_or(&Default::default()),
                         predicates.get(function).unwrap_or(&Default::default()),
+                        indexed_arrays.get(function).unwrap_or(&Default::default()),
                     )?;
+                    layout.frame.pack_resume_outbox();
                 }
             }
             (portal, fixed, planned_storage) = make_plans(false, &layouts)?;

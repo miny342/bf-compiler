@@ -1,5 +1,7 @@
 //! Local scalar portals borrow the helper's free packet window. Array payload
-//! chunks carry no request/PC workspace in the suspended owner's activation.
+//! data carry no request/PC workspace in the suspended owner's activation.
+//! Single-page countdown cases use per-field offsets and may share the owner's
+//! resume/scalar storage. Multi-page payloads retain aligned chunks for scans.
 //! For multiple pages two temporarily zero allocation heads delimit navigation:
 //! a guide before the array and the selected payload page. No dispatcher,
 //! global navigation or nested call runs while these heads are borrowed.
@@ -16,6 +18,8 @@ struct Geometry {
     guide: isize,
     cells: usize,
     exchange: bool,
+    owner: FunctionId,
+    aggregate: crate::FrameAggregateId,
 }
 
 impl AbiEmitter<'_> {
@@ -156,6 +160,8 @@ impl AbiEmitter<'_> {
                 - self.config.stride() as isize,
             cells: a.cells,
             exchange: a.exchange,
+            owner: a.owner.unwrap(),
+            aggregate,
         })
     }
 
@@ -312,7 +318,17 @@ impl AbiEmitter<'_> {
         geometry: Geometry,
         index: usize,
     ) -> Result<(), AbiCodegenError> {
-        let target = self.config.logical_offset_from_head(index) as isize;
+        let target = if geometry.cells <= 256 {
+            // The countdown case knows its index. Static field positions may
+            // span resume padding and scalar chunks; no runtime cursor or
+            // actual allocation head is required for this single-page path.
+            let frame = &self.layout(geometry.owner)?.frame;
+            frame.aggregate_element_offset(geometry.aggregate, index)?
+                - frame.aggregate_element_offset(geometry.aggregate, 0)?
+                + 1
+        } else {
+            self.config.logical_offset_from_head(index) as isize
+        };
         self.emit_consuming_case(READ, |e| {
             e.array_local_to_page(geometry);
             e.move_to(target);
