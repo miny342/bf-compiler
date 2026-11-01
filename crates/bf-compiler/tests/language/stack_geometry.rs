@@ -90,6 +90,24 @@ fn wide_stack_chunks_keep_local_and_global_portal_geometry_separate() {
 }
 
 #[test]
+fn partial_chunks_at_page_boundaries_do_not_overlap_following_local_regions() {
+    check(
+        "struct P{cell a;cell b;cell c;}void main(){cell[2][256] local;P p=P{a:7,b:8,c:9};cell page=input();cell slot=input();local[page][slot]=255;output(local[page][slot]);output(p.a);output(p.b);output(p.c);}",
+        &[1, 255],
+        &[255, 7, 8, 9],
+    );
+}
+
+#[test]
+fn packed_fields_survive_recursive_calls_truth_tests_and_aggregate_returns() {
+    check(
+        "struct P{cell a;cell b;cell c;}P f(P p,cell n){P q=p;if(n){q=f(q,n-1);}q.a+=1;if(q.b){q.c+=1;}return q;}void main(){P a=P{a:250,b:255,c:1};P b=f(a,3);output(a.a);output(a.b);output(a.c);output(b.a);output(b.b);output(b.c);}",
+        &[],
+        &[250, 255, 1, 254, 255, 5],
+    );
+}
+
+#[test]
 fn wide_stack_chunks_preserve_aggregate_arguments_results_and_local_fallback() {
     check(
         "struct P{cell a;cell b;cell c;}P f(P p){p.b+=1;return p;}void main(){P[17] local;cell i=input();local[i]=P{a:127,b:255,c:1};P p=f(local[i]);output(p.a);output(p.b);output(p.c);output(local[i].b);}",

@@ -147,7 +147,9 @@ impl AbiEmitter<'_> {
             last: displacement
                 + frame.aggregate_element_offset(
                     aggregate,
-                    (a.cells - 1) / self.config.chunk_cells() * self.config.chunk_cells(),
+                    (a.cells - 1) / 256 * 256
+                        + ((a.cells - 1) % 256) / self.config.chunk_cells()
+                            * self.config.chunk_cells(),
                 )?
                 - 1,
             guide: displacement + frame.aggregate_base_offset(aggregate)?

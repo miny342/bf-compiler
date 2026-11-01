@@ -357,6 +357,59 @@ fn collect_truth_slots(body: &[FrameInstruction], slots: &mut BTreeSet<usize>) {
     }
 }
 
+/// Static aggregate predicates can retain their cheap non-destructive test
+/// while moving the payload out of its dedicated, rounded allocation chunk.
+pub(crate) fn aggregate_truth_regions(
+    program: &ContinuationProgram,
+) -> HashMap<FunctionId, BTreeSet<crate::FrameAggregateId>> {
+    fn collect(body: &[FrameInstruction], regions: &mut BTreeSet<crate::FrameAggregateId>) {
+        for (i, instruction) in body.iter().enumerate() {
+            if let FrameInstruction::Copy {
+                src:
+                    Address::ArrayElement {
+                        array: AggregateRegion::Frame(source),
+                        ..
+                    },
+                dst: Address::Frame(destination),
+            } = instruction
+            {
+                let next = if matches!(body.get(i + 1), Some(FrameInstruction::AddConst { dst, value })
+                    if *dst == Address::Frame(*destination) && *value != 0)
+                {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                if matches!(body.get(next), Some(FrameInstruction::Branch { condition, .. })
+                    if *condition == Address::Frame(*destination))
+                {
+                    regions.insert(*source);
+                }
+            }
+            match instruction {
+                FrameInstruction::Loop { body, .. } => collect(body, regions),
+                FrameInstruction::Branch {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    collect(then_body, regions);
+                    collect(else_body, regions);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut regions = HashMap::new();
+    for continuation in program.continuations() {
+        collect(
+            continuation.body(),
+            regions.entry(continuation.function()).or_default(),
+        );
+    }
+    regions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

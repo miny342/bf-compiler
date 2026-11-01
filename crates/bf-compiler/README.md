@@ -131,6 +131,10 @@ cargo run --release -p bf-compiler -- \
 公開CIRはflat frameを連続aggregateとして保つため、直接比較は従来方式へ戻す。
 Anchor16とnibbleは`--cir-input`でも有効である。固定global contextも両入力経路で既定有効で、Anchor16と併用できる。
 これらのoptionはCIR出力・inline判断を変更せず、BFを生成する際だけ使う。
+通常frontier frameの静的local aggregateはresume余白とscalar/outbox領域へ詰め、
+動的local portalとaccessor内部bufferは整列を維持する。left stackのpooled経路では
+nibble scratchをconsume済みPC packetへ置き、専用route chunkを省く。
+scalar/outbox末尾の既知zero paddingもreturn時のclear対象に含めない。
 論理RLE op数の削減を目的とし、全最適化ONのinterpreterの実時間では遅くなる場合もある。
 配置とfallbackの詳細は[Rust ABI](../../ABI-rust.md#選択式の直接比較とanchor16)を参照。
 

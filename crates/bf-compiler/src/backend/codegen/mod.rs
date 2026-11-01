@@ -379,6 +379,14 @@ fn lower_continuations_annotated_with_plans(
         })
         .transpose()?;
     let program = array_portal.as_ref().map_or(program, |p| &p.program);
+    // Old global portals retain route metadata across dispatch. Pooled paths
+    // use only decomposition scratch, which fits in the consumed PC packet.
+    let config = config.with_transient_route(
+        config.frontier()
+            && options.left_stack
+            && !options.uniform_frames
+            && !crate::backend::layout_plan::has_global_portal(program),
+    );
     let config = config.with_array_portal(
         array_portal
             .as_ref()
@@ -712,10 +720,36 @@ fn lower_continuations_annotated_with_plans(
         // remaining lanes. The older context layout remains an ablation.
         let packing = std::env::var("BFC_EVAL_RESUME_LOCALS").unwrap_or_else(|_| "header".into());
         if config.frontier() && !options.uniform_frames {
-            for layout in layouts.values_mut() {
+            let mut dynamic = crate::backend::layout_plan::local_portal_regions(program);
+            let predicates = if options.inplace_compare {
+                crate::backend::layout_plan::aggregate_truth_regions(program)
+            } else {
+                Default::default()
+            };
+            if let Some(plan) = &array_portal {
+                for accessor in &plan.accessors {
+                    if let (Some(owner), AggregateRegion::Frame(aggregate)) =
+                        (accessor.owner, accessor.region)
+                    {
+                        dynamic.entry(owner).or_default().insert(aggregate);
+                    }
+                }
+            }
+            for (function, layout) in &mut layouts {
                 layout
                     .frame
                     .pack_frontier_locals(dispatch_encoding.bit_width)?;
+                // Accessor aggregates are physical wire packets, including
+                // markers in their padding. Ordinary static fields are not.
+                if !array_portal
+                    .as_ref()
+                    .is_some_and(|plan| plan.accessors.iter().any(|a| a.function == *function))
+                {
+                    layout.frame.pack_static_aggregates(
+                        dynamic.get(function).unwrap_or(&Default::default()),
+                        predicates.get(function).unwrap_or(&Default::default()),
+                    )?;
+                }
             }
             (portal, fixed, planned_storage) = make_plans(false, &layouts)?;
             let mut encoding = DispatchEncoding::with_fixed_frames(

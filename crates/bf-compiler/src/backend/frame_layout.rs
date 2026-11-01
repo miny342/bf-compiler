@@ -1,10 +1,9 @@
 //! Physical layout of scalar activation frames for the continuation ABI.
 //!
 //! A frame is made from chunks containing one allocation flag followed by
-//! `chunk_cells` data cells. Aligned aggregate regions occupy the low-address
-//! end; scalar value slots are kept next to the optional aggregate-return
-//! outbox and ABI context so large aggregates do not make ordinary scalar
-//! operations expensive.
+//! `chunk_cells` data cells. Static aggregate fields can share resume padding
+//! and scalar/result chunks. Dynamically indexed regions retain aligned portal
+//! geometry so their selectors do not depend on scalar allocation.
 
 use crate::cir::ir::{
     FrameAggregateDescriptor, FrameAggregateId, FrameArrayDescriptor, FrameArrayId, FrameSlot,
@@ -41,6 +40,7 @@ pub struct AbiConfig {
     array_portal_root_cells: usize,
     wide_portal_header: bool,
     left_stack: bool,
+    transient_route: bool,
 }
 
 impl AbiConfig {
@@ -58,6 +58,7 @@ impl AbiConfig {
                 array_portal_root_cells: 0,
                 wide_portal_header: false,
                 left_stack: false,
+                transient_route: false,
             }),
             _ => Err(FrameLayoutError::UnsupportedChunkCells { chunk_cells }),
         }
@@ -106,6 +107,11 @@ impl AbiConfig {
 
     pub(crate) const fn left_stack(self) -> bool {
         self.left_stack
+    }
+
+    pub(crate) const fn with_transient_route(mut self, enabled: bool) -> Self {
+        self.transient_route = enabled;
+        self
     }
 
     /// Direction in which a new activation/PC packet is allocated. Payload
@@ -234,6 +240,7 @@ impl Default for AbiConfig {
             array_portal_root_cells: 0,
             wide_portal_header: false,
             left_stack: false,
+            transient_route: false,
         }
     }
 }
@@ -334,6 +341,8 @@ pub struct FrameLayout {
     route_cells: usize,
     value_chunks: usize,
     frame_aggregates: Vec<FrameAggregateLayout>,
+    /// Static fields fill spare resume lanes, then share scalar/result chunks.
+    packed_aggregates: BTreeMap<FrameAggregateId, PackedAggregateLayout>,
     aggregate_chunks: usize,
     outbox_chunks: usize,
     route_chunks: usize,
@@ -357,6 +366,14 @@ struct UniformFrame {
     data_base: usize,
     outbox_base: usize,
     aggregate_bases: BTreeMap<FrameAggregateId, usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PackedAggregateLayout {
+    resume_start: usize,
+    resume_cells: usize,
+    local_start: usize,
+    truth_guards: bool,
 }
 
 impl FrameLayout {
@@ -446,7 +463,11 @@ impl FrameLayout {
                 .ok_or(FrameLayoutError::SizeOverflow)?;
         }
         let outbox_chunks = checked_chunks(outbox_cells, config)?;
-        let route_chunks = checked_chunks(route_cells, config)?;
+        let route_chunks = if config.transient_route {
+            0
+        } else {
+            checked_chunks(route_cells, config)?
+        };
         let context_chunks = if config.frontier() {
             0
         } else {
@@ -476,6 +497,7 @@ impl FrameLayout {
             route_cells,
             value_chunks,
             frame_aggregates: aggregate_layouts,
+            packed_aggregates: BTreeMap::new(),
             aggregate_chunks,
             outbox_chunks,
             route_chunks,
@@ -768,6 +790,91 @@ impl FrameLayout {
         Ok(())
     }
 
+    /// Static fields need neither a private allocation head nor portal geometry.
+    /// Run after resume packing; dynamic regions and accessor wire buffers keep
+    /// their original aligned layout. No source-level lifetime analysis is needed.
+    pub(crate) fn pack_static_aggregates(
+        &mut self,
+        dynamic: &BTreeSet<FrameAggregateId>,
+        predicates: &BTreeSet<FrameAggregateId>,
+    ) -> Result<(), FrameLayoutError> {
+        debug_assert!(self.config.frontier() && self.uniform.is_none());
+        debug_assert!(self.packed_aggregates.is_empty());
+        let old_chunks = self.value_chunks + self.outbox_chunks + self.aggregate_chunks;
+        let mut next = self.reserved_value_cells;
+        let mut resume_next = usize::from(self.resume_bits) + 1 + self.resume_slots.len();
+        let resume_end = self.resume_chunks * self.config.chunk_cells();
+        let mut aggregate_chunks = 0usize;
+        for aggregate in &mut self.frame_aggregates {
+            if aggregate.descriptor.cells() > 0
+                && aggregate.portal_chunks == 0
+                && !dynamic.contains(&aggregate.descriptor.id())
+            {
+                let cells = aggregate.descriptor.cells();
+                let truth_guards = predicates.contains(&aggregate.descriptor.id())
+                    && cells
+                        .checked_mul(3)
+                        .is_some_and(|n| n <= self.config.chunk_cells());
+                let span = if truth_guards { cells * 3 } else { cells };
+                let align = |offset: usize| {
+                    let within = offset % self.config.chunk_cells();
+                    offset
+                        + if within + span > self.config.chunk_cells() {
+                            self.config.chunk_cells() - within
+                        } else {
+                            0
+                        }
+                };
+                let resume_start = if truth_guards {
+                    align(resume_next)
+                } else {
+                    resume_next
+                };
+                let resume_cells = if truth_guards {
+                    if resume_start + span <= resume_end {
+                        span
+                    } else {
+                        0
+                    }
+                } else {
+                    span.min(resume_end - resume_start)
+                };
+                if truth_guards && resume_cells == 0 {
+                    next = align(next);
+                }
+                self.packed_aggregates.insert(
+                    aggregate.descriptor.id(),
+                    PackedAggregateLayout {
+                        resume_start,
+                        resume_cells,
+                        local_start: next,
+                        truth_guards,
+                    },
+                );
+                if resume_cells > 0 {
+                    resume_next = resume_start + resume_cells;
+                }
+                next = next
+                    .checked_add(span - resume_cells)
+                    .ok_or(FrameLayoutError::SizeOverflow)?;
+                aggregate.chunks = 0;
+            } else {
+                aggregate.base_chunk = aggregate_chunks;
+                aggregate_chunks = aggregate_chunks
+                    .checked_add(aggregate.chunks)
+                    .ok_or(FrameLayoutError::SizeOverflow)?;
+            }
+        }
+        let local_chunks = self.local_chunk_count(next)?;
+        self.value_chunks = checked_chunks(next, self.config)?;
+        self.outbox_chunks = local_chunks - self.value_chunks;
+        self.reserved_value_cells = next;
+        self.aggregate_chunks = aggregate_chunks;
+        self.frame_chunks = self.frame_chunks - old_chunks + local_chunks + aggregate_chunks;
+        debug_assert!(self.regions_do_not_overlap());
+        Ok(())
+    }
+
     pub(crate) fn resume_zero_offset(&self) -> isize {
         if self.uniform.is_some() {
             return 1 + isize::from(self.resume_bits);
@@ -925,6 +1032,60 @@ impl FrameLayout {
 
     pub(crate) fn resume_local_data(&self, data: usize) -> bool {
         self.resume_slots.values().any(|&offset| offset == data)
+            || self.packed_aggregates.values().any(|layout| {
+                (layout.resume_start..layout.resume_start + layout.resume_cells).contains(&data)
+            })
+    }
+
+    /// Only live storage needs return cleanup. Allocation starts zero, and
+    /// scalar/result tail padding is never exposed as program or scratch data.
+    /// Keep whole aligned aggregate regions: legacy selectors and internal
+    /// accessor packets can use their payload padding as temporary markers.
+    pub(crate) fn frontier_cleanup_offsets(
+        &self,
+    ) -> Result<Option<BTreeSet<isize>>, FrameLayoutError> {
+        if !self.config.frontier() || self.uniform.is_some() || self.return_buffer.is_none() {
+            return Ok(None);
+        }
+        let mut owned = BTreeSet::new();
+        for data in 0..self.reserved_value_cells {
+            owned.insert(self.local_data_offset(data)?);
+        }
+        for index in 0..self.return_buffer.unwrap().0 {
+            owned.insert(self.return_lane_offset(index));
+        }
+        for data in 0..self.resume_chunks * self.config.chunk_cells() {
+            if data < usize::from(self.resume_bits) || self.resume_local_data(data) {
+                let offset = if self.config.left_stack() {
+                    self.left_resume_data_offset(data)
+                } else {
+                    -(((self.frame_chunks - self.context_chunks) * self.config.stride()) as isize)
+                        + self.config.try_logical_offset_from_head(data)? as isize
+                };
+                owned.insert(offset);
+            }
+        }
+        if self.route_chunks > 0 {
+            for index in 0..self.route_cells {
+                owned.insert(self.route_offset(index)?);
+            }
+        }
+        for aggregate in &self.frame_aggregates {
+            if self
+                .packed_aggregates
+                .contains_key(&aggregate.descriptor.id())
+                || aggregate.descriptor.cells() == 0
+            {
+                continue;
+            }
+            let base = self.aggregate_base_offset(aggregate.descriptor.id())?;
+            for chunk in 0..aggregate.chunks {
+                for data in 1..=self.config.chunk_cells() {
+                    owned.insert(base + (chunk * self.config.stride() + data) as isize);
+                }
+            }
+        }
+        Ok(Some(owned))
     }
 
     pub(crate) fn context_local_field(&self, field: AbiField) -> bool {
@@ -944,7 +1105,12 @@ impl FrameLayout {
         index: usize,
     ) -> Result<Option<(isize, isize)>, FrameLayoutError> {
         let layout = self.aggregate_layout(aggregate)?;
-        if self.uniform.is_some() {
+        if self.uniform.is_some()
+            || self
+                .packed_aggregates
+                .get(&aggregate)
+                .is_some_and(|a| !a.truth_guards)
+        {
             return Ok(None);
         }
         let cells = layout.descriptor.cells();
@@ -988,8 +1154,13 @@ impl FrameLayout {
         self.outbox_chunks
     }
 
+    #[cfg(test)]
     pub(crate) const fn route_chunks(&self) -> usize {
         self.route_chunks
+    }
+
+    pub(crate) const fn has_route_scratch(&self) -> bool {
+        self.route_cells > 0
     }
 
     pub(crate) fn route_offset(&self, index: usize) -> Result<isize, FrameLayoutError> {
@@ -1011,6 +1182,13 @@ impl FrameLayout {
         }
         if config.uniform_frames() {
             return Ok(config.stack_stride() + 17 + index as isize);
+        }
+        if config.transient_route {
+            // Pooled frontier paths need only the nine short-lived scratch
+            // lanes. 1..7 remain available to ordinary instruction scratch;
+            // 8..16 are drained before a call or dispatch PC is installed.
+            debug_assert!(index >= 7, "persistent portal route needs its own storage");
+            return Ok(index as isize + 1);
         }
         let route_chunks = checked_chunks(route_cells, config)?;
         if config.left_stack() {
@@ -1102,11 +1280,14 @@ impl FrameLayout {
             return Ok(self.abi_offset(field));
         }
 
-        let chunks_below_context = self.value_chunks + self.outbox_chunks + self.route_chunks;
         let data_index = self
             .scalar_offsets
             .as_ref()
             .map_or(index, |offsets| offsets[index]);
+        self.local_data_offset(data_index)
+    }
+
+    fn local_data_offset(&self, data_index: usize) -> Result<isize, FrameLayoutError> {
         if self.config.left_stack() {
             return Ok(((self.route_chunks + self.value_chunks + self.outbox_chunks
                 - data_index / self.config.chunk_cells())
@@ -1114,6 +1295,7 @@ impl FrameLayout {
                 + 1
                 + (data_index % self.config.chunk_cells()) as isize);
         }
+        let chunks_below_context = self.value_chunks + self.outbox_chunks + self.route_chunks;
         Ok(
             -(chunks_below_context as isize * self.config.stride() as isize)
                 + self.config.try_logical_offset_from_head(data_index)? as isize,
@@ -1131,6 +1313,9 @@ impl FrameLayout {
         }
         if layout.descriptor.cells() == 0 {
             return Err(FrameLayoutError::ZeroSizedFrameAggregate { aggregate });
+        }
+        if let Some(layout) = self.packed_aggregates.get(&aggregate) {
+            return Ok(self.packed_aggregate_element_offset(layout, 0)? - 1);
         }
         let chunks_below_context =
             self.value_chunks + self.aggregate_chunks + self.outbox_chunks + self.route_chunks;
@@ -1168,6 +1353,9 @@ impl FrameLayout {
         }
         if let Some(u) = &self.uniform {
             return Ok((u.aggregate_bases[&aggregate] + index) as isize);
+        }
+        if let Some(layout) = self.packed_aggregates.get(&aggregate) {
+            return self.packed_aggregate_element_offset(layout, index);
         }
         Ok(self.aggregate_base_offset(aggregate)?
             + aggregate_element_offset_with_portals(index, layout.config, layout.portal_chunks)?
@@ -1210,6 +1398,23 @@ impl FrameLayout {
             .iter()
             .find(|layout| layout.descriptor.id() == aggregate)
             .ok_or(FrameLayoutError::UnknownFrameAggregate { aggregate })
+    }
+
+    fn packed_aggregate_element_offset(
+        &self,
+        layout: &PackedAggregateLayout,
+        index: usize,
+    ) -> Result<isize, FrameLayoutError> {
+        if index < layout.resume_cells {
+            let data = layout.resume_start + index;
+            if self.config.left_stack() {
+                return Ok(self.left_resume_data_offset(data));
+            }
+            let bottom =
+                -(((self.frame_chunks - self.context_chunks) * self.config.stride()) as isize);
+            return Ok(bottom + self.config.try_logical_offset_from_head(data)? as isize);
+        }
+        self.local_data_offset(layout.local_start + index - layout.resume_cells)
     }
 
     /// Version-0 compatibility alias for [`Self::aggregate_base_offset`].
@@ -1511,7 +1716,13 @@ fn aggregate_region_chunks_with_portals(
     if cells == 0 {
         return Ok(0);
     }
-    let data_chunks = checked_chunks(cells, config)?;
+    // Each page restarts at a chunk head. For widths such as D24, padding
+    // at the end of a 256-cell page cannot store the following page's data.
+    let tail_chunks = checked_chunks(cells % PAGE_CELLS, config)?;
+    let data_chunks = checked_chunks(PAGE_CELLS, config)?
+        .checked_mul(cells / PAGE_CELLS)
+        .and_then(|full| full.checked_add(tail_chunks))
+        .ok_or(FrameLayoutError::SizeOverflow)?;
     let pages = cells
         .checked_add(PAGE_CELLS - 1)
         .map(|rounded| rounded / PAGE_CELLS)
@@ -1736,6 +1947,179 @@ impl Error for FrameLayoutError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_static_fields_share_scalar_chunks_without_borrowing_portal_storage() {
+        let first = FrameAggregateId::new(0);
+        let second = FrameAggregateId::new(1);
+        let dynamic = FrameAggregateId::new(2);
+        for data in [16, 24, 32, 64, 128] {
+            for bits in [1, 13, 16] {
+                let config = AbiConfig::new(data)
+                    .unwrap()
+                    .with_bit_pc(true)
+                    .with_frontier(true)
+                    .with_left_stack(true);
+                let mut frame = FrameLayout::with_aggregates_and_route(
+                    config,
+                    11,
+                    &[
+                        FrameAggregateDescriptor::new(first, 3),
+                        FrameAggregateDescriptor::new(second, 33),
+                        FrameAggregateDescriptor::new(dynamic, 259),
+                    ],
+                    8,
+                    16,
+                )
+                .unwrap();
+                frame
+                    .set_local_array_portals(&BTreeSet::from([dynamic]))
+                    .unwrap();
+                frame.unify_return_buffer(8, true, 0, 0, false).unwrap();
+                frame
+                    .reserve_compare_slots(&BTreeSet::from([0, 3]))
+                    .unwrap();
+                frame.pack_frontier_locals(bits).unwrap();
+                let before = frame.frame_chunks();
+                let dynamic_chunks = frame.aggregate_chunk_count(dynamic).unwrap();
+                frame
+                    .pack_static_aggregates(&BTreeSet::from([dynamic]), &BTreeSet::new())
+                    .unwrap();
+                assert!(frame.frame_chunks() <= before);
+                assert_eq!(frame.aggregate_chunk_count(dynamic), Ok(dynamic_chunks));
+                let mut occupied = BTreeSet::new();
+                for i in 0..11 {
+                    assert!(occupied.insert(frame.frame_offset(FrameSlot::new(i))));
+                }
+                for id in [first, second, dynamic] {
+                    for i in 0..frame.aggregate_layout(id).unwrap().descriptor.cells() {
+                        let offset = frame.aggregate_element_offset(id, i).unwrap();
+                        assert!(
+                            occupied.insert(offset),
+                            "D={data} bits={bits} aggregate={} index={i} offset={offset}",
+                            id.index()
+                        );
+                    }
+                }
+                for i in 0..8 {
+                    assert!(occupied.insert(frame.outbox_offset(i).unwrap()));
+                }
+                for slot in [0, 3] {
+                    let (flag, zero) = frame.truth_guards(FrameSlot::new(slot)).unwrap();
+                    assert!(occupied.insert(flag));
+                    assert!(occupied.insert(zero));
+                }
+                let cleanup = frame.frontier_cleanup_offsets().unwrap().unwrap();
+                for offset in occupied {
+                    assert!(cleanup.contains(&offset));
+                    assert_ne!(offset.rem_euclid(config.stride() as isize), 0);
+                    assert_ne!(offset, frame.resume_zero_offset());
+                    assert!(
+                        offset > 0 && offset <= frame.physical_cells() as isize + data as isize
+                    );
+                    for bit in 0..usize::from(bits) {
+                        assert_ne!(offset, frame.left_resume_data_offset(bit));
+                    }
+                }
+                assert_eq!(frame.aggregate_truth_guards(first, 0), Ok(None));
+            }
+        }
+    }
+
+    #[test]
+    fn transient_route_borrows_only_the_consumed_packets_upper_nine_cells() {
+        for data in [16, 32, 64, 128] {
+            let config = AbiConfig::new(data)
+                .unwrap()
+                .with_bit_pc(true)
+                .with_frontier(true)
+                .with_left_stack(true);
+            let ordinary = FrameLayout::with_aggregates_and_route(config, 4, &[], 3, 16).unwrap();
+            let mut transient = FrameLayout::with_aggregates_and_route(
+                config.with_transient_route(true),
+                4,
+                &[],
+                3,
+                16,
+            )
+            .unwrap();
+            transient.set_function_scratch(FunctionScratchLayout::Packet);
+            assert_eq!(transient.frame_chunks() + 1, ordinary.frame_chunks());
+            assert_eq!(transient.route_chunks(), 0);
+            assert!(transient.has_route_scratch());
+            for index in 7..16 {
+                assert_eq!(transient.route_offset(index), Ok(index as isize + 1));
+                for field in [AbiField::Restore, AbiField::PcLow, AbiField::Branch] {
+                    assert_ne!(
+                        transient.route_offset(index).unwrap(),
+                        transient.function_scratch_offset(field)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frontier_cleanup_omits_unexposed_result_tail_padding() {
+        let config = AbiConfig::new(64)
+            .unwrap()
+            .with_bit_pc(true)
+            .with_frontier(true)
+            .with_left_stack(true);
+        let mut frame = FrameLayout::new(config, 1, 1).unwrap();
+        frame.unify_return_buffer(1, true, 0, 0, false).unwrap();
+        frame.pack_frontier_locals(13).unwrap();
+        let cleanup = frame.frontier_cleanup_offsets().unwrap().unwrap();
+        assert!(cleanup.contains(&frame.frame_offset(FrameSlot::new(0))));
+        let result = frame.outbox_offset(0).unwrap();
+        assert!(cleanup.contains(&result));
+        assert!(!cleanup.contains(&(result + 1)));
+        assert!(!cleanup.contains(&frame.resume_zero_offset()));
+    }
+
+    #[test]
+    fn packed_predicates_own_contiguous_guards_in_resume_or_local_data() {
+        let aggregate = FrameAggregateId::new(0);
+        for data in [16, 24, 64, 128] {
+            for scalars in [0, 3, 11, 33] {
+                let config = AbiConfig::new(data)
+                    .unwrap()
+                    .with_bit_pc(true)
+                    .with_frontier(true)
+                    .with_left_stack(true);
+                let mut frame = FrameLayout::with_aggregates_and_route(
+                    config,
+                    scalars,
+                    &[FrameAggregateDescriptor::new(aggregate, 3)],
+                    3,
+                    0,
+                )
+                .unwrap();
+                frame.set_local_array_portals(&BTreeSet::new()).unwrap();
+                frame.unify_return_buffer(3, true, 0, 0, false).unwrap();
+                frame.pack_frontier_locals(13).unwrap();
+                frame
+                    .pack_static_aggregates(&BTreeSet::new(), &BTreeSet::from([aggregate]))
+                    .unwrap();
+                let cleanup = frame.frontier_cleanup_offsets().unwrap().unwrap();
+                let mut occupied = (0..scalars)
+                    .map(|i| frame.frame_offset(FrameSlot::new(i)))
+                    .chain((0..3).map(|i| frame.outbox_offset(i).unwrap()))
+                    .collect::<BTreeSet<_>>();
+                for i in 0..3 {
+                    let source = frame.aggregate_element_offset(aggregate, i).unwrap();
+                    let (flag, zero) = frame.aggregate_truth_guards(aggregate, i).unwrap().unwrap();
+                    assert_eq!((flag - source, zero - flag), (3, 3));
+                    for offset in [source, flag, zero] {
+                        assert!(occupied.insert(offset));
+                        assert!(cleanup.contains(&offset));
+                        assert_ne!(offset.rem_euclid(config.stride() as isize), 0);
+                        assert_ne!(offset, frame.resume_zero_offset());
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn left_frontier_values_results_and_sixteen_bit_resume_are_disjoint() {

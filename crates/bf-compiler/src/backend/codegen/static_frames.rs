@@ -748,7 +748,7 @@ impl<'a> AbiEmitter<'a> {
             // callee. No second transfer, and no retained callee Value.
             return self.emit_function_entry(continuation);
         }
-        let return_scratch = if callee_frame.route_chunks() > 0 {
+        let return_scratch = if callee_frame.has_route_scratch() {
             Some(
                 base.checked_add_signed(callee_frame.route_offset(ROUTE_SCRATCH_START)?)
                     .unwrap(),

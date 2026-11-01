@@ -614,6 +614,7 @@ impl<'a> AbiEmitter<'a> {
         // Clearing data as well as flags establishes the allocation invariant
         // needed by the next activation, including recursive calls. A drained
         // private portal has already established the zero-data invariant.
+        let owned_data = callee_frame.frontier_cleanup_offsets()?;
         for chunk in 0..callee_frame.frame_chunks() {
             let head = callee_frame.allocated_head_offset(chunk);
             if !(self.config.frontier() && chunk == 0 && !self.has_direct_return(callee)) {
@@ -645,7 +646,13 @@ impl<'a> AbiEmitter<'a> {
                 {
                     continue; // Leave the resume packet for the next dispatch.
                 }
-                self.clear(head + 1 + data as isize);
+                let offset = head + 1 + data as isize;
+                if owned_data
+                    .as_ref()
+                    .is_none_or(|owned| owned.contains(&offset))
+                {
+                    self.clear(offset);
+                }
             }
         }
 

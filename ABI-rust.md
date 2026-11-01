@@ -1468,6 +1468,24 @@ byte-PCは明示選択の互換経路として保持する。selfhost BF backend
 `BFC_EVAL_FRONTIER_ABI=0`で旧context版を比較できる。
 [必要幅resume packing・frontier実装の評価](optimize_logs/RUST_BIT_PC_FRONTIER_ABI_EVALUATION_20261012.md)。
 
+### 通常frameのpadding共有（2026-11-01）
+
+通常frontier frameでも、静的アクセスだけのlocal aggregateは個別chunkへ切り上げず、
+resume bits＋zero＋scalarの後ろの空きdata lanes、次にscalar/outboxの共通領域へfieldを配置する。
+fieldごとの位置はコンパイル時に確定し、allocation headをデータには使わない。
+動的添え字やbulk load/store/exchangeでportalへ渡すlocal領域と、accessorのwire bufferは
+従来の整列配置を維持する。aggregateは物理的な連続領域とは限らなくなる。
+直接比較optionの非破壊predicateが使う小aggregateには、payloadと等距離のflag/zeroを明示的に確保し、
+三つのbankが一つのdata chunk内に収まるよう配置する。
+
+left stackで旧global portalが残らない場合、nibble搬送の9セルscratchはconsume済みcurrent
+PC packetの`F+8..F+16`を借りる。通常命令scratchの`F+5..F+7`と分離し、
+PC書込前にzeroへ戻るため、専用の常設route chunkを確保しない。
+dispatchを跨ぐoffset/value/resume情報を使う旧global portalは従来routeを維持する。
+returnではscalar/outboxの未使用末尾paddingをclearしない。aligned aggregate内部のpaddingは
+selectorやmarkerに使えるため従来どおりcleanupする。uniformの選択・既定chunk幅16は変更しない。
+[実装・測定](optimize_logs/RUST_FRAME_PACKING_EVALUATION_20261101.md)。
+
 ### portal exchangeと共有操作selector（2026-10-12）
 
 Rust内部CIRの`AggregateExchange { region, offset, source, destination, return_to }`は、
