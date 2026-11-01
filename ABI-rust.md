@@ -1503,6 +1503,12 @@ valueだけでなく前後のguardも含める。自己入力のD16/13bitでは�
 主に幅24以上のframeを縮小する。直接比較optionの有効条件や返値offsetは変更しない。
 [比較bankのresume配置](optimize_logs/RUST_RESUME_COMPARE_BANK_PACKING_EVALUATION_20261101.md)。
 
+共有global poolの添字・範囲検査scratchは、生成した本体・base加算・offset更新resume・
+有効性分岐が実際に参照するFrameSlot上限までを関数ごとに予約する。
+元のslot番号を保ち、requestごとの最大値を共有する。一律8slotの加算はしない。
+添字を直接forwardできる経路では追加予約が不要になる。
+[arena_cell_readの実配置とscratch予約](optimize_logs/RUST_ARENA_CELL_FRAME_AUDIT_EVALUATION_20261101.md)。
+
 ### portal exchangeと共有操作selector（2026-10-12）
 
 Rust内部CIRの`AggregateExchange { region, offset, source, destination, return_to }`は、

@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn unchecked_forwarded_indices_do_not_reserve_unused_pool_scratch() {
+    let source = "struct P{cell page;cell slot;cell bank;}cell[32][256][256] arena;cell read(P p){if(p.bank>31){abort();}return arena[p.bank][p.page][p.slot];}void main(){P p;output(read(p));}";
+    let program = crate::lower_source_with_options(
+        source,
+        crate::ContinuationOptimizationOptions {
+            inline_functions: false,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0;
+    let original = program
+        .functions()
+        .iter()
+        .find(|f| f.name() == Some("read"))
+        .unwrap();
+    let pooled = lower(&program, false).unwrap();
+    let packed = pooled.function(original.id()).unwrap();
+    assert_eq!(packed.frame_slots(), original.frame_slots());
+    // The checked route still reserves its genuinely used bound-test scratch.
+    let checked = lower(&program, true).unwrap();
+    assert!(checked.function(original.id()).unwrap().frame_slots() > original.frame_slots());
+}
+
+#[test]
 fn forwarded_indices_preserve_repeated_arguments_and_output_aliases() {
     let id = |n| ContinuationId::new(n).unwrap();
     let f = FunctionId::new(0);

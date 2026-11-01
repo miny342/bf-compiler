@@ -102,7 +102,7 @@ pub(super) fn lower(
         .iter()
         .map(|f| (f.id(), f.frame_slots()))
         .collect::<HashMap<_, _>>();
-    let mut touched = HashSet::new();
+    let mut required_slots = HashMap::new();
     let mut continuations = Vec::new();
     for c in original.continuations() {
         let mut body = Vec::new();
@@ -125,8 +125,13 @@ pub(super) fn lower(
             continuations.push(original(body, term));
             continue;
         };
-        touched.insert(c.function());
         let start = scratch[&c.function()];
+        let required = required_slots.entry(c.function()).or_insert(start);
+        let mut observe = |address: &mut Address| {
+            if let Address::Frame(slot) = address {
+                *required = (*required).max(slot.index() + 1);
+            }
+        };
         let temp = |i| Address::Frame(FrameSlot::new(start + i));
         let advance_offset = request.advance > 0
             && request
@@ -219,6 +224,7 @@ pub(super) fn lower(
                     temp(4),
                 );
             }
+            crate::cir::operands::map_body(&mut advance, &mut observe);
             continuations.push(Continuation::new(
                 resume,
                 c.function(),
@@ -271,6 +277,15 @@ pub(super) fn lower(
             LogicalOffset::wide(index[0], index[1], index[2]),
             resume,
         );
+        // Most requests forward some or all original index bytes. Reserve
+        // only scratch actually named by generated code, retaining original
+        // slot numbers and sharing the maximum across requests in a function.
+        crate::cir::operands::map_body(&mut body, &mut observe);
+        crate::cir::operands::map_body(&mut prepare, &mut observe);
+        crate::cir::operands::map_terminator(&mut term, &mut observe);
+        if !valid {
+            observe(&mut temp(3)); // Condition for the generated validity branch.
+        }
         if valid {
             body.extend(prepare);
             continuations.push(original(body, term));
@@ -306,8 +321,8 @@ pub(super) fn lower(
         }
     }
     for f in &mut functions {
-        if touched.contains(&f.id()) {
-            *f = f.clone().with_frame_slots(f.frame_slots() + 8);
+        if let Some(&slots) = required_slots.get(&f.id()) {
+            *f = f.clone().with_frame_slots(slots);
         }
     }
     ContinuationProgram::new_with_globals(original.main(), globals, functions, continuations)
