@@ -137,6 +137,17 @@ fn single_page_selectors_follow_split_fields_and_clear_reused_arrays() {
 }
 
 #[test]
+fn resume_comparison_banks_preserve_calls_and_repeated_borrow_tests() {
+    check(
+        "cell f(cell a,cell b,cell n){cell x=a<b;cell y=a>b;if(n){output(f(a,b,n-1));}output(x);output(y);output(a);output(b);return x+y+y;}void main(){cell a=input();cell b=input();output(f(a,b,2));a=input();b=input();output(f(a,b,1));}",
+        &[255, 1, 0, 255],
+        &[
+            0, 1, 255, 1, 2, 0, 1, 255, 1, 2, 0, 1, 255, 1, 2, 1, 0, 0, 255, 1, 1, 0, 0, 255, 1,
+        ],
+    );
+}
+
+#[test]
 fn wide_stack_chunks_preserve_aggregate_arguments_results_and_local_fallback() {
     check(
         "struct P{cell a;cell b;cell c;}P f(P p){p.b+=1;return p;}void main(){P[17] local;cell i=input();local[i]=P{a:127,b:255,c:1};P p=f(local[i]);output(p.a);output(p.b);output(p.c);output(local[i].b);}",

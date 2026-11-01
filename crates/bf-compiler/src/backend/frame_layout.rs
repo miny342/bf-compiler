@@ -750,13 +750,25 @@ impl FrameLayout {
         self.frame_chunks = self.frame_chunks - self.resume_chunks + chunks;
         self.resume_chunks = chunks;
         let padding = chunks * self.config.chunk_cells() - usize::from(bits) - 1;
-        let slots = (0..self.value_cells)
+        let mut slots = (0..self.value_cells)
             .rev()
             .filter(|slot| !self.compare_slots.contains(slot))
             .take(padding)
             .enumerate()
             .map(|(i, slot)| (slot, usize::from(bits) + 1 + i))
             .collect::<BTreeMap<_, _>>();
+        // Preserve the existing scalar placement, then use remaining resume
+        // padding for complete [zero,value,flag,zero] comparison banks. The
+        // spare lanes are in the final resume chunk, so no bank crosses a head.
+        let mut resume_next = usize::from(bits) + 1 + slots.len();
+        let resume_end = chunks * self.config.chunk_cells();
+        for &slot in self.compare_slots.iter().rev() {
+            if resume_end - resume_next < 4 {
+                break;
+            }
+            slots.insert(slot, resume_next + 1);
+            resume_next += 4;
+        }
         let mut offsets = Vec::with_capacity(self.value_cells);
         let mut next = 0;
         for slot in 0..self.value_cells {
@@ -806,7 +818,7 @@ impl FrameLayout {
         debug_assert!(self.packed_aggregates.is_empty());
         let old_chunks = self.value_chunks + self.outbox_chunks + self.aggregate_chunks;
         let mut next = self.reserved_value_cells;
-        let mut resume_next = usize::from(self.resume_bits) + 1 + self.resume_slots.len();
+        let mut resume_next = self.resume_values_end();
         let resume_end = self.resume_chunks * self.config.chunk_cells();
         let config = self.config;
         let return_buffer = self.return_buffer;
@@ -933,10 +945,7 @@ impl FrameLayout {
         {
             return;
         }
-        let used = self
-            .resume_slots
-            .values()
-            .map(|offset| offset + 1)
+        let used = std::iter::once(self.resume_values_end())
             .chain(
                 self.packed_aggregates
                     .values()
@@ -1111,14 +1120,35 @@ impl FrameLayout {
     }
 
     pub(crate) fn resume_local_data(&self, data: usize) -> bool {
-        self.resume_slots.values().any(|&offset| offset == data)
-            || (self.resume_outbox
-                && (self.config.chunk_cells() - self.return_buffer.unwrap().0
-                    ..self.config.chunk_cells())
-                    .contains(&data))
+        self.resume_slots.iter().any(|(slot, &offset)| {
+            if self.compare_slots.contains(slot) {
+                (offset - 1..offset + 3).contains(&data)
+            } else {
+                offset == data
+            }
+        }) || (self.resume_outbox
+            && (self.config.chunk_cells() - self.return_buffer.unwrap().0
+                ..self.config.chunk_cells())
+                .contains(&data))
             || self.packed_aggregates.values().any(|layout| {
                 (layout.resume_start..layout.resume_start + layout.resume_cells).contains(&data)
             })
+    }
+
+    fn resume_values_end(&self) -> usize {
+        self.resume_slots
+            .iter()
+            .map(|(slot, &offset)| {
+                offset
+                    + if self.compare_slots.contains(slot) {
+                        3
+                    } else {
+                        1
+                    }
+            })
+            .chain([usize::from(self.resume_bits) + 1])
+            .max()
+            .unwrap()
     }
 
     /// Only live storage needs return cleanup. Allocation starts zero, and
@@ -2228,6 +2258,65 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn comparison_banks_can_share_resume_with_fields_and_outbox() {
+        let aggregate = FrameAggregateId::new(0);
+        for data in [32, 64, 128] {
+            let config = AbiConfig::new(data)
+                .unwrap()
+                .with_bit_pc(true)
+                .with_frontier(true)
+                .with_left_stack(true);
+            let mut frame = FrameLayout::with_aggregates_and_route(
+                config,
+                3,
+                &[FrameAggregateDescriptor::new(aggregate, 3)],
+                3,
+                0,
+            )
+            .unwrap();
+            frame.set_local_array_portals(&BTreeSet::new()).unwrap();
+            frame.unify_return_buffer(3, true, 0, 0, false).unwrap();
+            frame
+                .reserve_compare_slots(&BTreeSet::from([0, 1]))
+                .unwrap();
+            frame.pack_frontier_locals(13).unwrap();
+            frame
+                .pack_frame_aggregates(&BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new())
+                .unwrap();
+            frame.pack_resume_outbox();
+            assert_eq!(frame.frame_chunks(), 1);
+            let cleanup = frame.frontier_cleanup_offsets().unwrap().unwrap();
+            let mut occupied = BTreeSet::new();
+            for bit in 0..13 {
+                occupied.insert(frame.left_resume_data_offset(bit));
+            }
+            assert!(occupied.insert(frame.resume_zero_offset()));
+            for i in 0..3 {
+                let offset = frame.frame_offset(FrameSlot::new(i));
+                assert!(occupied.insert(offset));
+                assert!(cleanup.contains(&offset));
+                if i < 2 {
+                    assert!(frame.resume_slots.contains_key(&i));
+                    for delta in [-1, 1, 2] {
+                        assert!(occupied.insert(offset + delta));
+                        assert!(cleanup.contains(&(offset + delta)));
+                        assert_ne!((offset + delta).rem_euclid(config.stride() as isize), 0);
+                    }
+                }
+            }
+            for i in 0..3 {
+                for offset in [
+                    frame.aggregate_element_offset(aggregate, i).unwrap(),
+                    frame.outbox_offset(i).unwrap(),
+                ] {
+                    assert!(occupied.insert(offset));
+                    assert!(cleanup.contains(&offset));
                 }
             }
         }

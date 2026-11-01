@@ -137,6 +137,8 @@ accessor内部bufferは整列を維持する。left stackの小activationでは�
 left stackのpooled経路では
 nibble scratchをconsume済みPC packetへ置き、専用route chunkを省く。
 scalar/outbox末尾の既知zero paddingもreturn時のclear対象に含めない。
+直接比較の4セルbankも、通常scalarの後にresume余白が残る場合はそこへ配置する。
+PC bits・zero・outboxを保護し、bankをallocation headで分断しない。
 論理RLE op数の削減を目的とし、全最適化ONのinterpreterの実時間では遅くなる場合もある。
 配置とfallbackの詳細は[Rust ABI](../../ABI-rust.md#選択式の直接比較とanchor16)を参照。
 

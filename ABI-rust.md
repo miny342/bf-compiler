@@ -1496,6 +1496,13 @@ outboxのframe原点からのoffsetは変えず、専用outbox chunkだけを省
 共有した返値laneもresume localと同様にreturn cleanupへ含める。
 [outbox共有・local selector配置の評価](optimize_logs/RUST_RESUME_OUTBOX_AND_LOCAL_ARRAY_PACKING_EVALUATION_20261101.md)。
 
+通常scalarをresume余白へ配置した後、残るdata lanesには比較用の
+`zero | value | flag | zero` bankも4セル単位で置く。bankはallocation headを跨がない。
+復帰PC・予約zero・aggregate・outboxと重ならないよう、resumeの使用末尾とcleanup範囲には
+valueだけでなく前後のguardも含める。自己入力のD16/13bitでは余白2セルのため従来BFと同一で、
+主に幅24以上のframeを縮小する。直接比較optionの有効条件や返値offsetは変更しない。
+[比較bankのresume配置](optimize_logs/RUST_RESUME_COMPARE_BANK_PACKING_EVALUATION_20261101.md)。
+
 ### portal exchangeと共有操作selector（2026-10-12）
 
 Rust内部CIRの`AggregateExchange { region, offset, source, destination, return_to }`は、
