@@ -14,8 +14,13 @@ fn check(source: &str, input: &[u8], expected: &[u8]) {
     )
     .unwrap()
     .0;
-    for cells in [16, 17, 32, 64, 96, 128, 255, 256, 512] {
-        for nibble in [false, true] {
+    for cells in [16, 17, 24, 31, 32, 48, 63, 64, 96, 128, 255, 256, 512] {
+        for (nibble, compare, anchor) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
             let bf = optimize_bf(
                 &lower_continuations_with_config_and_codegen_options(
                     &cir,
@@ -25,6 +30,8 @@ fn check(source: &str, input: &[u8], expected: &[u8]) {
                         static_frames: false,
                         region_emission: false,
                         nibble_transfer: nibble,
+                        inplace_compare: compare,
+                        anchor_bank: anchor,
                         unlimited_tape: true,
                         ..Default::default()
                     },
@@ -53,7 +60,7 @@ fn check(source: &str, input: &[u8], expected: &[u8]) {
                 .unwrap();
                 assert_eq!(
                     run.output, expected,
-                    "cells={cells}, nibble={nibble}, rle={rle}"
+                    "cells={cells}, nibble={nibble}, compare={compare}, anchor={anchor}, rle={rle}"
                 );
                 if let Some(previous) = counts {
                     assert_eq!(previous, run.stats.executed_rle_instructions);
@@ -164,5 +171,29 @@ fn unlimited_tape_also_removes_the_old_per_function_frame_capacity_limit() {
         .unwrap()
         .output,
         b"A"
+    );
+}
+
+#[test]
+fn wide_stack_chunks_preserve_anchor_phases_across_deep_recursion() {
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    let initial = 247_u8;
+    for depth in [0_u8, 1, 14, 15, 16, 17, 30, 31, 32, 33, 63, 64] {
+        input.extend([1, initial, depth]);
+        for level in (0..depth).rev() {
+            let value = initial.wrapping_add(level);
+            expected.extend([value, value]);
+        }
+        expected.extend([
+            initial.wrapping_add(depth.wrapping_mul(2)).wrapping_add(1),
+            initial.wrapping_add(depth).wrapping_add(1),
+        ]);
+    }
+    input.push(0);
+    check(
+        "cell g;cell[2][256] arena;cell f(cell n){cell saved=g;arena[1][n]=saved;g+=1;if(n){cell r=f(n-1);output(saved);output(arena[1][n]);return r+1;}return g;}void main(){cell go=input();while(go){g=input();output(f(input()));output(g);go=input();}}",
+        &input,
+        &expected,
     );
 }

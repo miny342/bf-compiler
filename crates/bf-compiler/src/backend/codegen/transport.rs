@@ -483,7 +483,7 @@ impl<'a> AbiEmitter<'a> {
     /// With a separate high destination, preserve the two digits instead of
     /// recomposing the byte. Both destinations must be zero and disjoint from
     /// the route scratch; source restoration still rebuilds the original byte.
-    /// Small wide-request helpers can prefer direct uniform-frame countdowns;
+    /// Small wide-request helpers can prefer bounded direct countdowns;
     /// general copies retain the compact distant-source decomposition.
     pub(super) fn relative_to_global_digits(
         &mut self,
@@ -492,7 +492,7 @@ impl<'a> AbiEmitter<'a> {
         high_destination: Option<usize>,
         restore_source: bool,
         profile_prefix: &str,
-        direct_uniform_request: bool,
+        direct_request: bool,
     ) -> Result<(), AbiCodegenError> {
         debug_assert!(self.config.chunk_cells() >= GLOBAL_ROUTE_NIBBLE_CELLS);
         let Location::Relative(zero) = self.route_location(ROUTE_SCRATCH_START)? else {
@@ -510,14 +510,11 @@ impl<'a> AbiEmitter<'a> {
                     emitter.clear(bit);
                 }
 
-                // Uniform parameters and the free packet live one activation
-                // apart, so the ordinary 32-cell cutoff adds a unary bridge.
+                // Larger stack units can put request parameters beyond the
+                // ordinary 32-cell cutoff, introducing a unary byte bridge.
                 // Bound the static case-table distance and only expand these
                 // shared request helpers, rather than every scalar copy site.
-                if direct_uniform_request
-                    && emitter.config.uniform_frames()
-                    && source.abs_diff(zero) <= 256
-                {
+                if direct_request && source.abs_diff(zero) <= 256 {
                     emitter.emit_nibble_countdown_level(source, bits[0], bits[4], 0);
                 } else {
                     emitter.decompose_transport_nibbles(source, zero, bits[0], bits[4]);

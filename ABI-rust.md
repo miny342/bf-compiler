@@ -1531,10 +1531,12 @@ nibble−27.57%、nibble＋直接比較−33.52%。展開BFはそれぞれ＋21.
 この初回測定では既存anchor併用版／selfhostにはRLE・展開BFで劣った。
 [実装・同一入力比較](optimize_logs/RUST_UNIFORM_FRAME_EVALUATION_20261031.md)。
 
-2026-11-01以降、nibble有効時のwide要求では、sourceとroute scratchが256セル以内なら
+2026-11-01以降、uniformと通常frameのnibble有効時のwide要求では、sourceとroute scratchが256セル以内なら
 sourceで直接countdownし、追加のbyte bridgeを省く。展開を共有するindex／store payloadのhelperだけに適用する。
 通常global copyの32セル判定は維持する。同一入力のuniform＋nibble＋比較は623.23→599.07億RLE、
 展開BF＋1.23%。[調整と従来stackとの比較](optimize_logs/RUST_UNIFORM_STACK_GAP_EVALUATION_20261101.md)。
+通常D16も578.89→576.72億RLEとなる。stackのdata幅16〜256を比較した結果は
+[frame幅の比較](optimize_logs/RUST_FRAME_WIDTH_SWEEP_EVALUATION_20261101.md)を参照。
 
 `--enable-anchor-bank`との併用では、従来と同じ16本のanchor・phase guide・breadcrumbを
 activation幅`W`で配置する。粗いScanは16 activation、すなわち`16W`セルを飛ばす。

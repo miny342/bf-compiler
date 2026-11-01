@@ -62,6 +62,10 @@ BFCソース
 backendのregion emissionも既定ONだが、こちらは複数continuationを一度のdispatcher訪問で実行する別機構で、
 `--disable-region-emission`で独立に無効化する。一様frame実験ではregion emissionを常に無効化する。
 
+stackの割当単位はAPIの`AbiConfig::new(D)`と`lower_continuations_with_config_and_codegen_options`で比較できる。
+Dはdata幅で、head込みの物理幅はD+1。global pageのwire幅16は維持する。既定D16の変更はしていない。
+left stack・nibble・直接比較での[16〜256幅の比較](../../optimize_logs/RUST_FRAME_WIDTH_SWEEP_EVALUATION_20261101.md)を参照。
+
 `cir/argument_fields.rs`はinline選択後に1〜16cellのaggregate引数を既存のfield parameterへ分ける。
 callerの一時aggregateをscalar replacementとcopy forwardingの対象にし、calleeへ直接搬送する。
 値渡しと引数評価順は維持し、0cell・大きい引数・重複parameterは従来表現を使う。
