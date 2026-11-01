@@ -482,8 +482,9 @@ impl<'a> AbiEmitter<'a> {
             let (Location::Relative(left), Location::Relative(right)) = (left, right) else {
                 unreachable!("in-place comparison uses frame operands");
             };
-            // Each operand slot owns [zero, value, flag, zero]. Guards stay
-            // zero; the right-hand flag is consumed by result delivery below.
+            // Each operand has [zero, value, flag, zero]; neighboring banks may
+            // share an immutable boundary zero. The flag stays private and is
+            // consumed by result delivery below.
             (right, right + 1, right + 2, left, left - 1)
         } else {
             // The current PC packet is consumed before function instructions

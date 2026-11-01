@@ -378,6 +378,30 @@ struct PackedAggregateLayout {
     truth_guards: bool,
 }
 
+/// The trailing zero of an adjacent bank can also be the next bank's leading
+/// zero. Values and flags remain private; allocation heads are never shared.
+fn reserve_compare_bank(
+    next: &mut usize,
+    data_cells: usize,
+    trailing_zero: bool,
+) -> Result<usize, FrameLayoutError> {
+    debug_assert!(!trailing_zero || *next > 0);
+    let candidate = *next - usize::from(trailing_zero);
+    let start = if candidate % data_cells + 4 <= data_cells {
+        candidate
+    } else {
+        let within = *next % data_cells;
+        next.checked_add(if within + 4 > data_cells {
+            data_cells - within
+        } else {
+            0
+        })
+        .ok_or(FrameLayoutError::SizeOverflow)?
+    };
+    *next = start.checked_add(4).ok_or(FrameLayoutError::SizeOverflow)?;
+    Ok(start + 1)
+}
+
 impl FrameLayout {
     /// Lays out parameter, local, and temporary slots followed by outbox and
     /// context chunks. Passing zero outbox cells selects the scalar-only ABI.
@@ -692,8 +716,9 @@ impl FrameLayout {
             - self.config.logical_offset_from_head(index) as isize
     }
 
-    /// Reserve [zero, value, flag, zero] for selected comparison/truth operands. Keep
-    /// every bank within one data chunk so no allocation head is a guard.
+    /// Reserve [zero, value, flag, zero] for selected comparison/truth operands.
+    /// Frontier banks may share an adjacent immutable zero. Keep every bank
+    /// within one data chunk so no allocation head is a guard.
     /// All other scalar slots retain one-cell storage. Callers use this only
     /// for BF emission; the default layout and CIR cost estimates stay compact.
     pub(crate) fn reserve_compare_slots(
@@ -705,19 +730,19 @@ impl FrameLayout {
         }
         let mut offsets = Vec::with_capacity(self.value_cells);
         let mut next = 0usize;
+        let mut trailing_zero = false;
         for slot in 0..self.value_cells {
             if slots.contains(&slot) {
-                let within = next % self.config.chunk_cells();
-                if within + 4 > self.config.chunk_cells() {
-                    next = next
-                        .checked_add(self.config.chunk_cells() - within)
-                        .ok_or(FrameLayoutError::SizeOverflow)?;
-                }
-                offsets.push(next.checked_add(1).ok_or(FrameLayoutError::SizeOverflow)?);
-                next = next.checked_add(4).ok_or(FrameLayoutError::SizeOverflow)?;
+                offsets.push(reserve_compare_bank(
+                    &mut next,
+                    self.config.chunk_cells(),
+                    self.config.frontier() && trailing_zero,
+                )?);
+                trailing_zero = true;
             } else {
                 offsets.push(next);
                 next = next.checked_add(1).ok_or(FrameLayoutError::SizeOverflow)?;
+                trailing_zero = false;
             }
         }
         let new_chunks = checked_chunks(next, self.config)?;
@@ -758,34 +783,41 @@ impl FrameLayout {
             .map(|(i, slot)| (slot, usize::from(bits) + 1 + i))
             .collect::<BTreeMap<_, _>>();
         // Preserve the existing scalar placement, then use remaining resume
-        // padding for complete [zero,value,flag,zero] comparison banks. The
-        // spare lanes are in the final resume chunk, so no bank crosses a head.
+        // padding for [zero,value,flag,zero] comparison banks, sharing only
+        // immutable boundary zeros. No bank crosses an allocation head.
         let mut resume_next = usize::from(bits) + 1 + slots.len();
         let resume_end = chunks * self.config.chunk_cells();
+        let mut trailing_zero = slots.is_empty(); // The reserved PC zero is immutable too.
         for &slot in self.compare_slots.iter().rev() {
-            if resume_end - resume_next < 4 {
+            let mut trial_end = resume_next;
+            let value =
+                reserve_compare_bank(&mut trial_end, self.config.chunk_cells(), trailing_zero)?;
+            if trial_end > resume_end {
                 break;
             }
-            slots.insert(slot, resume_next + 1);
-            resume_next += 4;
+            slots.insert(slot, value);
+            resume_next = trial_end;
+            trailing_zero = true;
         }
         let mut offsets = Vec::with_capacity(self.value_cells);
         let mut next = 0;
+        let mut trailing_zero = false;
         for slot in 0..self.value_cells {
             if slots.contains_key(&slot) {
                 offsets.push(0);
                 continue;
             }
             if self.compare_slots.contains(&slot) {
-                let within = next % self.config.chunk_cells();
-                if within + 4 > self.config.chunk_cells() {
-                    next += self.config.chunk_cells() - within;
-                }
-                offsets.push(next + 1);
-                next += 4;
+                offsets.push(reserve_compare_bank(
+                    &mut next,
+                    self.config.chunk_cells(),
+                    trailing_zero,
+                )?);
+                trailing_zero = true;
             } else {
                 offsets.push(next);
                 next += 1;
+                trailing_zero = false;
             }
         }
         let old = self.value_chunks + self.outbox_chunks;
@@ -2066,6 +2098,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adjacent_comparison_banks_share_only_their_immutable_zero() {
+        let config = AbiConfig::default().with_bit_pc(true).with_frontier(true);
+        let mut frame = FrameLayout::new(config, 5, 0).unwrap();
+        frame.reserve_compare_slots(&(0..5).collect()).unwrap();
+        assert_eq!(frame.reserved_value_cells, 16);
+        assert_eq!(frame.value_chunks(), 1);
+        for slot in 0..4 {
+            assert_eq!(
+                frame.frame_offset(FrameSlot::new(slot)) + 2,
+                frame.frame_offset(FrameSlot::new(slot + 1)) - 1
+            );
+        }
+        // A data/flag cell never substitutes for a zero, and an allocation
+        // head breaks sharing even when banks are adjacent logically.
+        let mut next = 0;
+        let first = reserve_compare_bank(&mut next, 16, false).unwrap();
+        assert_eq!(first, 1);
+        next += 1; // Mutable ordinary scalar after the bank.
+        let separated = reserve_compare_bank(&mut next, 16, false).unwrap();
+        assert_eq!(separated, 6);
+        next = 16;
+        let across_head = reserve_compare_bank(&mut next, 16, true).unwrap();
+        assert_eq!(across_head, 17);
+    }
+
+    #[test]
     fn packed_static_fields_share_scalar_chunks_without_borrowing_portal_storage() {
         let first = FrameAggregateId::new(0);
         let second = FrameAggregateId::new(1);
@@ -2297,14 +2355,20 @@ mod tests {
                 occupied.insert(frame.left_resume_data_offset(bit));
             }
             assert!(occupied.insert(frame.resume_zero_offset()));
+            let mut zeros = BTreeSet::from([frame.resume_zero_offset()]);
             for i in 0..3 {
                 let offset = frame.frame_offset(FrameSlot::new(i));
                 assert!(occupied.insert(offset));
                 assert!(cleanup.contains(&offset));
                 if i < 2 {
                     assert!(frame.resume_slots.contains_key(&i));
-                    for delta in [-1, 1, 2] {
-                        assert!(occupied.insert(offset + delta));
+                    assert!(occupied.insert(offset + 1)); // Mutable flags never alias.
+                    assert!(cleanup.contains(&(offset + 1)));
+                    assert_ne!((offset + 1).rem_euclid(config.stride() as isize), 0);
+                    for delta in [-1, 2] {
+                        let zero = offset + delta;
+                        assert!(occupied.insert(zero) || zeros.contains(&zero));
+                        zeros.insert(zero);
                         assert!(cleanup.contains(&(offset + delta)));
                         assert_ne!((offset + delta).rem_euclid(config.stride() as isize), 0);
                     }
@@ -3121,6 +3185,7 @@ mod frontier_tests {
                         .map(|i| bottom + config.logical_offset_from_head(i) as isize)
                         .collect::<BTreeSet<_>>();
                     assert!(occupied.insert(frame.resume_zero_offset()));
+                    let mut zeros = BTreeSet::from([frame.resume_zero_offset()]);
                     for i in 0..locals {
                         let offset = frame.frame_offset(FrameSlot::new(i));
                         assert!(offset < 0 && offset.rem_euclid(config.stride() as isize) != 0);
@@ -3129,8 +3194,12 @@ mod frontier_tests {
                             "bits={bits} locals={locals} result={result}"
                         );
                         if guards.contains(&i) {
-                            for guard in [offset - 1, offset + 1, offset + 2] {
-                                assert!(occupied.insert(guard));
+                            assert!(occupied.insert(offset + 1));
+                            assert_ne!((offset + 1).rem_euclid(config.stride() as isize), 0);
+                            for zero in [offset - 1, offset + 2] {
+                                assert!(occupied.insert(zero) || zeros.contains(&zero));
+                                assert_ne!(zero.rem_euclid(config.stride() as isize), 0);
+                                zeros.insert(zero);
                             }
                         }
                     }

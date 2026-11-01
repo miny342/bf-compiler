@@ -1,5 +1,118 @@
 use super::*;
 
+#[test]
+fn shared_compare_zeros_preserve_dynamic_operands_aliases_and_rle_counts() {
+    use FrameInstruction as I;
+    let f = FunctionId::new(0);
+    let at = |i| Address::Frame(FrameSlot::new(i));
+    let mut body = vec![
+        I::Input { dst: at(0) },
+        I::Input { dst: at(1) },
+        I::Compare {
+            left: at(0),
+            right: at(1),
+            dst: at(0),
+            true_value: 77,
+            false_value: 9,
+        },
+    ];
+    body.extend((0..2).map(|i| I::Output { src: at(i) }));
+    body.extend([
+        I::Input { dst: at(0) },
+        I::Input { dst: at(1) },
+        I::SubWithBorrow {
+            left: at(1),
+            right: at(0),
+            difference: at(0),
+            borrow: at(1),
+            true_value: 77,
+            false_value: 9,
+        },
+    ]);
+    body.extend((0..2).map(|i| I::Output { src: at(i) }));
+    body.push(I::Input { dst: at(0) });
+    let program = ContinuationProgram::new(
+        f,
+        vec![FunctionDescriptor::new(
+            f,
+            vec![],
+            2,
+            ValueType::Void,
+            id(1),
+        )],
+        vec![Continuation::new(
+            id(1),
+            f,
+            vec![
+                I::Input { dst: at(0) },
+                I::Loop {
+                    condition: at(0),
+                    body,
+                },
+            ],
+            Terminator::Halt,
+        )],
+    )
+    .unwrap();
+    let mut input = Vec::new();
+    for a in [0, 1, 2, 127, 128, 254, 255] {
+        for b in 0..=255 {
+            input.extend([1, a, b, a, b]);
+        }
+    }
+    input.push(0);
+    let mut expected = Vec::new();
+    crate::run_continuations_with_io(
+        &program,
+        &mut input.as_slice(),
+        &mut expected,
+        Default::default(),
+        |_| {},
+    )
+    .unwrap();
+    for (uniform_frames, left_stack) in [(false, false), (false, true), (true, true)] {
+        let bf = lower_continuations_with_codegen_options(
+            &program,
+            AbiCodegenOptions {
+                uniform_frames,
+                left_stack,
+                inplace_compare: true,
+                static_frames: false,
+                region_emission: false,
+                unlimited_tape: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut code = Vec::new();
+        bf.write_compressed_source(&mut code).unwrap();
+        let mut rle_count = None;
+        for disabled in [false, true] {
+            let result = bf_interpreter::run_with_options(
+                &code,
+                &input,
+                bf_interpreter::RunOptions {
+                    unbounded_tape: true,
+                    collect_stats: true,
+                    disable_clear: disabled,
+                    disable_scan: disabled,
+                    disable_transfer: disabled,
+                    disable_countdown: disabled,
+                    disable_remote_transfer: disabled,
+                    disable_compare: disabled,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(result.output, expected);
+            if let Some(count) = rle_count {
+                assert_eq!(count, result.stats.executed_rle_instructions);
+            }
+            rle_count = Some(result.stats.executed_rle_instructions);
+        }
+    }
+}
+
 fn check_constant_borrow_tree(bound: u8, difference: usize, borrow: usize, same_input: bool) {
     use FrameInstruction as I;
     let f = FunctionId::new(0);

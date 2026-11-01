@@ -1509,6 +1509,15 @@ valueだけでなく前後のguardも含める。自己入力のD16/13bitでは�
 添字を直接forwardできる経路では追加予約が不要になる。
 [arena_cell_readの実配置とscratch予約](optimize_logs/RUST_ARENA_CELL_FRAME_AUDIT_EVALUATION_20261101.md)。
 
+frontierの比較bankは、同一data chunk内で隣接する場合に境界zeroを共有できる。
+`zero | valueA | flagA | zero | valueB | flagB | zero`となり、2bankは8→7セル、
+連続5bankは20→16セルになる。値とflagは共有しない。
+resume側では通常scalarがなく予約zeroと連続する場合、そのzeroもleading guardに使える。
+allocation headを跨ぐ場合や間に通常変数が入る場合は共有しない。
+zero同士だけのaliasを許し、named data・flag・PC bits・outboxとは分離する。
+この配置は直接比較option内でuniformにも適用する。byte/context ABIの従来配置は維持する。
+[共有zero配置と実行評価](optimize_logs/RUST_SHARED_COMPARE_ZERO_EVALUATION_20261101.md)。
+
 ### portal exchangeと共有操作selector（2026-10-12）
 
 Rust内部CIRの`AggregateExchange { region, offset, source, destination, return_to }`は、
