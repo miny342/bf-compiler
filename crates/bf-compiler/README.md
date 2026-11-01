@@ -98,23 +98,31 @@ callerの一時aggregateをscalar replacementとcopy forwardingの対象にし�
 ## 選択式のBF生成option
 
 nibble・直接比較・Anchor16は既定OFFで、独立に選択できる。bit-PCと固定global contextは既定ONである。
-通常/圧縮BFとprofile付き出力に共通である。
+左stack（256KiB予約）と右拡張テープも既定ON。uniform stackは既定OFF。
+通常/圧縮BFとprofile付き出力、公開CIR入力に共通である。
 
 | CLI | `AbiCodegenOptions` | 動作 |
 |---|---|---|
+| `--enable-left-stack` / `--disable-left-stack` | `left_stack`（既定true） | anchorの左へstackを確保する。既定は256KiB予約、`--stack-kib N`で変更。frame payload幅は16のまま。 |
+| `--unlimited-tape` / `--limited-tape` | `unlimited_tape`（既定true） | 既定は右拡張テープ。limitedは30,000セルへの配置検査を有効化。小さい左stackプログラムなら例えば`--limited-tape --stack-kib=4`。interpreterにも同名指定がある。 |
+| `--enable-global-pool` / `--disable-global-pool` | `shared_global_pool`（既定true） | 左stack＋新版portalでglobal配列を共有compact／heap poolへ配置する。 |
 | `--enable-nibble-transfer` | `nibble_transfer` | global搬送のbyteをnibbleへ分解する。動的wide portalの応答は1bitずつ搬送する。動的frontierの定数右辺SubWithBorrowもbit treeで生成する。 |
 | `--enable-inplace-compare` | `inplace_compare` | 比較に使うFrameSlotにzero/flagを予約し、ABI Scratchへのoperand搬送を省く。 |
 | `--enable-anchor-bank` | `anchor_bank` | 16 anchorsを使い、global往復を16割当単位ずつ走査する。通常D16では272 cells、uniformでは16 activation分。 |
 | `--disable-static-frames` / `--enable-static-frames` | `static_frames`（既定true） | globalへアクセスする閉じた非再帰関数群を、関数ごとの固定contextで実行する。無効化すると全関数を動的frameへ戻す。 |
 | `--enable-uniform-frames` / `--disable-uniform-frames` | `uniform_frames`（既定false） | 実験用selfhost型の一様activation。幅を全関数の最大local・返値幅から決定し、left stack／bit-PC／共有poolを使用する。static frames・region emissionは無効になる。nibble・直接比較・anchor bank・stack容量指定は併用可能。 |
 | `--disable-pool-bounds-checks` / `--enable-pool-bounds-checks` | `pool_bounds_checks`（既定true） | 共有poolへ置くglobal配列の動的slice範囲検査を選択する。OFFでは要求span全体が元の配列内に収まることが前提で、範囲外アクセスは生成BF上のUBとなる。left stack＋global pool／uniform向け。 |
-| `--disable-bit-pc` / `--enable-bit-pc` | `bit_pc`（既定true） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。無効化すると従来byte-PCへ戻す。旧`--experimental-bit-pc`は有効化alias。 |
+| `--disable-bit-pc` / `--enable-bit-pc` | `bit_pc`（既定true） | PCをコンパイル時に1〜16bitへ符号化し、破壊二分岐でconsumeする。動的frame・static frameの両方に対応。無効化すると従来byte-PCへ戻す。stack方向未指定なら右stackへ戻す。APIでは`left_stack = false`も指定。旧`--experimental-bit-pc`は有効化alias。 |
 | `--disable-array-portal` / `--enable-array-portal` | `array_portal`（既定true） | frontier bit-PC上で新版array portalを使う。無効化やbyte-PC選択では従来portalへ戻す。旧`--experimental-array-portal`は有効化alias。 |
 
 `--disable-pool-bounds-checks`はsourceと`--cir-input`の両方で使えるBF生成optionである。
 検査ONでは範囲外readが0、writeが無効果となる。OFFではpool化が追加する検査を省く。
 CIR VMは引き続き範囲外を診断するため、`--run-ir`とはこのoptionを併用できない。
-指定が複数ある場合は最後のenable/disableが優先される。
+指定が複数ある場合は最後のenable/disableが優先される。tape指定も最後を使う。
+明示的なtape／stack方向指定は`--run-ir`と併用できないが、既定値はIR実行を妨げない。
+`compile_continuations`／`lower_continuations`も左stack・拡張テープが既定。
+`*_unbounded` APIは互換のため残す。`RunOptions::default()`も拡張テープを使う。
+内部の`BFC_EVAL_DIRECT_REGION`等による引数binding試験は旧右stack向け。左stackでは通常のregion emissionを使い、この試験経路には入らない。
 
 bit-PC版は通常関数の独立ABI contextを持たず、必要幅のresume bits（最大16bit）と
 zero 1 cellを確保し、chunkの残りをlocalへ使う。scalar/aggregateの返値は右詰め共通outboxへ置く。

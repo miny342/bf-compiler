@@ -28,13 +28,14 @@ version 0の配列規約は互換APIと基本構造の説明として残し、�
 [static_layout.rs](crates/bf-compiler/src/backend/static_layout.rs)、
 呼出し・搬送・dispatchは[backend/codegen](crates/bf-compiler/src/backend/codegen/mod.rs)にある。
 
-## 左向きstackの選択配置（2026-10-31）
+## 左向きstackの既定配置（2026-11-02）
 
-`--enable-left-stack --unlimited-tape`で、selfhostの左stack配置をRustのbit-PC frontier ABIに
-合わせた配置を選べる。既定は従来の右stack。`--disable-left-stack`で明示的に戻せる。
+既定はselfhostの左stack配置をRustのbit-PC frontier ABIに合わせた配置とする。
+`--disable-left-stack`で従来の右stackへ戻せる。compilerとinterpreterは既定で右拡張テープを使う。
 予約幅は`--stack-kib N`または`--stack-kib=N`で1〜16383 KiB、省略時256 KiB。
-小さい予約幅で全静的領域が収まる場合は、`--unlimited-tape`を省略できる。
-byte-PCおよび旧context ABIとの併用はエラーにする。
+`--limited-tape`で30,000セルへの配置検査を有効にする。左stackでは例えば`--stack-kib=4`も指定し、全静的領域が収まる必要がある。
+`--unlimited-tape`で制限を外せる。両指定時は最後が優先。
+byte-PCを選ぶCLIでは、stack方向の明示指定がなければ右stackへ戻す。明示的な左stackとbyte-PC／旧context ABIの併用はエラー。APIでbyte-PCを使う場合も`left_stack = false`を指定する。
 
 ```text
 低アドレス ← [空きstack | next PC | callee locals | saved resume PC | caller locals ...]
@@ -819,9 +820,9 @@ Continuation IRが表現できるaggregate payloadは最大65,536 cellであり�
 `0..=65,535`なのでlittle-endianの2 cellで十分である。この2 cell値はsourceから構築、保存、比較、
 returnできる整数型ではなく、portal呼出しの間だけ存在するcompiler-owned値である。
 
-通常compileではstatic領域と各frameの物理layoutに30,000-cell tapeのcapacity checkを適用する。
-現行の`*_unbounded` APIが外すのはstatic layout側のcapacity checkであり、function frameは引き続き
-30,000-cell上限を満たさなければならない。
+既定compileと`*_unbounded` APIは右拡張テープを前提とする。
+`AbiCodegenOptions::unlimited_tape = false`／`--limited-tape`で30,000-cellの配置検査を有効にする。
+左stackの予約幅はこれと独立した有限領域であり、activationが予約内に収まる必要がある。
 
 version 1では共通contextのlogical fieldを次のように解釈する。
 

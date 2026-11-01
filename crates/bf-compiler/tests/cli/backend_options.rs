@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn default_left_stack_and_unlimited_tape_have_explicit_opt_outs() {
+    let root = test_root().with_file_name(format!("default-stack-tape-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.bfc"), "void main(){output(65);}").unwrap();
+    fs::write(root.join("main.cir"), cir_fixture()).unwrap();
+    for input in [vec!["main.bfc"], vec!["--cir-input", "main.cir"]] {
+        let compile = |flags: &[&str]| {
+            let mut args = vec!["--compressed-bf"];
+            args.extend_from_slice(flags);
+            args.extend_from_slice(&input);
+            run_bfc(&root, &args)
+        };
+        let default = compile(&[]);
+        assert!(default.status.success(), "{:?}", default.stderr);
+        let explicit = compile(&[
+            "--enable-left-stack",
+            "--unlimited-tape",
+            "--disable-uniform-frames",
+        ]);
+        assert!(explicit.status.success(), "{:?}", explicit.stderr);
+        assert_eq!(explicit.stdout, default.stdout);
+        let stats = bf_interpreter::run_with_stats(&default.stdout, b"").unwrap();
+        // A program without global accesses need not touch the anchor itself.
+        assert!(stats.stats.max_pointer > 250 * 1024);
+        let limited = compile(&["--limited-tape"]);
+        assert!(!limited.status.success());
+        let limited = compile(&["--unlimited-tape", "--limited-tape", "--stack-kib=4"]);
+        assert!(limited.status.success(), "{:?}", limited.stderr);
+        let bounded = bf_interpreter::run_with_options(
+            &limited.stdout,
+            b"",
+            bf_interpreter::RunOptions {
+                unbounded_tape: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(bounded.output, stats.output);
+        let restored = compile(&["--limited-tape", "--unlimited-tape"]);
+        assert!(restored.status.success(), "{:?}", restored.stderr);
+        assert_eq!(restored.stdout, default.stdout);
+        let right = compile(&["--disable-left-stack"]);
+        assert!(right.status.success(), "{:?}", right.stderr);
+        assert_ne!(right.stdout, default.stdout);
+        assert_eq!(
+            bf_interpreter::run(&right.stdout, b"").unwrap(),
+            stats.output
+        );
+    }
+    assert!(run_bfc(&root, &["--run-ir", "main.bfc"]).status.success());
+    for flag in ["--limited-tape", "--unlimited-tape", "--enable-left-stack"] {
+        let output = run_bfc(&root, &["--run-ir", flag, "main.bfc"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--run-ir cannot be combined"));
+    }
+}
+
+#[test]
 fn pool_bounds_flags_apply_to_source_and_public_cir_and_can_restore_checks() {
     let root = test_root().with_file_name(format!("pool-bounds-options-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
@@ -245,7 +303,7 @@ fn left_stack_options_cover_source_and_public_cir() {
     }
     for flags in [
         vec!["--enable-left-stack", "--disable-bit-pc"],
-        vec!["--enable-left-stack"], // Default 256 KiB exceeds the bounded tape.
+        vec!["--enable-left-stack", "--limited-tape"], // 256 KiB exceeds the bounded tape.
         vec!["--stack-kib=0"],
         vec!["--stack-kib", "16384"],
     ] {
@@ -334,6 +392,7 @@ fn array_portal_defaults_cover_source_cir_aliases_and_legacy_opt_out() {
             (Some("--disable-bit-pc"), false),
         ] {
             let mut args = vec![
+                "--disable-global-pool",
                 "--compressed-bf",
                 "--profile-map-output",
                 "portal.json",
@@ -642,11 +701,14 @@ fn transport_flags_are_opt_in_for_dynamic_source_cir_and_all_output_formats() {
             for flags in 0..8 {
                 let nibble = flags & 1 != 0;
                 let mut arguments = input.clone();
+                arguments.push("--disable-global-pool");
                 // These flags specialize dynamic frame/global crossings.
                 // Fixed contexts are covered separately below.
                 arguments.push("--disable-static-frames");
                 if unbounded {
                     arguments.push("--unlimited-tape");
+                } else {
+                    arguments.extend(["--limited-tape", "--stack-kib=4"]);
                 }
                 if nibble {
                     arguments.push("--enable-nibble-transfer");
@@ -1320,6 +1382,7 @@ fn experimental_array_portal_supports_public_cir_and_profile_formats() {
             for fixed in [false, true] {
                 for nibbles in [false, true] {
                     let mut args = vec![
+                        "--disable-global-pool",
                         "--experimental-array-portal",
                         "--profile-map-output",
                         "portal.map.json",

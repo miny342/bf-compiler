@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::{run_reference, test_profile_map};
+use crate::tests::{run_limited_with_stats as run_with_stats, run_reference, test_profile_map};
 use bf_profiling::ProfileRange;
 
 const OLD_COMPARE: &[u8] = b"[>>+<[-<->>-]>[-<<[-]>>>]<<<]";
@@ -8,6 +8,7 @@ const REMOTE: &[u8] = b"[->[>>]>+<<<[<<]>]";
 
 fn options(mask: u8) -> RunOptions {
     RunOptions {
+        unbounded_tape: false,
         disable_rle: mask & 1 != 0,
         disable_clear: mask & 2 != 0,
         disable_scan: mask & 4 != 0,

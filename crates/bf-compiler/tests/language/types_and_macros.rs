@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 
 use bf_compiler::{
     AbiCodegenOptions, AbiConfig, AbiField, PROTOCOL_CELLS, StaticLayout, ValueType,
-    compile_source, lower_continuations_with_codegen_options, lower_continuations_with_config,
-    lower_source,
+    lower_continuations_with_codegen_options, lower_continuations_with_config, lower_source,
 };
 use bf_interpreter::run;
 
@@ -90,6 +89,7 @@ fn execute_with_global_region_canaries(
         &program,
         AbiCodegenOptions {
             bit_pc,
+            left_stack: false,
             static_frames: false,
             // Probes use StaticLayout's legacy chunked payload geometry.
             array_portal: false,
@@ -488,7 +488,15 @@ fn a_valid_but_unplaceable_large_type_is_rejected_by_the_target_layout() {
         "the source type itself is valid"
     );
     assert!(
-        compile_source(source).is_err(),
-        "the 30,000-cell target cannot place it"
+        bf_compiler::lower_continuations_with_codegen_options(
+            &lower_source(source).unwrap(),
+            AbiCodegenOptions {
+                left_stack: false,
+                unlimited_tape: false,
+                ..Default::default()
+            }
+        )
+        .is_err(),
+        "the explicit 30,000-cell target cannot place it"
     );
 }

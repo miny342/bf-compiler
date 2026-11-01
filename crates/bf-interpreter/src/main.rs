@@ -261,7 +261,7 @@ fn parse_arguments(
     let mut arguments = arguments.into_iter();
     let mut print_stats = false;
     let mut print_timings = false;
-    let mut unlimited_tape = false;
+    let mut unlimited_tape = true;
     let mut disable_rle = false;
     let mut disable_clear = false;
     let mut disable_scan = false;
@@ -287,6 +287,8 @@ fn parse_arguments(
             print_timings = true;
         } else if argument == "--unlimited-tape" {
             unlimited_tape = true;
+        } else if argument == "--limited-tape" {
+            unlimited_tape = false;
         } else if argument == "--disable-rle" {
             disable_rle = true;
         } else if argument == "--disable-clear" {
@@ -929,7 +931,7 @@ fn duration_percent(numerator: u128, denominator: u128) -> f64 {
 
 fn usage(executable: &OsStr) -> String {
     format!(
-        "usage: {} [--stats] [--timings] [--unlimited-tape] \
+        "usage: {} [--stats] [--timings] [--unlimited-tape|--limited-tape] \
          [--disable-rle] [--disable-clear] [--disable-scan] [--disable-transfer] \
          [--disable-countdown] [--disable-remote-transfer] [--disable-compare] \
          [--progress-interval 10s] [--no-progress] [--profile-map PATH] [--accept-embedded-profile] \

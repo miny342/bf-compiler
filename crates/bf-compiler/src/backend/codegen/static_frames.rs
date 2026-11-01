@@ -1777,6 +1777,8 @@ mod tests {
         for bits in [false, true] {
             let options = AbiCodegenOptions {
                 bit_pc: bits,
+                left_stack: false,
+                unlimited_tape: false,
                 ..Default::default()
             };
             assert!(options.static_frames);

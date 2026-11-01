@@ -22,6 +22,7 @@ fn verify_case(name: &str, source: &str, cases: &[(u8, &[u8])]) {
                             .env("BFC_EVAL_DIRECT_RESUME_CODE_LIMIT", resume_limit)
                             .env("BFC_EVAL_DIRECT_BINDINGS", binding_mode)
                             .args([
+                                "--disable-left-stack",
                                 "--disable-function-inline",
                                 "--compressed-bf",
                                 "--profile-granularity",
@@ -351,6 +352,37 @@ fn direct_bindings_cover_allocated_argument_aliases() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn left_stack_uses_safe_regions_when_right_stack_trials_are_requested() {
+    let root = test_root().with_file_name(format!("left-direct-trials-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.bfc"),
+        "cell[4] a; cell g;cell f(cell n){if(n){return a[n];}g+=1;return g;}void main(){a[1]=65;a[3]=67;cell n=input();output(f(n));output(f(0));output(f(n));}").unwrap();
+    for mode in ["0", "1", "2"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_bfc"))
+            .current_dir(&root)
+            .env("BFC_EVAL_DIRECT_REGION", "2")
+            .env("BFC_EVAL_DIRECT_DYNAMIC", "1")
+            .env("BFC_EVAL_DIRECT_BINDINGS", mode)
+            .env("BFC_EVAL_DIRECT_CODE_LIMIT", "65536")
+            .args([
+                "--disable-function-inline",
+                "--disable-static-frames",
+                "--compressed-bf",
+                "main.bfc",
+            ])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+        for (input, expected) in [(1, [65, 1, 65]), (3, [67, 1, 67])] {
+            assert_eq!(
+                bf_interpreter::run(&result.stdout, &[input]).unwrap(),
+                expected
+            );
         }
     }
 }

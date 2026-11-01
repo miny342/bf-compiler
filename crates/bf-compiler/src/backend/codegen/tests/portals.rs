@@ -109,16 +109,19 @@ fn portal_field_offsets_preserve_live_fields_and_frame_or_payload_aliases() {
                 .unwrap();
                 for options in [
                     AbiCodegenOptions {
+                        left_stack: false,
                         array_portal: false,
                         ..Default::default()
                     },
                     AbiCodegenOptions::default(),
                     AbiCodegenOptions {
+                        left_stack: false,
                         nibble_transfer: true,
                         anchor_bank: true,
                         ..Default::default()
                     },
                     AbiCodegenOptions {
+                        left_stack: false,
                         static_frames: false,
                         ..Default::default()
                     },
@@ -678,10 +681,16 @@ fn version_one_source_accessor_plan_stays_compact() {
     assert!(plan.ordered_sites.len() < 16);
     {
         let chunk_cells = 16;
-        let generated =
-            lower_continuations_with_config(&program, AbiConfig::new(chunk_cells).unwrap())
-                .unwrap()
-                .to_source();
+        let generated = lower_continuations_with_config_and_codegen_options(
+            &program,
+            AbiConfig::new(chunk_cells).unwrap(),
+            AbiCodegenOptions {
+                left_stack: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .to_source();
         assert!(
             generated.len() < 5_000_000,
             "D={chunk_cells}: {} bytes, {} portal leaves",

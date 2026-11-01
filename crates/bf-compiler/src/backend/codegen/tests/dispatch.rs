@@ -338,6 +338,7 @@ fn dispatcher_rejects_a_sparse_encoded_page() {
             ProfileGranularity::Abi,
             AbiCodegenOptions {
                 bit_pc: false,
+                left_stack: false,
                 region_emission: false,
                 static_frames,
                 ..Default::default()
@@ -393,6 +394,7 @@ fn dispatcher_counts_down_contiguous_high_byte_pages() {
         ProfileGranularity::Abi,
         AbiCodegenOptions {
             bit_pc: false,
+            left_stack: false,
             region_emission: false,
             ..Default::default()
         },
@@ -449,6 +451,7 @@ fn dispatcher_rejects_sparse_encoded_high_byte_pages() {
             ProfileGranularity::Abi,
             AbiCodegenOptions {
                 bit_pc: false,
+                left_stack: false,
                 region_emission: false,
                 static_frames,
                 ..Default::default()

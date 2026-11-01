@@ -77,7 +77,7 @@ pub struct RunResult {
 }
 
 /// Options for the configurable interpreter entry point.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct RunOptions {
     /// Disable RLE execution and every optimization built on it.
     /// Compressed BF is still decoded, but each command executes separately.
@@ -94,11 +94,31 @@ pub struct RunOptions {
     pub disable_remote_transfer: bool,
     /// Disable both comparison-loop idioms, leaving generic optimizations enabled.
     pub disable_compare: bool,
+    /// Grow the tape rightward when necessary (default). False selects 30,000 cells.
     pub unbounded_tape: bool,
     pub collect_stats: bool,
     pub collect_timings: bool,
     pub profile: Option<ProfileOptions>,
     pub progress: Option<ProgressOptions>,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            disable_rle: false,
+            disable_clear: false,
+            disable_scan: false,
+            disable_transfer: false,
+            disable_countdown: false,
+            disable_remote_transfer: false,
+            disable_compare: false,
+            unbounded_tape: true,
+            collect_stats: false,
+            collect_timings: false,
+            profile: None,
+            progress: None,
+        }
+    }
 }
 
 impl fmt::Debug for RunOptions {
@@ -391,9 +411,9 @@ pub fn run_with_stats(source: &[u8], input: &[u8]) -> Result<RunResult, Error> {
 
 /// Runs a program on a tape that grows to the right when necessary.
 ///
-/// This development mode is intended for the self-host compiler. Moving left
-/// of cell zero remains an error, and instruction accounting is identical to
-/// [`run_with_stats`].
+/// This is also the default mode used by [`run_with_stats`]. Moving left of
+/// cell zero remains an error. Use [`run_with_options`] with
+/// [`RunOptions::unbounded_tape`] set to `false` for a 30,000-cell tape.
 pub fn run_unbounded_with_stats(source: &[u8], input: &[u8]) -> Result<RunResult, Error> {
     run_with_options(
         source,
@@ -2881,13 +2901,71 @@ mod tests {
         TEST_INTERRUPTED.load(Ordering::Relaxed)
     }
 
+    // Reference-VM and boundary regressions deliberately use the limited tape.
+    pub(super) fn limited_options() -> RunOptions {
+        RunOptions {
+            unbounded_tape: false,
+            ..RunOptions::default()
+        }
+    }
+
+    pub(super) fn run_limited_with_stats(source: &[u8], input: &[u8]) -> Result<RunResult, Error> {
+        run_with_options(
+            source,
+            input,
+            RunOptions {
+                collect_stats: true,
+                ..limited_options()
+            },
+        )
+    }
+
+    fn run_limited(source: &[u8], input: &[u8]) -> Result<Vec<u8>, Error> {
+        Ok(run_limited_with_stats(source, input)?.output)
+    }
+
+    #[test]
+    fn default_tape_grows_and_limited_mode_keeps_both_boundaries() {
+        let source = b"@BFCRLE1;>30007+.<30007.";
+        assert!(RunOptions::default().unbounded_tape);
+        assert_eq!(super::run(source, b"").unwrap(), [1, 0]);
+        assert_eq!(run_unbounded(source, b"").unwrap(), [1, 0]);
+        for raw in [false, true] {
+            let options = RunOptions {
+                disable_rle: raw,
+                ..Default::default()
+            };
+            assert_eq!(
+                run_with_options(source, b"", options.clone())
+                    .unwrap()
+                    .output,
+                [1, 0]
+            );
+            assert!(matches!(
+                run_with_options(
+                    source,
+                    b"",
+                    RunOptions {
+                        unbounded_tape: false,
+                        ..options
+                    }
+                ),
+                Err(Error::TapeOverflow { .. })
+            ));
+        }
+        assert!(matches!(
+            super::run(b"<", b""),
+            Err(Error::TapeUnderflow { .. })
+        ));
+    }
+
     pub(super) fn run_reference(source: &[u8], input: &[u8]) -> Result<RunResult, Error> {
         let instructions = parse(source)?;
         execute_reference(&instructions, input)
     }
 
     pub(super) fn assert_matches_reference(source: &[u8], input: &[u8]) -> RunResult {
-        let optimized = run_with_stats(source, input).unwrap();
+        let optimized = run_limited_with_stats(source, input).unwrap();
         let reference = run_reference(source, input).unwrap();
         assert_eq!(optimized.output, reference.output);
         assert_eq!(
@@ -2919,7 +2997,7 @@ mod tests {
                         *callback_snapshot.lock().unwrap() = Some(progress.clone());
                     }),
                 }),
-                ..RunOptions::default()
+                ..limited_options()
             },
         );
         TEST_INTERRUPTED.store(false, Ordering::Relaxed);
@@ -3014,7 +3092,7 @@ mod tests {
                             map: map.clone(),
                             mode,
                         }),
-                        ..RunOptions::default()
+                        ..limited_options()
                     };
                     let baseline = run_with_options(
                         source,
@@ -3084,7 +3162,7 @@ mod tests {
         let source = b"@BFCRLE2;@BFCDBG2;@F0001:686f74;@F0002:636f6c64;@ENDDBG;\
             @P1;+@C0001;+3@P2;[->+<]@P0;>.@P1;>[@C0002;+.@P1;]";
         let map = bf_profiling::embedded_profile_map(source).unwrap().unwrap();
-        let baseline = run_with_stats(source, b"").unwrap();
+        let baseline = run_limited_with_stats(source, b"").unwrap();
         assert_eq!(baseline.output, [4]);
         for mode in [
             ProfileMode::Counters,
@@ -3101,7 +3179,7 @@ mod tests {
                         map: map.clone(),
                         mode,
                     }),
-                    ..RunOptions::default()
+                    ..limited_options()
                 },
             )
             .unwrap();
@@ -3151,7 +3229,7 @@ mod tests {
                     map,
                     mode: ProfileMode::Counters,
                 }),
-                ..RunOptions::default()
+                ..limited_options()
             },
         )
         .unwrap();
@@ -3187,9 +3265,9 @@ mod tests {
         assert_eq!(embedded_map.bf, map.bf);
         assert_eq!(embedded_map.ranges, map.ranges);
         for input in [0, 1, 127, 254, 255] {
-            let baseline = run_with_stats(&plain, &[input]).unwrap();
+            let baseline = run_limited_with_stats(&plain, &[input]).unwrap();
             for source in [compressed.as_slice(), embedded.as_bytes()] {
-                assert_eq!(run_with_stats(source, &[input]).unwrap(), baseline);
+                assert_eq!(run_limited_with_stats(source, &[input]).unwrap(), baseline);
                 for mode in [
                     ProfileMode::Counters,
                     ProfileMode::Exact,
@@ -3203,7 +3281,7 @@ mod tests {
                             map: map.clone(),
                             mode,
                         }),
-                        ..RunOptions::default()
+                        ..limited_options()
                     };
                     let expected = run_with_options(&plain, &[input], options.clone()).unwrap();
                     let actual = run_with_options(source, &[input], options).unwrap();
@@ -3225,13 +3303,13 @@ mod tests {
 
     #[test]
     fn compressed_counts_are_opt_in_and_errors_use_physical_offsets() {
-        assert_eq!(run(b"+163.", b"").unwrap(), [1]);
-        assert_eq!(run(b"@P163;+163.", b"").unwrap(), [1]);
-        assert_eq!(run(b"@BFCRLE1;+163.", b"").unwrap(), [163]);
-        assert_eq!(run(b"@BFCRLE1;+513.", b"").unwrap(), [1]);
-        assert_eq!(run(b"@BFCRLE2;+a.", b"").unwrap(), [10]);
-        assert_eq!(run(b"@BFCRLE2;+A.", b"").unwrap(), [10]);
-        assert_eq!(run(b"@BFCRLE2;+ff.", b"").unwrap(), [255]);
+        assert_eq!(run_limited(b"+163.", b"").unwrap(), [1]);
+        assert_eq!(run_limited(b"@P163;+163.", b"").unwrap(), [1]);
+        assert_eq!(run_limited(b"@BFCRLE1;+163.", b"").unwrap(), [163]);
+        assert_eq!(run_limited(b"@BFCRLE1;+513.", b"").unwrap(), [1]);
+        assert_eq!(run_limited(b"@BFCRLE2;+a.", b"").unwrap(), [10]);
+        assert_eq!(run_limited(b"@BFCRLE2;+A.", b"").unwrap(), [10]);
+        assert_eq!(run_limited(b"@BFCRLE2;+ff.", b"").unwrap(), [255]);
         for source in [
             "@BFCRLE1;+0",
             "@BFCRLE1;>999999999999999999999999999",
@@ -3239,26 +3317,26 @@ mod tests {
             "@BFCRLE2;+000000",
         ] {
             assert!(matches!(
-                run(source.as_bytes(), b""),
+                run_limited(source.as_bytes(), b""),
                 Err(Error::InvalidEncoding(_))
             ));
         }
         let offset = bf_profiling::rle::HEADER.len();
         assert_eq!(
-            run(b"@BFCRLE1;<16", b""),
+            run_limited(b"@BFCRLE1;<16", b""),
             Err(Error::TapeUnderflow {
                 instruction_offset: offset
             })
         );
         assert_eq!(
-            run(b"@BFCRLE1;>30000", b""),
+            run_limited(b"@BFCRLE1;>30000", b""),
             Err(Error::TapeOverflow {
                 instruction_offset: offset
             })
         );
-        assert_eq!(run(b"@BFCRLE1;[<16]", b"").unwrap(), b"");
+        assert_eq!(run_limited(b"@BFCRLE1;[<16]", b"").unwrap(), b"");
         assert_eq!(
-            run(b"@BFCRLE1;>16[", b""),
+            run_limited(b"@BFCRLE1;>16[", b""),
             Err(Error::UnmatchedOpeningBracket { offset: offset + 3 })
         );
         let grown = run_unbounded_with_stats(b"@BFCRLE1;>30000+.<30000.", b"").unwrap();
@@ -3283,18 +3361,21 @@ mod tests {
 
     #[test]
     fn increment_and_decrement_wrap() {
-        assert_eq!(run(b"-.", b""), Ok(vec![255]));
-        assert_eq!(run(b"-.+.", b""), Ok(vec![255, 0]));
+        assert_eq!(run_limited(b"-.", b""), Ok(vec![255]));
+        assert_eq!(run_limited(b"-.+.", b""), Ok(vec![255, 0]));
     }
 
     #[test]
     fn input_and_output_are_binary() {
-        assert_eq!(run(b",.,.,.", &[0, 128, 255]), Ok(vec![0, 128, 255]));
+        assert_eq!(
+            run_limited(b",.,.,.", &[0, 128, 255]),
+            Ok(vec![0, 128, 255])
+        );
     }
 
     #[test]
     fn reports_execution_measurements() {
-        let result = run_with_stats(b"++[>++<-]>.", b"").unwrap();
+        let result = run_limited_with_stats(b"++[>++<-]>.", b"").unwrap();
         assert_eq!(result.output, vec![4]);
         assert_eq!(result.stats.executed_instructions, 17);
         assert_eq!(result.stats.executed_rle_instructions, 14);
@@ -3303,22 +3384,22 @@ mod tests {
 
     #[test]
     fn eof_sets_the_current_cell_to_zero() {
-        assert_eq!(run(b"+,.", b""), Ok(vec![0]));
+        assert_eq!(run_limited(b"+,.", b""), Ok(vec![0]));
     }
 
     #[test]
     fn zero_skips_nested_loop() {
-        assert_eq!(run(b"[+[.-]].", b""), Ok(vec![0]));
+        assert_eq!(run_limited(b"[+[.-]].", b""), Ok(vec![0]));
     }
 
     #[test]
     fn reports_unmatched_brackets_using_source_offsets() {
         assert_eq!(
-            run(b"comment [ +", b""),
+            run_limited(b"comment [ +", b""),
             Err(Error::UnmatchedOpeningBracket { offset: 8 })
         );
         assert_eq!(
-            run(b"abc]", b""),
+            run_limited(b"abc]", b""),
             Err(Error::UnmatchedClosingBracket { offset: 3 })
         );
     }
@@ -3326,7 +3407,7 @@ mod tests {
     #[test]
     fn checks_both_tape_boundaries() {
         assert_eq!(
-            run(b"comment <", b""),
+            run_limited(b"comment <", b""),
             Err(Error::TapeUnderflow {
                 instruction_offset: 8
             })
@@ -3334,7 +3415,7 @@ mod tests {
 
         let source = vec![b'>'; TAPE_LEN];
         assert_eq!(
-            run(&source, b""),
+            run_limited(&source, b""),
             Err(Error::TapeOverflow {
                 instruction_offset: TAPE_LEN - 1
             })
@@ -3342,10 +3423,13 @@ mod tests {
     }
 
     #[test]
-    fn unbounded_mode_grows_right_without_changing_standard_mode() {
+    fn unbounded_mode_grows_right_without_changing_limited_mode() {
         let mut source = vec![b'>'; TAPE_LEN + 7];
         source.extend_from_slice(b"+.");
-        assert!(matches!(run(&source, b""), Err(Error::TapeOverflow { .. })));
+        assert!(matches!(
+            run_limited(&source, b""),
+            Err(Error::TapeOverflow { .. })
+        ));
 
         let result = run_unbounded_with_stats(&source, b"").unwrap();
         assert_eq!(result.output, vec![1]);
@@ -3410,7 +3494,7 @@ mod tests {
                             map,
                             mode: ProfileMode::Counters,
                         }),
-                        ..RunOptions::default()
+                        ..limited_options()
                     },
                 )
                 .unwrap();
@@ -3423,7 +3507,10 @@ mod tests {
             source.extend_from_slice(b"+[> ignored >>]");
             source
         }] {
-            assert_eq!(run_with_stats(&source, b""), run_reference(&source, b""));
+            assert_eq!(
+                run_limited_with_stats(&source, b""),
+                run_reference(&source, b"")
+            );
         }
         let mut source = vec![b'>'; TAPE_LEN - 2];
         source.extend_from_slice(b"+[>>>].");
@@ -3472,10 +3559,16 @@ mod tests {
             assert_matches_reference(source.as_bytes(), b"");
         }
         let source = b"++[-[-]<]";
-        assert_eq!(run_with_stats(source, b""), run_reference(source, b""));
+        assert_eq!(
+            run_limited_with_stats(source, b""),
+            run_reference(source, b"")
+        );
         let mut source = vec![b'>'; TAPE_LEN - 1];
         source.extend_from_slice(b"++[-[-]>].");
-        assert_eq!(run_with_stats(&source, b""), run_reference(&source, b""));
+        assert_eq!(
+            run_limited_with_stats(&source, b""),
+            run_reference(&source, b"")
+        );
         let grown = run_unbounded_with_stats(&source, b"").unwrap();
         assert_eq!(grown.output, vec![0]);
         assert_eq!(grown.stats.max_pointer, TAPE_LEN);
@@ -3496,7 +3589,7 @@ mod tests {
             .collect();
         let map = test_profile_map(source.as_bytes(), ranges);
         for initial in [0, 1, 3, 7, 8, 255] {
-            let baseline = run_with_stats(source.as_bytes(), &[initial]).unwrap();
+            let baseline = run_limited_with_stats(source.as_bytes(), &[initial]).unwrap();
             for mode in [
                 ProfileMode::Counters,
                 ProfileMode::Exact,
@@ -3513,7 +3606,7 @@ mod tests {
                             map: map.clone(),
                             mode,
                         }),
-                        ..RunOptions::default()
+                        ..limited_options()
                     },
                 )
                 .unwrap();
@@ -3574,14 +3667,14 @@ mod tests {
     fn optimized_boundary_errors_keep_raw_source_offsets() {
         let underflow = b"comments <  <<";
         assert_eq!(
-            run_with_stats(underflow, b""),
+            run_limited_with_stats(underflow, b""),
             run_reference(underflow, b"")
         );
 
         let mut overflow = vec![b'>'; TAPE_LEN + 8];
         overflow.splice(10..10, b" ignored ".iter().copied());
         assert_eq!(
-            run_with_stats(&overflow, b""),
+            run_limited_with_stats(&overflow, b""),
             run_reference(&overflow, b""),
         );
     }
@@ -3677,7 +3770,7 @@ mod tests {
                 },
             ],
         );
-        let baseline = run_with_stats(source, b"").unwrap();
+        let baseline = run_limited_with_stats(source, b"").unwrap();
         let result = run_with_options(
             source,
             b"",
@@ -3688,7 +3781,7 @@ mod tests {
                     map,
                     mode: ProfileMode::Counters,
                 }),
-                ..RunOptions::default()
+                ..limited_options()
             },
         )
         .unwrap();
@@ -3748,7 +3841,7 @@ mod tests {
                         map,
                         mode: ProfileMode::Counters,
                     }),
-                    ..RunOptions::default()
+                    ..limited_options()
                 },
             )
             .unwrap()
@@ -3789,7 +3882,7 @@ mod tests {
                         map,
                         mode: ProfileMode::Counters,
                     }),
-                    ..RunOptions::default()
+                    ..limited_options()
                 },
             )
             .unwrap();
@@ -3822,7 +3915,7 @@ mod tests {
                     map: map.clone(),
                     mode: ProfileMode::Exact,
                 }),
-                ..RunOptions::default()
+                ..limited_options()
             },
         )
         .unwrap();
@@ -3842,7 +3935,7 @@ mod tests {
                         interval: Duration::from_millis(1),
                     },
                 }),
-                ..RunOptions::default()
+                ..limited_options()
             },
         )
         .unwrap();
@@ -3876,7 +3969,7 @@ mod tests {
                     map: generic_map,
                     mode: ProfileMode::Exact,
                 }),
-                ..RunOptions::default()
+                ..limited_options()
             },
         )
         .unwrap()
@@ -3916,7 +4009,7 @@ mod tests {
                     map,
                     mode: ProfileMode::Counters,
                 }),
-                ..RunOptions::default()
+                ..limited_options()
             },
         )
         .unwrap();
@@ -3948,7 +4041,7 @@ mod tests {
                         map,
                         mode: ProfileMode::Counters,
                     }),
-                    ..RunOptions::default()
+                    ..limited_options()
                 },
             )
             .unwrap();
@@ -4039,7 +4132,7 @@ mod tests {
                         map,
                         mode: ProfileMode::Counters,
                     }),
-                    ..RunOptions::default()
+                    ..limited_options()
                 }
             ),
             Err(Error::ProfileArtifact(_))

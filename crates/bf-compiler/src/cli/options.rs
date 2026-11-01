@@ -30,8 +30,8 @@ impl Options {
     pub(super) fn parse() -> Result<Self, Box<dyn std::error::Error>> {
         let mut arguments = env::args_os();
         let executable = arguments.next().unwrap_or_default();
-        let mut unlimited_tape = false;
-        let mut left_stack = false;
+        let mut unlimited_tape = None;
+        let mut left_stack = None;
         let mut uniform_frames = false;
         let mut stack_cells = 256 * 1024;
         let mut shared_global_pool = true;
@@ -60,9 +60,9 @@ impl Options {
         let mut source_paths = Vec::new();
         while let Some(argument) = arguments.next() {
             if argument == "--enable-left-stack" {
-                left_stack = true;
+                left_stack = Some(true);
             } else if argument == "--disable-left-stack" {
-                left_stack = false;
+                left_stack = Some(false);
             } else if argument == "--disable-global-pool" {
                 shared_global_pool = false;
             } else if argument == "--enable-global-pool" {
@@ -90,7 +90,9 @@ impl Options {
                 }
                 stack_cells = kib * 1024;
             } else if argument == "--unlimited-tape" {
-                unlimited_tape = true;
+                unlimited_tape = Some(true);
+            } else if argument == "--limited-tape" {
+                unlimited_tape = Some(false);
             } else if argument == "--enable-static-frames"
                 || argument == "--experimental-static-frames"
             {
@@ -184,7 +186,7 @@ impl Options {
         }
         if source_paths.is_empty() && cir_input.is_none() {
             return Err(format!(
-                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--enable-pool-bounds-checks|--disable-pool-bounds-checks] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--enable-pool-bounds-checks|--disable-pool-bounds-checks] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
+                "usage: {} [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--enable-local-control-flow|--disable-local-control-flow] [--enable-function-inline|--enable-generic-function-inline|--disable-function-inline] [--ir-progress-interval 10s] [--unlimited-tape|--limited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--enable-pool-bounds-checks|--disable-pool-bounds-checks] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source] <source.bfc>...\n       {} --cir-input <program.cir|-> [--run-ir] [--cir-output PATH] [--ir-dump PATH] [--ir-metrics PATH] [--ir-phase-config PATH --ir-artifact-id ID] [--no-ir-transitions] [--enable-2c|--disable-2c] [--unlimited-tape|--limited-tape] [--enable-left-stack|--disable-left-stack] [--enable-uniform-frames|--disable-uniform-frames] [--stack-kib N] [--enable-global-pool|--disable-global-pool] [--enable-pool-bounds-checks|--disable-pool-bounds-checks] [--compressed-bf] [--enable-bit-pc|--disable-bit-pc] [--enable-nibble-transfer] [--enable-inplace-compare] [--enable-anchor-bank] [--enable-array-portal|--disable-array-portal] [--disable-region-emission] [--enable-static-frames|--disable-static-frames] [--profile-map-output PATH] [--embed-profile] [--profile-granularity abi|continuation|instruction|source]",
                 executable.to_string_lossy(),
                 executable.to_string_lossy()
             )
@@ -214,7 +216,8 @@ impl Options {
             );
         }
         if run_ir
-            && (unlimited_tape
+            && (unlimited_tape.is_some()
+                || left_stack.is_some()
                 || profile_map_output.is_some()
                 || profile_granularity.is_some()
                 || embed_profile
@@ -280,13 +283,18 @@ impl Options {
 
         let codegen_options = bf_compiler::AbiCodegenOptions {
             uniform_frames,
-            left_stack,
+            // A legacy byte-PC request retains its right-growing ABI unless
+            // left stack was explicitly requested (then the backend diagnoses it).
+            left_stack: left_stack.unwrap_or_else(|| {
+                bit_pc.unwrap_or(true) && bf_compiler::AbiCodegenOptions::default().left_stack
+            }),
             stack_cells,
             shared_global_pool,
             pool_bounds_checks: pool_bounds_checks.unwrap_or(true),
             static_frames: static_frames
                 .unwrap_or_else(|| bf_compiler::AbiCodegenOptions::default().static_frames),
-            unlimited_tape,
+            unlimited_tape: unlimited_tape
+                .unwrap_or_else(|| bf_compiler::AbiCodegenOptions::default().unlimited_tape),
             nibble_transfer,
             inplace_compare,
             anchor_bank,

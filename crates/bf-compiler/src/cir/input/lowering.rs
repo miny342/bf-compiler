@@ -999,6 +999,7 @@ mod tests {
                 &lowered,
                 crate::AbiCodegenOptions {
                     bit_pc,
+                    left_stack: false,
                     ..Default::default()
                 },
             )

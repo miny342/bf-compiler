@@ -113,6 +113,7 @@ fn left_stack_rejects_byte_pc_and_insufficient_reservation() {
         },
         AbiCodegenOptions {
             left_stack: true,
+            unlimited_tape: false,
             ..Default::default()
         },
     ] {

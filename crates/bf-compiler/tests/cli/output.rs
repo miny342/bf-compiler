@@ -58,6 +58,8 @@ fn compressed_bf_cli_preserves_source_cir_and_profile_artifacts() {
             let mut arguments = input.clone();
             if unbounded {
                 arguments.push("--unlimited-tape");
+            } else {
+                arguments.extend(["--limited-tape", "--stack-kib=4"]);
             }
             let plain = run_bfc(&root, &arguments);
             assert!(plain.status.success(), "{:?}", plain.stderr);

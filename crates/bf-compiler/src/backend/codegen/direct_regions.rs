@@ -89,6 +89,11 @@ impl<'a> AbiEmitter<'a> {
         arguments: &[ValueOperand],
         return_to: ContinuationId,
     ) -> Result<Option<DirectCall>, AbiCodegenError> {
+        // These opt-in binding trials depend on the old right-stack portal
+        // geometry. Left stack keeps ordinary (non-call-binding) regions.
+        if self.config.left_stack() {
+            return Ok(None);
+        }
         let (depth, raw_limit, code_limit) = limits();
         if self
             .array_portal

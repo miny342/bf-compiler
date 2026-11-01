@@ -190,6 +190,7 @@ fn unlimited_tape_also_removes_the_old_per_function_frame_capacity_limit() {
     .unwrap();
     let options = AbiCodegenOptions {
         left_stack: false,
+        unlimited_tape: false,
         static_frames: false,
         region_emission: false,
         ..Default::default()

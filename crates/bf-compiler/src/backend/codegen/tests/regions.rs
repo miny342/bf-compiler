@@ -451,6 +451,7 @@ fn condition_slot_reuse_shared_resume_and_sparse_ids_keep_values_and_sources() {
             &program,
             AbiCodegenOptions {
                 bit_pc: false,
+                left_stack: false,
                 region_emission: false,
                 ..Default::default()
             },
@@ -1135,6 +1136,8 @@ fn byte_regions_fall_back_when_scratch_exceeds_frame_capacity() {
         &program,
         AbiCodegenOptions {
             bit_pc: false,
+            left_stack: false,
+            unlimited_tape: false,
             region_emission: false,
             ..Default::default()
         },
@@ -1144,6 +1147,8 @@ fn byte_regions_fall_back_when_scratch_exceeds_frame_capacity() {
         &program,
         AbiCodegenOptions {
             bit_pc: false,
+            left_stack: false,
+            unlimited_tape: false,
             ..Default::default()
         },
     )

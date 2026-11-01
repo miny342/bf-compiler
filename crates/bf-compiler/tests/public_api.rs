@@ -54,10 +54,6 @@ fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
             "abi.dispatch.bits",
             "abi.call",
             "abi.return",
-            "abi.portal.scalar.enter",
-            "abi.portal.scalar.bits.bytes",
-            "abi.portal.detail.payload",
-            "abi.portal.scalar.local.return",
         ] {
             assert!(keys.contains(&key), "missing profile site {key}");
         }
@@ -75,7 +71,12 @@ fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
                 .sites
                 .iter()
                 .any(|site| site.kind == "frame_instruction"),
-            matches!(granularity, ProfileGranularity::Instruction)
+            // Generated pool helpers have no source span, so Source profiles
+            // retain their frame-instruction fallback sites.
+            matches!(
+                granularity,
+                ProfileGranularity::Instruction | ProfileGranularity::Source
+            )
         );
     }
 }
@@ -83,8 +84,18 @@ fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
 #[test]
 fn unbounded_backend_accepts_a_self_host_sized_static_region() {
     let program = lower_source("cell[256][256] arena; void main() {}").unwrap();
-    assert!(compile_continuations(&program).is_err());
+    assert!(
+        bf_compiler::lower_continuations_with_codegen_options(
+            &program,
+            bf_compiler::AbiCodegenOptions {
+                unlimited_tape: false,
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
     let normal = compile_continuations_unbounded(&program).unwrap();
+    assert_eq!(compile_continuations(&program).unwrap(), normal);
     assert!(!normal.is_empty());
     let profiled =
         compile_continuations_unbounded_with_profile(&program, ProfileGranularity::Continuation)

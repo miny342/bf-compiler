@@ -166,6 +166,7 @@ impl Machine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::run_limited_with_stats as run_with_stats;
     use crate::tests::{assert_matches_reference, test_profile_map};
     use bf_profiling::ProfileRange;
 
@@ -401,7 +402,7 @@ mod tests {
                                     map: map.clone(),
                                     mode,
                                 }),
-                                ..RunOptions::default()
+                                ..crate::tests::limited_options()
                             };
                             let result =
                                 run_with_options(&source, &[left, right], options.clone()).unwrap();

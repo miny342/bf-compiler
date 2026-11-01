@@ -195,6 +195,7 @@ pub(super) fn measure(program: &ContinuationProgram, input: &[u8], enabled: bool
         ProfileGranularity::Source,
         AbiCodegenOptions {
             bit_pc: false,
+            left_stack: false,
             region_emission: enabled,
             ..Default::default()
         },

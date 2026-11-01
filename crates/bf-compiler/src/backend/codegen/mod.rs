@@ -82,7 +82,7 @@ pub struct AbiCodegenOptions {
     /// region emission. Hierarchical anchors remain independently selectable.
     pub uniform_frames: bool,
     /// Reserve a bounded stack before static storage and grow activations left.
-    /// Currently requires the frontier bit-PC ABI. Opt-in during migration.
+    /// Enabled by default; requires the frontier bit-PC ABI.
     pub left_stack: bool,
     /// Reserved physical cells for the left-growing stack.
     pub stack_cells: usize,
@@ -103,7 +103,7 @@ pub struct AbiCodegenOptions {
     /// Execute bounded soft CFG regions during one dispatcher visit. Enabled
     /// by default; oversized regions retain ordinary dispatcher edges.
     pub region_emission: bool,
-    /// Skip the standard tape capacity check during code generation.
+    /// Skip the standard tape capacity check during code generation (default).
     pub unlimited_tape: bool,
     /// Bound byte-wise frame/global crossings using nibble counters, or bit
     /// lanes for dynamic wide-portal responses.
@@ -137,13 +137,13 @@ impl Default for AbiCodegenOptions {
     fn default() -> Self {
         Self {
             uniform_frames: false,
-            left_stack: false,
+            left_stack: true,
             stack_cells: 256 * 1024,
             shared_global_pool: true,
             pool_bounds_checks: true,
             static_frames: true,
             region_emission: true,
-            unlimited_tape: false,
+            unlimited_tape: true,
             nibble_transfer: false,
             inplace_compare: false,
             anchor_bank: false,
@@ -239,7 +239,7 @@ pub fn compile_continuations_unbounded(
 
 /// Lower continuation IR to BF IR with the default ABI configuration.
 pub fn lower_continuations(program: &ContinuationProgram) -> Result<BfProgram, AbiCodegenError> {
-    lower_continuations_with_options(program, AbiConfig::default(), true)
+    lower_continuations_with_options(program, AbiConfig::default(), false)
 }
 
 /// Lower continuation IR to provenance-carrying BF IR.
@@ -284,7 +284,7 @@ pub fn lower_continuations_with_config(
     program: &ContinuationProgram,
     config: AbiConfig,
 ) -> Result<BfProgram, AbiCodegenError> {
-    lower_continuations_with_options(program, config, true)
+    lower_continuations_with_options(program, config, false)
 }
 
 fn lower_continuations_with_options(

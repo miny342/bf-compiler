@@ -320,12 +320,17 @@ fn optional_storage_is_included_in_the_tape_capacity_check() {
         )],
     )
     .unwrap();
-    bfc::lower_continuations_with_codegen_options(&program, Default::default()).unwrap();
+    let limited = bfc::AbiCodegenOptions {
+        left_stack: false,
+        unlimited_tape: false,
+        ..Default::default()
+    };
+    bfc::lower_continuations_with_codegen_options(&program, limited).unwrap();
     for (inplace_compare, anchor_bank) in [(true, false), (false, true), (true, true)] {
         let mut options = bfc::AbiCodegenOptions {
             inplace_compare,
             anchor_bank,
-            ..Default::default()
+            ..limited
         };
         assert!(matches!(
             bfc::lower_continuations_with_codegen_options(&program, options),

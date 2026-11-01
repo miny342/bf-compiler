@@ -8,6 +8,7 @@ fn uniform_frame_exchange_preserves_snapshot_and_take_semantics() {
             let bf = lower_continuations_with_codegen_options(
                 &program,
                 AbiCodegenOptions {
+                    left_stack: false,
                     uniform_frames: true,
                     unlimited_tape: true,
                     nibble_transfer,
@@ -91,6 +92,7 @@ fn scalar_portal_repeated_page_roundtrips_preserve_neighbours_and_counters() {
             for static_frames in [false, true] {
                 for extras in [false, true] {
                     let options = AbiCodegenOptions {
+                        left_stack: false,
                         bit_pc,
                         array_portal,
                         static_frames,
@@ -282,6 +284,7 @@ fn portal_exchange_and_zero_input_take_match_vm_across_transports() {
                 for fixed in [false, true] {
                     for extras in [false, true] {
                         let options = AbiCodegenOptions {
+                            left_stack: false,
                             bit_pc,
                             static_frames: fixed,
                             nibble_transfer: extras,
@@ -414,6 +417,7 @@ fn portal_exchange_preserves_an_aliased_payload_source_and_optimizer_effects() {
                         let bf = lower_continuations_with_codegen_options(
                             program,
                             AbiCodegenOptions {
+                                left_stack: false,
                                 bit_pc,
                                 static_frames,
                                 nibble_transfer: true,
@@ -539,6 +543,7 @@ fn portal_exchange_snapshots_an_offset_stored_in_its_selected_payload() {
                 let bf = lower_continuations_with_codegen_options(
                     &program,
                     AbiCodegenOptions {
+                        left_stack: false,
                         bit_pc,
                         static_frames,
                         nibble_transfer: extras,
@@ -601,6 +606,7 @@ fn portal_exchange_returns_old_value_to_a_distinct_cell_and_preserves_live_input
                 let bf = lower_continuations_with_codegen_options(
                     &p,
                     AbiCodegenOptions {
+                        left_stack: false,
                         bit_pc,
                         static_frames,
                         nibble_transfer: extras,
@@ -672,6 +678,7 @@ fn experimental_array_portal_shared_kernel_keeps_exchange_for_other_arrays() {
             let bf = lower_continuations_with_codegen_options(
                 &program,
                 AbiCodegenOptions {
+                    left_stack: false,
                     array_portal: true,
                     static_frames,
                     nibble_transfer,
@@ -745,6 +752,7 @@ fn experimental_array_portal_exchange_smoke() {
                 for digits in [false, true] {
                     let program = exchange_program(global, cells, index);
                     let options = AbiCodegenOptions {
+                        left_stack: false,
                         array_portal: true,
                         static_frames: fixed,
                         nibble_transfer: digits,
@@ -896,6 +904,7 @@ fn experimental_array_portal_compact_struct_clear_uses_its_own_geometry() {
             let bf = lower_continuations_with_codegen_options(
                 &program,
                 AbiCodegenOptions {
+                    left_stack: false,
                     array_portal: true,
                     static_frames,
                     nibble_transfer: extras,
@@ -976,6 +985,7 @@ fn experimental_array_portal_mixes_local_byte_and_global_nibble_operations() {
         let bf = lower_continuations_with_codegen_options(
             &program,
             AbiCodegenOptions {
+                left_stack: false,
                 array_portal: true,
                 static_frames,
                 nibble_transfer: true,
@@ -1062,6 +1072,7 @@ void main() {
         for extras in [false, true] {
             for region_emission in [false, true] {
                 let options = AbiCodegenOptions {
+                    left_stack: false,
                     array_portal: true,
                     static_frames,
                     region_emission,
@@ -1140,6 +1151,7 @@ void main() { cell index = input(); fixed(index); visit(2, index); }
         for static_frames in [false, true] {
             for region_emission in [false, true] {
                 let options = AbiCodegenOptions {
+                    left_stack: false,
                     array_portal: true,
                     static_frames,
                     region_emission,
@@ -1235,6 +1247,7 @@ fn experimental_array_portal_preserves_abi_value_and_rle_counts() {
                 let bf = lower_continuations_with_codegen_options(
                     &program,
                     AbiCodegenOptions {
+                        left_stack: false,
                         array_portal: true,
                         static_frames,
                         nibble_transfer,
@@ -1347,6 +1360,7 @@ fn experimental_array_portal_shared_pull_preserves_aliases_and_rejects_mixed_rec
                 &program,
                 ProfileGranularity::Abi,
                 AbiCodegenOptions {
+                    left_stack: false,
                     array_portal: true,
                     static_frames,
                     ..Default::default()
@@ -1479,6 +1493,7 @@ fn experimental_array_portal_caller_bits_preserve_live_indices_and_all_byte_patt
         let bf = lower_continuations_with_codegen_options(
             &program,
             AbiCodegenOptions {
+                left_stack: false,
                 array_portal: true,
                 static_frames,
                 nibble_transfer: true,
@@ -1590,6 +1605,7 @@ fn experimental_array_portal_uniform_response_preserves_zero_store_and_aliases()
                             &program,
                             ProfileGranularity::Abi,
                             AbiCodegenOptions {
+                                left_stack: false,
                                 array_portal: true,
                                 static_frames,
                                 nibble_transfer,
@@ -1689,6 +1705,7 @@ fn experimental_array_portal_many_mailboxes_reuse_saved_pcs_and_zero_landings() 
                 &program,
                 ProfileGranularity::Abi,
                 AbiCodegenOptions {
+                    left_stack: false,
                     array_portal: true,
                     static_frames,
                     nibble_transfer,
@@ -1789,6 +1806,7 @@ fn experimental_array_portal_saved_sixteen_bit_pc_dispatches_in_place() {
         &program,
         ProfileGranularity::Abi,
         AbiCodegenOptions {
+            left_stack: false,
             array_portal: true,
             static_frames: true,
             region_emission: false,
@@ -1878,6 +1896,7 @@ fn experimental_array_portal_reuses_free_ids_at_u16_limit() {
         let bf = lower_continuations_with_codegen_options(
             &program,
             AbiCodegenOptions {
+                left_stack: false,
                 array_portal: true,
                 nibble_transfer,
                 ..Default::default()
@@ -1909,6 +1928,7 @@ fn scalar_portal_region_terminal_arms_keep_their_fixed_caller_origin() {
             let bf = lower_continuations_with_codegen_options(
                 &p,
                 AbiCodegenOptions {
+                    left_stack: false,
                     array_portal: true,
                     static_frames,
                     nibble_transfer: extras,
