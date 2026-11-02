@@ -65,6 +65,9 @@ guardを必ず消費する一回限りのloopでは初回のzero事実を使う�
 loopの書込み・guard解析は128ノード以内で打ち切り、未収束時は従来の保守的な判定へ戻す。
 別途、ABI生成直後のprogram初期化部分に限り、fresh tapeで不要なclear＋非zero設定を加算だけへ置き換える。
 重複書込み後のclearや後段の証明に使う単独zero設定は残す。
+zero以外の既知byte値も加算とlinear transferで追跡するが、transferのBF loop自体は保つ。
+balanced loopの終了後も、各反復の末尾で再確立され、zero回実行でも成立するzeroは保持する。
+入口が既知nonzeroならzero回の可能性はない。これにより転送用scratchの後続clearを省ける。
 `BFC_EVAL_BF_ZERO=0`で比較用に無効化できる。
 
 通常のdynamic left frontierでは[known_zero.rs](src/backend/codegen/known_zero.rs) が

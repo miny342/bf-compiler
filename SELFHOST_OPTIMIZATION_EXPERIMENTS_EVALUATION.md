@@ -773,3 +773,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-11-02: Rust BF後段で既知zero上のclear／loopを除去し、通常dynamic left frontierはfresh frameからCIRのdirty集合を追跡してReturn cleanupを省略。復帰copy省略は実際のprefixとbody一致で証明、portal／fixed／region等は従来cleanup。通常native op−1.896%・clear−10.737%、RLE向け550.86→550.13億（−0.1333%）・clear−9.488%、展開BF微減。frame／Scan歩数／Transfer反復数不変、native中央値13.964→13.934秒はほぼ同等。706 tests・clippy/fmt、stage2一致、既定採用、selfhost未変更。評価: optimize_logs/RUST_KNOWN_ZERO_CLEAR_EVALUATION_20261102.md。
 
 2026-11-02: Rust BFのloop入口zeroをback edgeの再確立／一回限りのguard消費まで追跡し、fresh tapeのprogram初期化clearも限定省略。小さい入力のclear12→7か所／圧縮BF192→172 bytes、自己入力は通常native op−0.3695%／RLE向け550.13→549.98億（−0.02748%）。frame・Scan歩数・Transfer反復不変、711 tests・clippy/fmt、stage2一致、既定採用、selfhost未変更。評価: optimize_logs/RUST_LOOP_ZERO_CLEARS_EVALUATION_20261102.md。
+
+2026-11-02: Rust BF後段でtransfer loopを維持した既知byte追跡とbalanced loop終了後のscratch zero保持を採用。自己入力RLE向け549.975→549.933億（−0.007742%）／clear−0.518%、通常native op−0.154%／展開BF−0.250%。動的Transfer反復・Scan歩数・frame不変、加算列への置換はnative op増のため保存のみ。715 tests・clippy/fmt・全出力一致、selfhost未変更。評価: optimize_logs/RUST_BF_TRANSFER_FACTS_EVALUATION_20261102.md。

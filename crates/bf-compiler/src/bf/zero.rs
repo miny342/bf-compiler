@@ -1,11 +1,11 @@
-//! Must-be-zero facts for BF, valid even with an arbitrary initial tape.
+//! Known byte values for redundant BF loop removal, valid on a dirty tape.
 //!
 //! Loop entry facts must survive every backedge, unless the guard is always
 //! drained in one iteration. A moving loop invalidates the old coordinate
 //! system; only its exit cell is known zero. The separate compiler initializer
 //! helper is the only place allowed to assume a fresh zero tape.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{AnnotatedBfInstruction, AnnotatedBfOperation, BfInstruction};
 
@@ -121,13 +121,13 @@ fn after_iteration<T: Node>(body: &[T], mut zero: BTreeSet<isize>) -> Option<BTr
 fn entry_zeros<T: Node>(
     body: &[T],
     effect: &Footprint,
-    zero: &BTreeSet<isize>,
+    known: &BTreeMap<isize, u8>,
     position: isize,
 ) -> BTreeSet<isize> {
     let initial: BTreeSet<_> = effect
         .guards
         .iter()
-        .filter_map(|&p| zero.contains(&position.checked_add(p)?).then_some(p))
+        .filter_map(|&p| (known.get(&position.checked_add(p)?) == Some(&0)).then_some(p))
         .collect();
     if initial.is_empty() {
         return initial;
@@ -154,7 +154,38 @@ fn entry_zeros<T: Node>(
         .collect()
 }
 
-fn body<T: Node>(input: &[T], mut zero: BTreeSet<isize>) -> Vec<T> {
+/// Predict a constant-source linear transfer without replacing its native-
+/// friendly loop. The same odd source delta also covers ordinary clear loops.
+fn transfer_iterations<T: Node>(inner: &[T], value: u8, start: isize) -> Option<u8> {
+    if inner.len() > MAX_LOOP_PROOF_NODES {
+        return None;
+    }
+    let mut position = start;
+    let mut delta = 0u8;
+    for instruction in inner {
+        match instruction.op() {
+            Op::Move(n) => position = position.checked_add(n)?,
+            Op::Add(n) => {
+                if position == start {
+                    delta = delta.wrapping_add(n);
+                }
+            }
+            _ => return None,
+        }
+    }
+    if position != start || delta.is_multiple_of(2) {
+        return None;
+    }
+    // An odd source delta has an inverse modulo 256. Three Newton steps
+    // double the correct low bits from one to eight.
+    let mut inverse = 1u8;
+    for _ in 0..3 {
+        inverse = inverse.wrapping_mul(2u8.wrapping_sub(delta.wrapping_mul(inverse)));
+    }
+    Some(value.wrapping_neg().wrapping_mul(inverse))
+}
+
+fn body<T: Node>(input: &[T], mut known: BTreeMap<isize, u8>) -> Vec<T> {
     let mut position = 0isize;
     let mut output = Vec::with_capacity(input.len());
     for instruction in input {
@@ -163,19 +194,38 @@ fn body<T: Node>(input: &[T], mut zero: BTreeSet<isize>) -> Vec<T> {
                 if let Some(next) = position.checked_add(n) {
                     position = next;
                 } else {
-                    zero.clear();
+                    known.clear();
                     position = 0;
                 }
             }
             Op::Add(n) if n != 0 => {
-                zero.remove(&position);
+                if let Some(value) = known.get_mut(&position) {
+                    *value = value.wrapping_add(n);
+                }
             }
             Op::Input => {
-                zero.remove(&position);
+                known.remove(&position);
             }
             Op::Loop(inner) => {
-                if zero.contains(&position) {
+                if known.get(&position) == Some(&0) {
                     // This also covers clear and scan loops on a proven zero.
+                    continue;
+                }
+                if let Some(&value) = known.get(&position)
+                    && let Some(iterations) = transfer_iterations(inner, value, position)
+                {
+                    for instruction in inner {
+                        match instruction.op() {
+                            Op::Move(n) => position += n, // Checked above.
+                            Op::Add(n) => {
+                                if let Some(value) = known.get_mut(&position) {
+                                    *value = value.wrapping_add(n.wrapping_mul(iterations));
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    output.push(instruction.clone());
                     continue;
                 }
                 // Large countdown/selector trees otherwise repeat an
@@ -188,28 +238,54 @@ fn body<T: Node>(input: &[T], mut zero: BTreeSet<isize>) -> Vec<T> {
                 let rewritten = if inner.iter().any(|i| matches!(i.op(), Op::Loop(_))) {
                     let entry = footprint
                         .as_ref()
-                        .map(|effect| entry_zeros(inner, effect, &zero, position))
+                        .map(|effect| {
+                            entry_zeros(inner, effect, &known, position)
+                                .into_iter()
+                                .map(|p| (p, 0))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     body(inner, entry)
                 } else {
                     inner.to_vec()
                 };
+                // A zero proved after any executed iteration must also hold
+                // on the zero-iteration path, unless entry is known nonzero.
+                let exit_zeros = if footprint.is_some() {
+                    let definitely_entered = known.get(&position).is_some_and(|&v| v != 0);
+                    after_iteration(inner, BTreeSet::new())
+                        .map(|exit| {
+                            exit.into_iter()
+                                .filter_map(|p| {
+                                    let absolute = position.checked_add(p)?;
+                                    (definitely_entered || known.get(&absolute) == Some(&0))
+                                        .then_some(absolute)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 if let Some(footprint) = footprint {
                     for relative in footprint.writes {
                         if let Some(p) = position.checked_add(relative) {
-                            zero.remove(&p);
+                            known.remove(&p);
                         } else {
-                            zero.clear();
+                            known.clear();
                             break;
                         }
                     }
                 } else {
                     // The exit pointer is unknown relative to the old origin.
                     // Start a fresh coordinate system at that zero cell.
-                    zero.clear();
+                    known.clear();
                     position = 0;
                 }
-                zero.insert(position);
+                for p in exit_zeros {
+                    known.insert(p, 0);
+                }
+                known.insert(position, 0);
                 output.push(instruction.with_body(rewritten));
                 continue;
             }
@@ -221,7 +297,7 @@ fn body<T: Node>(input: &[T], mut zero: BTreeSet<isize>) -> Vec<T> {
 }
 
 pub(super) fn optimize<T: Node>(instructions: &[T]) -> Vec<T> {
-    body(instructions, BTreeSet::new())
+    body(instructions, BTreeMap::new())
 }
 
 /// Compiler initialization starts on a fresh zero tape. Collect just its
@@ -445,6 +521,65 @@ mod tests {
         assert_eq!(initialization(&moving), moving);
         // Generic fragment optimization keeps an arbitrary initial tape.
         assert_eq!(optimize(&parse("[-]")), parse("[-]"));
+    }
+
+    #[test]
+    fn constant_transfers_preserve_all_bytes_odd_deltas_fanout_and_dirty_targets() {
+        for value in 0..=255u8 {
+            for delta in [1u8, 3, 5, 253, 255] {
+                for factor in [0u8, 1, 2, 255] {
+                    let iterations = (0..=255u8)
+                        .find(|&i| value.wrapping_add(delta.wrapping_mul(i)) == 0)
+                        .unwrap();
+                    let code = format!(
+                        "[-]{}>,>[-]<<[{}>{}>-<<].>.>{}.[-].",
+                        "+".repeat(usize::from(value)),
+                        "+".repeat(usize::from(delta)),
+                        "+".repeat(usize::from(factor)),
+                        "+".repeat(usize::from(iterations)),
+                    );
+                    let (_, q) = check(&code, &[value.wrapping_mul(17)]);
+                    assert!(
+                        !q.ends_with("[-]."),
+                        "value={value}, delta={delta}, factor={factor}: {q}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn constant_transfer_facts_chain_but_input_and_unknown_writes_invalidate_them() {
+        let (_, q) = check("[-]->[-]<[->+<]>+[-].<.", &[]);
+        assert!(!q.contains("+[-]"));
+        for value in [0, 1, 2, 127, 255] {
+            let (_, q) = check("[-]+,[->+<]>.<.", &[value]);
+            assert!(q.contains("[->+<]"));
+            let (_, q) = check("[-]>[-]+<,[->+<]>[->+<]>.<.", &[value]);
+            assert_eq!(q.matches("[->+<]").count(), 2);
+        }
+    }
+
+    #[test]
+    fn transfer_summary_rejects_even_deltas_and_unknown_coordinates() {
+        assert_eq!(transfer_iterations(&parse("->+<"), 128, 0), Some(128));
+        assert!(transfer_iterations(&parse("--"), 2, 0).is_none());
+        assert!(transfer_iterations(&parse("->+<"), 1, isize::MAX).is_none());
+        for inner in ["->+", "-.,", "-[->+<]"] {
+            assert!(transfer_iterations(&parse(inner), 1, 0).is_none());
+        }
+    }
+
+    #[test]
+    fn transfer_scratch_zero_survives_loops_without_assuming_a_first_iteration() {
+        for value in [0, 1, 2, 127, 255] {
+            let (_, q) = check(",>[-]<[->[->+<]<]>[-].", &[value]);
+            assert!(!q.ends_with("[-]."));
+            let (_, q) = check(",>,<[->[->+<]<]>[-].", &[value, 255]);
+            assert!(q.ends_with("[-]."));
+        }
+        let (_, q) = check("[-]+>,<[->[->+<]<]>[-].", &[255]);
+        assert!(!q.ends_with("[-]."));
     }
 
     #[test]

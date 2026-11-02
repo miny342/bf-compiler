@@ -1627,6 +1627,12 @@ ABIのprogram初期化部分だけはfresh tapeを前提にclear直後の非zero
 重複書込み後のclearを残し、通常BF断片の最適化にはこの初期値の仮定を持ち込まない。
 [小さい入力のclear削減と自己入力評価](optimize_logs/RUST_LOOP_ZERO_CLEARS_EVALUATION_20261102.md)。
 
+続いてBF後段の既知値をbyte定数へ広げ、linear transferの回数と加算後の値を静的に追跡する。
+transfer loopはそのまま出し、終了後の事実だけ後続の不要loop／clear除去に使う。
+balanced loop内で0へ戻ったscratchも、zero回実行の経路で0だった場合は終了後へ引き継ぐ。
+入口が既知nonzeroなら終了反復でのzeroだけでよい。証明は引き続き128ノード以内とする。
+[定数transfer置換との比較・自己入力評価](optimize_logs/RUST_BF_TRANSFER_FACTS_EVALUATION_20261102.md)。
+
 通常dynamic left frontierのReturnでは、original CIRを使ってfresh activationの初期zeroから
 may-be-nonzeroなlocalを解析し、0と証明したscalar／fieldだけdata cleanupから除く。
 引数はunknown、合流はdirty集合の和、Loopはback edge込みの固定点とする。
