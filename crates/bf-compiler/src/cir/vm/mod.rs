@@ -298,6 +298,23 @@ impl<'a, R: Read, W: Write> Machine<'a, R, W> {
                 let result = self.read_address(*dst)?.wrapping_add(*value);
                 self.write_address(*dst, result)?;
             }
+            FrameInstruction::Nonzero {
+                src,
+                dst,
+                adjustment,
+                true_value,
+                false_value,
+            } => {
+                let value = self.read_address(*src)?.wrapping_add(*adjustment);
+                self.write_address(
+                    *dst,
+                    if value != 0 {
+                        *true_value
+                    } else {
+                        *false_value
+                    },
+                )?;
+            }
             FrameInstruction::Copy { src, dst } => {
                 let value = self.read_address(*src)?;
                 self.write_address(*dst, value)?;

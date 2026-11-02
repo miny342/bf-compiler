@@ -2,15 +2,6 @@
 
 use super::*;
 
-struct TruthCopyLayout {
-    source: isize,
-    destination: isize,
-    flag: isize,
-    zero: isize,
-    adjustment: u8,
-    consumed: usize,
-}
-
 impl<'a> AbiEmitter<'a> {
     pub(super) fn emit_all(
         &mut self,
@@ -49,64 +40,27 @@ impl<'a> AbiEmitter<'a> {
                     .copied()
                     .flatten()
                     .or(self.current_source);
-                let truth_copy = self
-                    .truth_copy_layout(&instructions[index..], function)?
-                    .filter(|layout| {
-                        let next_source = sources
-                            .and_then(|sources| sources.get(index + 1))
-                            .copied()
-                            .flatten()
-                            .or(self.current_source);
-                        layout.consumed == 1
-                            || source.map(|span| span.file_id)
-                                == next_source.map(|span| span.file_id)
-                    });
-                let consumed = truth_copy.as_ref().map_or(1, |layout| layout.consumed);
                 self.with_source_span(source, |emitter| {
                     emitter.with_instruction_path(index.to_string(), |emitter| {
-                        if let Some(layout) = truth_copy {
-                            emitter.emit_instruction_site(
-                                &instructions[index],
-                                function,
-                                |emitter| {
-                                    emitter.with_profile_site(
-                                        "abi",
-                                        if layout.consumed == 2 {
-                                            "abi.frame.truth_const_copy"
-                                        } else {
-                                            "abi.frame.truth_copy"
-                                        },
-                                        "preserving truth test",
-                                        |emitter| {
-                                            // The following Branch only observes zero/nonzero.
-                                            // Shift the live source in place, test it, and restore
-                                            // it before either user body can read or overwrite it.
-                                            if layout.adjustment != 0 {
-                                                emitter.move_to(layout.source);
-                                                emitter.adjust(layout.adjustment);
-                                            }
-                                            emitter.emit_truth_copy(
-                                                layout.source,
-                                                layout.destination,
-                                                layout.flag,
-                                                layout.zero,
-                                            );
-                                            if layout.adjustment != 0 {
-                                                emitter.move_to(layout.source);
-                                                emitter.adjust(layout.adjustment.wrapping_neg());
-                                                emitter.move_to(0);
-                                            }
-                                            Ok(())
-                                        },
-                                    )
-                                },
-                            )
+                        if let FrameInstruction::Nonzero {
+                            dst,
+                            true_value: 1,
+                            false_value: 0,
+                            ..
+                        } = &instructions[index]
+                            && matches!(instructions.get(index + 1), Some(FrameInstruction::Branch { condition, .. }) if condition == dst)
+                        {
+                            emitter.emit_instruction_site(&instructions[index], function, |e| {
+                                e.with_profile_site("abi", "abi.frame.nonzero", "nonzero", |e| {
+                                    e.emit_nonzero(&instructions[index], function, true)
+                                })
+                            })
                         } else {
                             emitter.emit_instruction(&instructions[index], function)
                         }
                     })
                 })?;
-                index += consumed;
+                index += 1;
                 continue;
             };
             let mut end = index + 1;
@@ -150,90 +104,6 @@ impl<'a> AbiEmitter<'a> {
             index = end;
         }
         Ok(())
-    }
-
-    fn truth_copy_layout(
-        &self,
-        instructions: &[FrameInstruction],
-        function: FunctionId,
-    ) -> Result<Option<TruthCopyLayout>, AbiCodegenError> {
-        if !self.inplace_compare {
-            return Ok(None);
-        }
-        let Some(
-            instruction @ FrameInstruction::Copy {
-                src: source,
-                dst: Address::Frame(destination),
-            },
-        ) = instructions.first()
-        else {
-            return Ok(None);
-        };
-        let (condition, adjustment, consumed) = match instructions.get(1) {
-            Some(FrameInstruction::Branch { condition, .. }) => (*condition, 0, 1),
-            Some(FrameInstruction::AddConst { dst, value })
-                if *dst == Address::Frame(*destination) && *value != 0 =>
-            {
-                let Some(FrameInstruction::Branch { condition, .. }) = instructions.get(2) else {
-                    return Ok(None);
-                };
-                (*condition, *value, 2)
-            }
-            _ => return Ok(None),
-        };
-        if *source == Address::Frame(*destination)
-            || self.borrowed_location(function, *source).is_some()
-            || condition != Address::Frame(*destination)
-            || self.lifetime.dead(instruction, *source)
-        {
-            return Ok(None);
-        }
-        let frame = &self.layout(function)?.frame;
-        let (position, guards) = match *source {
-            Address::Frame(slot) => (frame.frame_offset(slot), frame.truth_guards(slot)),
-            Address::ArrayElement {
-                array: AggregateRegion::Frame(id),
-                index,
-            } => {
-                // Only statically accessed aggregates have private padding.
-                // Keep portal-addressed payloads on the ordinary copy path.
-                if self.portal.ordered_sites.iter().any(|site| {
-                    site.function == function && site.region == AggregateRegion::Frame(id)
-                }) {
-                    return Ok(None);
-                }
-                (
-                    frame.aggregate_element_offset(id, index)?,
-                    frame.aggregate_truth_guards(id, index)?,
-                )
-            }
-            _ => return Ok(None),
-        };
-        Ok(guards.map(|(flag, zero)| TruthCopyLayout {
-            source: position,
-            destination: frame.frame_offset(*destination),
-            flag,
-            zero,
-            adjustment,
-            consumed,
-        }))
-    }
-
-    /// The next destructive Branch observes only whether the copy is zero.
-    /// Private guards allow testing without moving the value. The first loop
-    /// exits at value=0 or flag=0; equal strides join both exits at zero.
-    /// Deliver 0/1 to the branch condition and restore both guards to zero.
-    fn emit_truth_copy(&mut self, source: isize, destination: isize, flag: isize, zero: isize) {
-        self.set(destination, 1);
-        self.emit_preserving_zero_test(source, flag, zero);
-        self.move_to(flag);
-        let was_zero = self.capture_infallible(|emitter| {
-            emitter.adjust(255);
-            emitter.clear(destination);
-            emitter.move_to(flag);
-        });
-        self.emit_loop(was_zero);
-        self.move_to(0);
     }
 
     /// Preserve source; flag is one exactly for source=0. Both exits join at
@@ -379,32 +249,12 @@ impl<'a> AbiEmitter<'a> {
                 self.adjust(*value);
                 self.move_location_to_context(dst);
             }
+            FrameInstruction::Nonzero { .. } => self.emit_nonzero(instruction, function, false)?,
             FrameInstruction::Copy { src, dst } => {
-                let source_address = *src;
-                let src = self.address_location(source_address, function)?;
                 let dst = self.address_location(*dst, function)?;
                 let restore =
                     Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
-                if (self.borrowed_location(function, source_address).is_none()
-                    || self.can_consume_borrowed(function, source_address))
-                    && self.lifetime.dead(instruction, source_address)
-                {
-                    self.move_location(src, dst);
-                    self.forget_direct_binding(function, source_address);
-                } else if self.nibble_transfer
-                    && self.fixed_context.is_none()
-                    && let (Location::Global(source), Location::Relative(destination)) = (src, dst)
-                {
-                    self.copy_global_to_relative_bits(source, destination);
-                } else if matches!(source_address, Address::Global(_))
-                    && let (Location::Global(source), Location::Relative(destination)) = (src, dst)
-                    && source.abs_diff(self.static_layout.remote_copy_scratch_position(0).unwrap())
-                        <= 128
-                {
-                    self.copy_static_scalar_to_relative(source, destination);
-                } else {
-                    self.copy_locations(src, dst, restore);
-                }
+                self.copy_operand(instruction, *src, dst, restore, function)?;
             }
             FrameInstruction::Transfer { src, targets } => {
                 self.transfer(*src, targets, function)?;
@@ -444,6 +294,196 @@ impl<'a> AbiEmitter<'a> {
                 else_body,
             } => self.emit_structured_branch(*condition, then_body, else_body, function)?,
         }
+        Ok(())
+    }
+
+    fn copy_operand(
+        &mut self,
+        instruction: &FrameInstruction,
+        source: Address,
+        dst: Location,
+        restore: Location,
+        function: FunctionId,
+    ) -> Result<(), AbiCodegenError> {
+        let source_address = source;
+        let src = self.address_location(source_address, function)?;
+        if (self.borrowed_location(function, source_address).is_none()
+            || self.can_consume_borrowed(function, source_address))
+            && self.lifetime.dead(instruction, source_address)
+        {
+            self.move_location(src, dst);
+            self.forget_direct_binding(function, source_address);
+        } else if self.nibble_transfer
+            && self.fixed_context.is_none()
+            && let (Location::Global(source), Location::Relative(destination)) = (src, dst)
+        {
+            self.copy_global_to_relative_bits(source, destination);
+        } else if matches!(source_address, Address::Global(_))
+            && let (Location::Global(source), Location::Relative(destination)) = (src, dst)
+            && source.abs_diff(self.static_layout.remote_copy_scratch_position(0).unwrap()) <= 128
+        {
+            self.copy_static_scalar_to_relative(source, destination);
+        } else {
+            self.copy_locations(src, dst, restore);
+        }
+        Ok(())
+    }
+
+    fn emit_nonzero(
+        &mut self,
+        instruction: &FrameInstruction,
+        function: FunctionId,
+        defer: bool,
+    ) -> Result<(), AbiCodegenError> {
+        let FrameInstruction::Nonzero {
+            src: source,
+            dst: target,
+            adjustment,
+            true_value,
+            false_value,
+        } = *instruction
+        else {
+            unreachable!()
+        };
+        let src = self.address_location(source, function)?;
+        let dst = self.address_location(target, function)?;
+        let guards = if self.inplace_compare
+            && src != dst
+            && self.borrowed_location(function, source).is_none()
+            && !self.lifetime.dead(instruction, source)
+        {
+            let frame = &self.layout(function)?.frame;
+            match source {
+                Address::Frame(s) => frame
+                    .truth_guards(s)
+                    .map(|(flag, zero)| (frame.frame_offset(s), flag, zero)),
+                Address::ArrayElement {
+                    array: AggregateRegion::Frame(a),
+                    index,
+                } if !self.portal.ordered_sites.iter().any(|site| {
+                    site.function == function && site.region == AggregateRegion::Frame(a)
+                }) =>
+                {
+                    frame.aggregate_truth_guards(a, index)?.map(|(flag, zero)| {
+                        (
+                            frame
+                                .aggregate_element_offset(a, index)
+                                .expect("validated field"),
+                            flag,
+                            zero,
+                        )
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((source, flag, zero)) = guards
+            && let Location::Relative(destination) = dst
+        {
+            self.with_profile_site_infallible(
+                "abi",
+                if adjustment == 0 {
+                    "abi.nonzero.guarded"
+                } else {
+                    "abi.nonzero.guarded.adjusted"
+                },
+                "non-destructive nonzero test",
+                |e| {
+                    e.move_to(source);
+                    e.adjust(adjustment);
+                    e.set(destination, true_value);
+                    e.emit_preserving_zero_test(source, flag, zero);
+                    e.move_to(flag);
+                    let was_zero = e.capture_infallible(|e| {
+                        e.adjust(255);
+                        e.set(destination, false_value);
+                        e.move_to(flag);
+                    });
+                    e.emit_loop(was_zero);
+                    e.move_to(source);
+                    e.adjust(adjustment.wrapping_neg());
+                    e.move_to(0);
+                },
+            );
+            return Ok(());
+        }
+        let scratch =
+            Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
+        if defer {
+            debug_assert_eq!((true_value, false_value), (1, 0));
+            self.copy_operand(instruction, source, dst, scratch, function)?;
+            self.move_context_to_location(dst);
+            self.adjust(adjustment);
+            self.move_location_to_context(dst);
+            return Ok(());
+        }
+        if src == dst {
+            // In-place booleanization needs only a zero/nonzero flag. Drain
+            // the input at its own cell, then write the selected constant;
+            // transporting the byte into scratch would add a needless loop.
+            self.set_location(scratch, 1);
+            self.move_context_to_location(src);
+            self.adjust(adjustment);
+            let nonzero = self.capture_infallible(|e| {
+                e.clear_current();
+                e.move_location_to_context(src);
+                e.clear_location(scratch);
+                e.move_context_to_location(src);
+            });
+            self.emit_loop(nonzero);
+            self.move_location_to_context(src);
+            self.set_location(dst, true_value);
+            self.move_context_to_location(scratch);
+            let was_zero = self.capture_infallible(|e| {
+                e.adjust(255);
+                e.move_location_to_context(scratch);
+                e.set_location(dst, false_value);
+                e.move_context_to_location(scratch);
+            });
+            self.emit_loop(was_zero);
+            self.move_location_to_context(scratch);
+            self.forget_direct_binding(function, source);
+            return Ok(());
+        }
+        if (self.borrowed_location(function, source).is_none()
+            || self.can_consume_borrowed(function, source))
+            && self.lifetime.dead(instruction, source)
+        {
+            // A last-use input already is a suitable branch guard. Testing
+            // it in place avoids transporting the complete byte to scratch.
+            self.move_context_to_location(src);
+            self.adjust(adjustment);
+            self.move_location_to_context(src);
+            self.set_location(dst, false_value);
+            self.move_context_to_location(src);
+            let nonzero = self.capture_infallible(|e| {
+                e.clear_current();
+                e.move_location_to_context(src);
+                e.set_location(dst, true_value);
+                e.move_context_to_location(src);
+            });
+            self.emit_loop(nonzero);
+            self.move_location_to_context(src);
+            self.forget_direct_binding(function, source);
+            return Ok(());
+        }
+        // The result cell is available as the preserving copy's restoration lane.
+        self.copy_operand(instruction, source, scratch, dst, function)?;
+        self.move_context_to_location(scratch);
+        self.adjust(adjustment);
+        self.move_location_to_context(scratch);
+        self.set_location(dst, false_value);
+        self.move_context_to_location(scratch);
+        let nonzero = self.capture_infallible(|e| {
+            e.clear_current();
+            e.move_location_to_context(scratch);
+            e.set_location(dst, true_value);
+            e.move_context_to_location(scratch);
+        });
+        self.emit_loop(nonzero);
+        self.move_location_to_context(scratch);
         Ok(())
     }
 

@@ -162,6 +162,7 @@ pub fn lower_selfhost_cir_with_options(
             let (function, body) = crate::cir::scaled_offset::optimize(function, body);
             let (function, fused) = crate::cir::arithmetic_fusion::fuse_function(function, body);
             let fused = crate::cir::constant_transfer::fold_continuations(fused);
+            let fused = crate::cir::nonzero::recognize_nodes(fused);
             let (function, fused) = crate::cir::computation_graph::optimize(function, fused);
             let (function, fused) = crate::cir::boundary_copies::optimize(function, fused);
             let (function, fused) = crate::cir::portal_offset::optimize(function, fused);
@@ -790,21 +791,16 @@ fn boolean_from(
     zero: u8,
     body: &mut Vec<FrameInstruction>,
 ) {
-    body.push(FrameInstruction::Copy {
+    body.push(FrameInstruction::Nonzero {
         src: source,
-        dst: test,
+        dst: destination,
+        adjustment: 0,
+        true_value: nonzero,
+        false_value: zero,
     });
-    body.push(FrameInstruction::Branch {
-        condition: test,
-        then_body: vec![FrameInstruction::Set {
-            dst: destination,
-            value: nonzero,
-        }],
-        else_body: vec![FrameInstruction::Set {
-            dst: destination,
-            value: zero,
-        }],
-    });
+    if test != destination {
+        set(test, 0, body);
+    }
 }
 
 fn add_u16_constant(

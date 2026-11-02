@@ -320,27 +320,19 @@ pub(crate) fn estimated_frame_chunks_with_route(
         .collect())
 }
 
-/// Match the preserving truth-copy emitter without expanding control flow.
+/// Reserve guards for explicit preserving predicates without expanding control flow.
 /// Only fixed contexts may pay for new banks; compact inline estimates stay
 /// independent of this optional physical layout.
 fn collect_truth_slots(body: &[FrameInstruction], slots: &mut BTreeSet<usize>) {
-    for (i, instruction) in body.iter().enumerate() {
-        if let FrameInstruction::Copy {
+    for instruction in body {
+        if let FrameInstruction::Nonzero {
             src: Address::Frame(source),
-            dst: Address::Frame(destination),
+            dst,
+            ..
         } = instruction
+            && Address::Frame(*source) != *dst
         {
-            let next = if matches!(body.get(i+1),Some(FrameInstruction::AddConst{dst,..}) if *dst==Address::Frame(*destination))
-            {
-                i + 2
-            } else {
-                i + 1
-            };
-            if source != destination
-                && matches!(body.get(next),Some(FrameInstruction::Branch{condition,..}) if *condition==Address::Frame(*destination))
-            {
-                slots.insert(source.index());
-            }
+            slots.insert(source.index());
         }
         match instruction {
             FrameInstruction::Loop { body, .. } => collect_truth_slots(body, slots),
@@ -363,28 +355,19 @@ pub(crate) fn aggregate_truth_regions(
     program: &ContinuationProgram,
 ) -> HashMap<FunctionId, BTreeSet<crate::FrameAggregateId>> {
     fn collect(body: &[FrameInstruction], regions: &mut BTreeSet<crate::FrameAggregateId>) {
-        for (i, instruction) in body.iter().enumerate() {
-            if let FrameInstruction::Copy {
+        for instruction in body {
+            if let FrameInstruction::Nonzero {
                 src:
-                    Address::ArrayElement {
+                    address @ Address::ArrayElement {
                         array: AggregateRegion::Frame(source),
                         ..
                     },
-                dst: Address::Frame(destination),
+                dst,
+                ..
             } = instruction
+                && address != dst
             {
-                let next = if matches!(body.get(i + 1), Some(FrameInstruction::AddConst { dst, value })
-                    if *dst == Address::Frame(*destination) && *value != 0)
-                {
-                    i + 2
-                } else {
-                    i + 1
-                };
-                if matches!(body.get(next), Some(FrameInstruction::Branch { condition, .. })
-                    if *condition == Address::Frame(*destination))
-                {
-                    regions.insert(*source);
-                }
+                regions.insert(*source);
             }
             match instruction {
                 FrameInstruction::Loop { body, .. } => collect(body, regions),

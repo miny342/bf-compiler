@@ -317,6 +317,11 @@ fn build_body(
         if let FrameInstruction::Copy {
             src: Address::Frame(src),
             dst: Address::Frame(dst),
+        }
+        | FrameInstruction::Nonzero {
+            src: Address::Frame(src),
+            dst: Address::Frame(dst),
+            ..
         } = instruction
         {
             node.copy = Some((src.index(), dst.index()));

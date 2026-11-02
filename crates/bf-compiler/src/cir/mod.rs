@@ -12,6 +12,7 @@ pub(crate) mod frame_allocation;
 pub(crate) mod inline;
 pub(crate) mod input;
 pub(crate) mod ir;
+pub(crate) mod nonzero;
 pub(crate) mod operands;
 pub(crate) mod optimizer;
 pub(crate) mod pipeline;

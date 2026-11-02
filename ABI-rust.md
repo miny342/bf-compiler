@@ -1299,6 +1299,13 @@ static scalar、`ArrayElement`は定数添字の要素を指す。`AbiValue`はs
 受け渡しに使用するcontext cellである。aggregateは`ArrayRegion`でstorage identityを保つ。
 Continuationのbodyは`FrameInstruction`列であり、末尾に必ず1個のterminatorを持つ。
 
+内部`FrameInstruction::Nonzero { src, dst, adjustment, true_value, false_value }`は、
+`src.wrapping_add(adjustment) != 0`で二つの定数から選び、`dst`を上書きする。
+入力と出力が別なら入力は保存し、同じ場合も判定には上書き前の値を使う。
+Copy＋Branchによる真偽値化はCIRでこの命令へ正規化し、物理guardの選択や
+last-use入力の消費はBF backendで行う。追加のABIセルは予約しない。
+公開binary CIRは既存のBooleanize／Notを使い、opcodeの追加はない。
+
 ```rust
 struct Continuation {
     id: ContinuationId,

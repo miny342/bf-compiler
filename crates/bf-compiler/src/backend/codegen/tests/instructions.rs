@@ -301,7 +301,7 @@ fn fixed_truth_banks_do_not_require_comparison_operands() {
             .sites()
             .records()
             .iter()
-            .any(|s| s.stable_key == "abi.frame.truth_copy");
+            .any(|s| s.stable_key == "abi.nonzero.guarded");
         assert_eq!(has_truth, static_frames);
         let mut input = Vec::new();
         let mut expected = vec![0];
@@ -415,7 +415,7 @@ fn portal_accessed_aggregate_padding_stays_private_to_the_portal() {
             .sites()
             .records()
             .iter()
-            .any(|site| site.stable_key == "abi.frame.truth_copy")
+            .any(|site| site.stable_key == "abi.nonzero.guarded")
     );
     let source = optimize_annotated_bf(&annotated).to_source();
     for value in [0, 1, 17, 128, 255] {
@@ -757,7 +757,7 @@ fn constant_truth_copies_restore_every_source_before_aliasing_branch_bodies() {
 }
 
 #[test]
-fn constant_truth_copy_fusion_respects_source_file_boundaries() {
+fn nonzero_recognition_respects_source_file_boundaries() {
     use FrameInstruction as I;
     let function = FunctionId::new(0);
     let slot = |index| Address::Frame(FrameSlot::new(index));
@@ -839,7 +839,7 @@ fn constant_truth_copy_fusion_respects_source_file_boundaries() {
                 .sites()
                 .records()
                 .iter()
-                .any(|site| site.stable_key.starts_with("abi.frame.truth_const_copy")),
+                .any(|site| site.stable_key.starts_with("abi.nonzero.guarded.adjusted")),
             same_file
         );
         assert_eq!(run(artifact.to_source().as_bytes(), &[32]).unwrap(), &[32]);

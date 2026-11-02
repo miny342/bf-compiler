@@ -338,6 +338,17 @@ pub enum FrameInstruction {
         src: Address,
         dst: Address,
     },
+    /// Snapshot `src + adjustment` modulo 256 and select one constant.
+    /// Preserve src unless dst aliases it; overwrite dst with true_value for
+    /// a nonzero snapshot, otherwise false_value. Guards/scratch are backend
+    /// choices, not operands of this semantic operation.
+    Nonzero {
+        src: Address,
+        dst: Address,
+        adjustment: u8,
+        true_value: u8,
+        false_value: u8,
+    },
     /// Add `src * factor` to every target, then clear `src`.
     Transfer {
         src: Address,
@@ -1672,7 +1683,7 @@ fn validate_instructions(
             FrameInstruction::Output { src } => {
                 validate_address(*src, continuation, function, globals)?;
             }
-            FrameInstruction::Copy { src, dst } => {
+            FrameInstruction::Copy { src, dst } | FrameInstruction::Nonzero { src, dst, .. } => {
                 validate_address(*src, continuation, function, globals)?;
                 validate_address(*dst, continuation, function, globals)?;
             }

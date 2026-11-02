@@ -411,6 +411,11 @@ function frameInstructionText(value: unknown): string {
   if (tag === "Set") return `${addressText(fields.dst)} = ${fields.value}`;
   if (tag === "AddConst") return `${addressText(fields.dst)} += ${fields.value}`;
   if (tag === "Copy") return `${addressText(fields.dst)} = ${addressText(fields.src)}`;
+  if (tag === "Nonzero") {
+    const adjustment = numberAt(fields.adjustment);
+    const source = `${addressText(fields.src)}${adjustment ? ` + ${adjustment} (mod 256)` : ""}`;
+    return `${addressText(fields.dst)} = (${source} != 0) ? ${numberAt(fields.true_value)} : ${numberAt(fields.false_value)}`;
+  }
   if (tag === "Transfer") {
     const targets = arrayAt(fields.targets).map((target) => {
       const item = asObject(target);

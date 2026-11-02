@@ -30,6 +30,24 @@ fn execute(body: &[FrameInstruction], state: &mut [Option<u8>], budget: &mut usi
             I::AddConst { dst, value } => {
                 write(state, *dst, read(state, *dst)?.wrapping_add(*value))?
             }
+            I::Nonzero {
+                src,
+                dst,
+                adjustment,
+                true_value,
+                false_value,
+            } => {
+                let value = read(state, *src)?.wrapping_add(*adjustment);
+                write(
+                    state,
+                    *dst,
+                    if value != 0 {
+                        *true_value
+                    } else {
+                        *false_value
+                    },
+                )?;
+            }
             I::Copy { src, dst } => write(state, *dst, read(state, *src)?)?,
             I::Transfer { src, targets } => {
                 let value = read(state, *src)?;
@@ -121,6 +139,22 @@ fn facts(xs: &[FrameInstruction], state: &mut [Option<u8>]) {
                 *dst,
                 read(state, *dst).map(|v| v.wrapping_add(*value)),
             ),
+            I::Nonzero {
+                src,
+                dst,
+                adjustment,
+                true_value,
+                false_value,
+            } => {
+                let v = read(state, *src).map(|v| {
+                    if v.wrapping_add(*adjustment) != 0 {
+                        *true_value
+                    } else {
+                        *false_value
+                    }
+                });
+                fact(state, *dst, v);
+            }
             I::Copy { src, dst } => fact(state, *dst, read(state, *src)),
             I::Input { dst } => fact(state, *dst, None),
             I::Transfer { src, targets } => {

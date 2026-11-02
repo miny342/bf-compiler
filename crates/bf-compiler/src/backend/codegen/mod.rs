@@ -383,6 +383,10 @@ fn lower_continuations_annotated_with_plans(
         })
         .transpose()?;
     let program = array_portal.as_ref().map_or(program, |p| &p.program);
+    // Normalize imported/direct and private generated CIR before layout and
+    // liveness, so the emitter never needs to infer a test from a byte copy.
+    let predicates = crate::cir::nonzero::recognize(program);
+    let program = predicates.as_ref();
     // Old global portals retain route metadata across dispatch. Pooled paths
     // use only decomposition scratch, which fits in the consumed PC packet.
     let config = config.with_transient_route(

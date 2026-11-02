@@ -28,6 +28,7 @@ pub(crate) fn observable(instruction: &I) -> bool {
         I::Set { .. }
         | I::AddConst { .. }
         | I::Copy { .. }
+        | I::Nonzero { .. }
         | I::Transfer { .. }
         | I::Compare { .. }
         | I::SubWithBorrow { .. }
@@ -44,7 +45,7 @@ pub(crate) fn instruction(instruction: &I, mut visit: impl FnMut(Effect)) {
             visit(Read(c(*dst)));
             visit(Write(c(*dst)));
         }
-        I::Copy { src, dst } => {
+        I::Copy { src, dst } | I::Nonzero { src, dst, .. } => {
             visit(Read(c(*src)));
             visit(Write(c(*dst)));
         }

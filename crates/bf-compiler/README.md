@@ -74,6 +74,16 @@ callerの一時aggregateをscalar replacementとcopy forwardingの対象にし�
 スロット割り当てまでを受け持ち、インライン候補の試行評価からも利用する。
 `frontend/lowering/` はHIRから仮想CIRへの変換のみを担当する。
 
+`FrameInstruction::Nonzero { src, dst, adjustment, true_value, false_value }` は、
+`src + adjustment`（8bit wrapping）の非ゼロ判定で定数を選んで`dst`へ書く内部CIR命令である。
+`src == dst`でも入力を読んでから結果を書き、異なる場合は入力を保つ。
+[cir/nonzero.rs](src/cir/nonzero.rs) がinline選択後・セル割当前に従来のCopy＋Branchをこの意味へ正規化し、
+定数transfer畳み込み後にも入力の定数加減算を取り込む。backend入口でも正規化するため、
+手組みのCIRと公開binary CIR入力も同じ経路を使う。backendにCopy＋Branchの推測パスはない。
+backendはこの命令に対して、隣接guardによる非破壊判定、last-use入力の消費、通常の保存copyを選ぶ。
+直後のBranchが真偽値を消費するときは正規化を省けるが、これは明示されたNonzeroのloweringである。
+公開binary CIRのBooleanize／Not opcodeとwire形式、selfhost compilerは変更しない。
+
 [cir/scaled_offset.rs](src/cir/scaled_offset.rs) は、配列offsetの小さい定数倍を
 インライン選択後に最適化する。係数2〜8で初期low byteが分かる場合、lowへの定数倍Transferと
 最大8回のcarry閾値比較へ置換する。sourceが0なら処理を飛ばし、最初の閾値未満では後続比較も省く。

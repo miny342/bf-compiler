@@ -31,7 +31,7 @@ pub(crate) fn map_body(body: &mut [FrameInstruction], map: &mut impl FnMut(&mut 
             FrameInstruction::Set { dst, .. }
             | FrameInstruction::AddConst { dst, .. }
             | FrameInstruction::Input { dst } => map(dst),
-            FrameInstruction::Copy { src, dst } => {
+            FrameInstruction::Copy { src, dst } | FrameInstruction::Nonzero { src, dst, .. } => {
                 map(src);
                 map(dst);
             }

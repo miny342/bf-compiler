@@ -9,6 +9,7 @@ pub(super) fn instruction_kind(instruction: &FrameInstruction) -> &'static str {
         FrameInstruction::Set { .. } => "set",
         FrameInstruction::AddConst { .. } => "add_const",
         FrameInstruction::Copy { .. } => "copy",
+        FrameInstruction::Nonzero { .. } => "nonzero",
         FrameInstruction::Transfer { .. } => "transfer",
         FrameInstruction::AggregateCopy { .. } => "aggregate_copy",
         FrameInstruction::Input { .. } => "input",

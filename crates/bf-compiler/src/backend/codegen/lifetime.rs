@@ -184,6 +184,7 @@ fn build_body(
                 if matches!(
                     instruction,
                     FrameInstruction::Copy { .. }
+                        | FrameInstruction::Nonzero { .. }
                         | FrameInstruction::AggregateCopy { .. }
                         | FrameInstruction::Transfer { .. }
                 ) {

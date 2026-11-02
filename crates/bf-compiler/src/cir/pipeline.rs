@@ -33,6 +33,11 @@ fn optimize_impl(
     fields: bool,
 ) -> Result<(ContinuationProgram, ContinuationOptimizationStats), ContinuationIrError> {
     let (graph, mut stats) = optimize_continuations_with_options(program, options)?;
+    let graph = if fields {
+        crate::cir::nonzero::recognize(&graph).into_owned()
+    } else {
+        graph
+    };
     // Keep inline budgets comparable; expose argument fields only after the
     // inline sites have been chosen, while storage still has virtual identity.
     let graph = if fields && std::env::var("BFC_EVAL_ARGUMENT_FIELDS").as_deref() != Ok("0") {
@@ -91,6 +96,11 @@ fn allocate_impl(
         };
         let (descriptor, fused) = crate::cir::arithmetic_fusion::fuse_function(descriptor, body);
         let fused = crate::cir::constant_transfer::fold_continuations(fused);
+        let fused = if fields {
+            crate::cir::nonzero::recognize_nodes(fused)
+        } else {
+            fused
+        };
         let (descriptor, fused) = crate::cir::computation_graph::optimize(descriptor, fused);
         let (descriptor, fused) = if fields {
             crate::cir::boundary_copies::optimize(descriptor, fused)
