@@ -1,14 +1,16 @@
 //! Must-be-zero facts for BF, valid even with an arbitrary initial tape.
 //!
-//! Facts inside a loop exclude every cell that any iteration may write. A
-//! moving loop invalidates the old coordinate system; only its exit cell is
-//! known zero. No runtime cell is assumed zero without one of these proofs.
+//! Loop entry facts must survive every backedge, unless the guard is always
+//! drained in one iteration. A moving loop invalidates the old coordinate
+//! system; only its exit cell is known zero. The separate compiler initializer
+//! helper is the only place allowed to assume a fresh zero tape.
 
 use std::collections::BTreeSet;
 
 use crate::{AnnotatedBfInstruction, AnnotatedBfOperation, BfInstruction};
 
 const MAX_LOOP_PROOF_NODES: usize = 128;
+const MAX_HEADER_PASSES: usize = 4;
 
 pub(super) enum Op<'a, T> {
     Move(isize),
@@ -88,6 +90,70 @@ fn footprint<T: Node>(body: &[T], start: isize, budget: &mut usize) -> Option<Fo
     (position == start).then_some(result)
 }
 
+/// Interpret one iteration without rewriting nested bodies. A nested balanced
+/// loop invalidates its possible writes and leaves its guard zero.
+fn after_iteration<T: Node>(body: &[T], mut zero: BTreeSet<isize>) -> Option<BTreeSet<isize>> {
+    let mut position = 0isize;
+    let mut budget = MAX_LOOP_PROOF_NODES;
+    for instruction in body {
+        budget = budget.checked_sub(1)?;
+        match instruction.op() {
+            Op::Move(n) => position = position.checked_add(n)?,
+            Op::Add(n) if n != 0 => {
+                zero.remove(&position);
+            }
+            Op::Input => {
+                zero.remove(&position);
+            }
+            Op::Loop(inner) if !zero.contains(&position) => {
+                let effect = footprint(inner, position, &mut budget)?;
+                for p in effect.writes {
+                    zero.remove(&p);
+                }
+                zero.insert(position);
+            }
+            _ => {}
+        }
+    }
+    (position == 0).then_some(zero)
+}
+
+fn entry_zeros<T: Node>(
+    body: &[T],
+    effect: &Footprint,
+    zero: &BTreeSet<isize>,
+    position: isize,
+) -> BTreeSet<isize> {
+    let initial: BTreeSet<_> = effect
+        .guards
+        .iter()
+        .filter_map(|&p| zero.contains(&position.checked_add(p)?).then_some(p))
+        .collect();
+    if initial.is_empty() {
+        return initial;
+    }
+    // A body that always drains its guard cannot enter a second iteration.
+    if after_iteration(body, BTreeSet::new()).is_some_and(|z| z.contains(&0)) {
+        return initial;
+    }
+    let mut header = initial.clone();
+    for _ in 0..MAX_HEADER_PASSES {
+        let Some(exit) = after_iteration(body, header.clone()) else {
+            break;
+        };
+        let next: BTreeSet<_> = header.intersection(&exit).copied().collect();
+        if next == header {
+            return header;
+        }
+        header = next;
+    }
+    // If the bounded proof did not converge, keep only unchanged cells.
+    initial
+        .into_iter()
+        .filter(|p| !effect.writes.contains(p))
+        .collect()
+}
+
 fn body<T: Node>(input: &[T], mut zero: BTreeSet<isize>) -> Vec<T> {
     let mut position = 0isize;
     let mut output = Vec::with_capacity(input.len());
@@ -122,17 +188,7 @@ fn body<T: Node>(input: &[T], mut zero: BTreeSet<isize>) -> Vec<T> {
                 let rewritten = if inner.iter().any(|i| matches!(i.op(), Op::Loop(_))) {
                     let entry = footprint
                         .as_ref()
-                        .map(|footprint| {
-                            footprint
-                                .guards
-                                .iter()
-                                .filter_map(|&relative| {
-                                    let p = position.checked_add(relative)?;
-                                    (!footprint.writes.contains(&relative) && zero.contains(&p))
-                                        .then_some(relative)
-                                })
-                                .collect()
-                        })
+                        .map(|effect| entry_zeros(inner, effect, &zero, position))
                         .unwrap_or_default();
                     body(inner, entry)
                 } else {
@@ -166,6 +222,55 @@ fn body<T: Node>(input: &[T], mut zero: BTreeSet<isize>) -> Vec<T> {
 
 pub(super) fn optimize<T: Node>(instructions: &[T]) -> Vec<T> {
     body(instructions, BTreeSet::new())
+}
+
+/// Compiler initialization starts on a fresh zero tape. Collect just its
+/// statically addressed cells; overlapping writes still invalidate their zero
+/// facts normally. Unexpected initialization control falls back unchanged.
+pub(super) fn initialization<T: Node>(instructions: &[T]) -> Vec<T> {
+    let mut position = 0isize;
+    let mut cells = BTreeSet::new();
+    for instruction in instructions {
+        match instruction.op() {
+            Op::Move(n) => {
+                let Some(next) = position.checked_add(n) else {
+                    return instructions.to_vec();
+                };
+                position = next;
+            }
+            Op::Add(_) => {
+                cells.insert(position);
+            }
+            Op::Loop([op]) if matches!(op.op(), Op::Add(n) if n % 2 == 1) => {
+                cells.insert(position);
+            }
+            _ => return instructions.to_vec(),
+        }
+    }
+    // Retain standalone zero stores: the whole-program pass can use those
+    // facts in later loop proofs even though it accepts an arbitrary tape.
+    // An immediate nonzero write would invalidate that fact anyway.
+    let mut output = Vec::with_capacity(instructions.len());
+    position = 0;
+    for (i, instruction) in instructions.iter().enumerate() {
+        match instruction.op() {
+            Op::Move(n) => position += n, // Checked by the collection pass.
+            Op::Add(n) if n != 0 => {
+                cells.remove(&position);
+            }
+            Op::Loop(_) => {
+                let skip = cells.contains(&position)
+                    && matches!(instructions.get(i+1).map(Node::op), Some(Op::Add(n)) if n != 0);
+                cells.insert(position);
+                if skip {
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        output.push(instruction.clone());
+    }
+    output
 }
 
 #[cfg(test)]
@@ -245,6 +350,101 @@ mod tests {
     fn an_unwritten_zero_remains_valid_on_every_loop_iteration() {
         let (_, q) = check("[-]>++[<[.]>->+<]>.<.", &[]);
         assert!(!q.contains("[.]"));
+    }
+
+    #[test]
+    fn a_zero_restored_on_each_backedge_needs_no_repeated_clear() {
+        for value in 0..=255u8 {
+            let (_, q) = check(",>[-]<[>[-]+[-]<-]>.", &[value]);
+            assert!(!q.contains("[>[-]"));
+        }
+    }
+
+    #[test]
+    fn one_shot_loops_can_use_written_entry_zeros_but_input_allows_reentry() {
+        for value in 0..=255u8 {
+            let (_, q) = check(">[-]<,[[-]>[-]+<]>.", &[value]);
+            assert!(!q.contains(">[-]+"));
+        }
+        let (_, q) = check(">[-]<,[[-]>[-]+<,]>.", &[3, 2, 1, 0]);
+        assert!(q.contains(">[-]+"));
+    }
+
+    #[test]
+    fn an_unconverged_header_proof_falls_back_before_a_long_shift_chain() {
+        // A nonzero value reaches the first cell after more than four passes.
+        // Keeping an unproven entry zero would then skip a required clear.
+        let code = ",>>[-]>[-]>[-]>[-]>[-]>[-]<7[>>[-]>[-<+>]>[-<+>]>[-<+>]>[-<+>]>[-<+>]+<7-]>>.";
+        // parse() consumes raw BF, so spell the counted moves out explicitly.
+        let code = code.replace("<7", "<<<<<<<");
+        for value in [0, 1, 4, 5, 6, 7, 8, 17, 255] {
+            check(&code, &[value]);
+        }
+    }
+
+    #[test]
+    fn compiled_line_reader_keeps_last_byte_for_every_input_value() {
+        let p = crate::lower_source(
+            "void main(){cell a=input();cell b=input();while(b!='\\n'){a=b;b=input();}output(a);}",
+        )
+        .unwrap();
+        for left_stack in [false, true] {
+            let bf = crate::lower_continuations_with_codegen_options(
+                &p,
+                crate::AbiCodegenOptions {
+                    left_stack,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut source = Vec::new();
+            crate::optimize_bf(&bf)
+                .write_compressed_source(&mut source)
+                .unwrap();
+            for a in [0, 255] {
+                for b in 0..=255u8 {
+                    let input = [
+                        a,
+                        b,
+                        b.wrapping_add(1),
+                        b.wrapping_add(2),
+                        b.wrapping_add(3),
+                        10,
+                    ];
+                    let mut expected = a;
+                    for &c in &input[1..] {
+                        if c == 10 {
+                            break;
+                        }
+                        expected = c;
+                    }
+                    assert_eq!(bf_interpreter::run(&source, &input).unwrap(), [expected]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fresh_tape_initialization_keeps_clears_after_an_overlapping_write() {
+        let p = parse(">>[-]+>[-]+++++++<[-]+");
+        let q = initialization(&p);
+        let mut expected = p.clone();
+        expected.extend(parse(".>."));
+        let mut actual = q.clone();
+        actual.extend(parse(".>."));
+        assert_eq!(
+            bf_interpreter::run(BfProgram::new(expected).to_source().as_bytes(), &[]).unwrap(),
+            [1, 7]
+        );
+        assert_eq!(
+            bf_interpreter::run(BfProgram::new(actual).to_source().as_bytes(), &[]).unwrap(),
+            [1, 7]
+        );
+        assert_eq!(BfProgram::new(q).to_source().matches("[-]").count(), 1);
+        let moving = parse("+[>]");
+        assert_eq!(initialization(&moving), moving);
+        // Generic fragment optimization keeps an arbitrary initial tape.
+        assert_eq!(optimize(&parse("[-]")), parse("[-]"));
     }
 
     #[test]

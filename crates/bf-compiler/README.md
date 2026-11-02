@@ -60,7 +60,11 @@ BFCソース
 BF生成後の[zero.rs](src/bf/zero.rs) は、ループ終了で0となるセルを移動後も追跡し、
 そのセル上の不要なclear／loopを除く。初期tapeの値はunknownとして扱い、plain／profile付きBFに共通適用する。
 loop内へ持ち込む事実は全反復で不変なものに限り、動的なpointer移動後は旧座標の事実を破棄する。
-loopの書込み・guard解析は128ノード以内で打ち切り、生成費用の増大を抑える。
+書き換えるcellもback edgeで0へ戻る場合は最大4回の降下解析で証明し、
+guardを必ず消費する一回限りのloopでは初回のzero事実を使う。
+loopの書込み・guard解析は128ノード以内で打ち切り、未収束時は従来の保守的な判定へ戻す。
+別途、ABI生成直後のprogram初期化部分に限り、fresh tapeで不要なclear＋非zero設定を加算だけへ置き換える。
+重複書込み後のclearや後段の証明に使う単独zero設定は残す。
 `BFC_EVAL_BF_ZERO=0`で比較用に無効化できる。
 
 通常のdynamic left frontierでは[known_zero.rs](src/backend/codegen/known_zero.rs) が

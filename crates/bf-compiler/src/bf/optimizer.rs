@@ -75,6 +75,16 @@ pub fn optimize_annotated_bf(program: &AnnotatedBfProgram) -> AnnotatedBfProgram
     )
 }
 
+/// Only the ABI emitter's program-start prefix may assume a fresh zero tape.
+pub(crate) fn optimize_initialization(
+    instructions: &[AnnotatedBfInstruction],
+) -> Vec<AnnotatedBfInstruction> {
+    if std::env::var("BFC_EVAL_BF_ZERO").as_deref() == Ok("0") {
+        return instructions.to_vec();
+    }
+    super::zero::initialization(instructions)
+}
+
 fn optimize_annotated_instructions(
     instructions: &[AnnotatedBfInstruction],
     sites: &ProfileSiteTable,

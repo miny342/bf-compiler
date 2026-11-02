@@ -1621,6 +1621,11 @@ native時間との交換条件があるため、既存nibble flag内の選択と
 BF後段では、終了したloopの条件セルが0であることを使い、移動を挟む重複clear等を除く。
 初期tapeの値は仮定しない。動くloop後は座標をリセットし、loop内は全反復で不変なzeroだけを引き継ぐ。
 局所の書込み／guard解析には128ノードの上限を設ける。
+back edgeでzeroを再確立するcellは最大4回の降下解析で確認し、未収束時は書き換えないcellだけを使う。
+guardを必ず消費する一回限りのloopでは、書込み先であっても入口のzero事実を使える。
+ABIのprogram初期化部分だけはfresh tapeを前提にclear直後の非zero設定を簡略化する。
+重複書込み後のclearを残し、通常BF断片の最適化にはこの初期値の仮定を持ち込まない。
+[小さい入力のclear削減と自己入力評価](optimize_logs/RUST_LOOP_ZERO_CLEARS_EVALUATION_20261102.md)。
 
 通常dynamic left frontierのReturnでは、original CIRを使ってfresh activationの初期zeroから
 may-be-nonzeroなlocalを解析し、0と証明したscalar／fieldだけdata cleanupから除く。

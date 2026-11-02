@@ -971,6 +971,7 @@ fn lower_continuations_annotated_with_plans(
         initialization_attributes,
         |emitter| emitter.initialize_main(check_capacity),
     )?;
+    emitter.output = crate::bf::optimizer::optimize_initialization(&emitter.output);
     emitter.with_profile_site("abi", "abi.dispatcher", "ABI dispatcher", |emitter| {
         emitter.emit_dispatcher()
     })?;
