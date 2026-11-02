@@ -57,6 +57,19 @@ BFCソース
 割り当て前後は同じ `ContinuationProgram` 型を使うが、スロット再利用後に適用できる変換は異なる。
 ソース入力全体の処理順は [frontend/pipeline.rs](src/frontend/pipeline.rs) に集約している。
 
+BF生成後の[zero.rs](src/bf/zero.rs) は、ループ終了で0となるセルを移動後も追跡し、
+そのセル上の不要なclear／loopを除く。初期tapeの値はunknownとして扱い、plain／profile付きBFに共通適用する。
+loop内へ持ち込む事実は全反復で不変なものに限り、動的なpointer移動後は旧座標の事実を破棄する。
+loopの書込み・guard解析は128ノード以内で打ち切り、生成費用の増大を抑える。
+`BFC_EVAL_BF_ZERO=0`で比較用に無効化できる。
+
+通常のdynamic left frontierでは[known_zero.rs](src/backend/codegen/known_zero.rs) が
+「fresh frameの引数以外は0」を出発点に、CIRの書込み・合流・back edgeを追跡する。
+Return時も0と証明できるscalar／静的fieldはcleanupを省く。コピーを省略して直接返す場合は
+実際に出力するbody prefixで証明し、private loweringでbodyが変われば従来cleanupを使う。
+fixed／region／uniform、portalの専用mailbox、global／ABI scratchはこの入口仮定の対象外。
+frame幅・呼出し規約・公開CIRは変更しない。`BFC_EVAL_ZERO_CLEANUP=0`で比較用に無効化できる。
+
 `--enable-function-inline`（既定ON）が選ぶのは割当前CIRのforwarding inlineで、HIRのinlineではない。
 `--enable-generic-function-inline`は以前の汎用CIR複製方式を選ぶ。どちらも`--disable-function-inline`で無効化できる。
 backendのregion emissionも既定ONだが、こちらは複数continuationを一度のdispatcher訪問で実行する別機構で、

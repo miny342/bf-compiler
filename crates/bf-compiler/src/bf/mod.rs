@@ -2,3 +2,4 @@
 
 pub(crate) mod ir;
 pub(crate) mod optimizer;
+mod zero;

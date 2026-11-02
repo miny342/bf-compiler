@@ -195,12 +195,20 @@ impl<'a> AbiEmitter<'a> {
                 arguments,
                 *return_to,
             )?,
-            Terminator::Return { value } => self.emit_return(
-                continuation.function(),
-                immediate_return_source(continuation)
-                    .map(|(_, value)| value)
-                    .or(*value),
-            )?,
+            Terminator::Return { value } => {
+                let immediate = immediate_return_source(continuation);
+                let previous = self.zero_return;
+                self.zero_return = self
+                    .exit_zeros
+                    .usable(continuation, immediate.is_some())
+                    .then_some(continuation.id());
+                let result = self.emit_return(
+                    continuation.function(),
+                    immediate.map(|(_, v)| v).or(*value),
+                );
+                self.zero_return = previous;
+                result?;
+            }
             Terminator::ArrayLoad {
                 array: _,
                 index: _,
@@ -632,6 +640,10 @@ impl<'a> AbiEmitter<'a> {
         // needed by the next activation, including recursive calls. A drained
         // private portal has already established the zero-data invariant.
         let owned_data = callee_frame.frontier_cleanup_offsets()?;
+        let exit_zeros = self
+            .zero_return
+            .map(|id| self.exit_zeros.offsets(id, callee, &callee_frame))
+            .unwrap_or_default();
         for chunk in 0..callee_frame.frame_chunks() {
             let head = callee_frame.allocated_head_offset(chunk);
             if !(self.config.frontier() && chunk == 0 && !self.has_direct_return(callee)) {
@@ -664,6 +676,9 @@ impl<'a> AbiEmitter<'a> {
                     continue; // Leave the resume packet for the next dispatch.
                 }
                 let offset = head + 1 + data as isize;
+                if exit_zeros.contains(&offset) {
+                    continue;
+                }
                 if self.retained_results.callees.get(&callee) == Some(&offset) {
                     continue;
                 }

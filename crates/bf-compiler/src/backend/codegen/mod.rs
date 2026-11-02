@@ -35,6 +35,7 @@ mod wide_array;
 use direct_regions::{DirectCallSetup, DirectRegionState};
 mod dispatch;
 mod instructions;
+mod known_zero;
 mod lifetime;
 mod portal;
 mod portal_nibble;
@@ -364,6 +365,20 @@ fn lower_continuations_annotated_with_plans(
             "left stack requires frontier bit-PC",
         ));
     }
+    let exit_zeros = if std::env::var("BFC_EVAL_ZERO_CLEANUP").as_deref() != Ok("0")
+        && config.frontier()
+        && options.left_stack
+        && !options.uniform_frames
+        && !options.static_frames
+        && !options.region_emission
+        && !matches!(
+            std::env::var("BFC_EVAL_DIRECT_BINDINGS").as_deref(),
+            Ok("1" | "2")
+        ) {
+        known_zero::Plan::new(program)
+    } else {
+        known_zero::Plan::default()
+    };
     let pooled = (options.left_stack && options.shared_global_pool && options.array_portal)
         .then(|| global_pool::lower(program, options.pool_bounds_checks))
         .transpose()?;
@@ -898,6 +913,7 @@ fn lower_continuations_annotated_with_plans(
         );
     }
     emitter.nibble_transfer = options.nibble_transfer;
+    emitter.exit_zeros = exit_zeros;
     emitter.inplace_compare = options.inplace_compare;
     emitter.regions = regions.as_ref();
     emitter.fixed = fixed.as_ref();
@@ -1108,6 +1124,8 @@ enum Location {
 struct AbiEmitter<'a> {
     program: &'a ContinuationProgram,
     lifetime: lifetime::Plan<'a>,
+    exit_zeros: known_zero::Plan,
+    zero_return: Option<ContinuationId>,
     return_buffers: Option<return_buffer::ReturnBufferPlan>,
     retained_results: retained_results::Plan,
     retained_value: Option<(FunctionId, isize)>,
@@ -1193,6 +1211,8 @@ impl<'a> AbiEmitter<'a> {
         Self {
             program,
             lifetime: lifetime::Plan::new(program),
+            exit_zeros: known_zero::Plan::default(),
+            zero_return: None,
             return_buffers: None,
             retained_results: retained_results::Plan::default(),
             retained_value: None,

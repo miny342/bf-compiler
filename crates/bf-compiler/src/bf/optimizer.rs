@@ -37,7 +37,13 @@ impl BfOptimizationStats {
 /// Pointer movements may be cancelled. As with compiler-generated BF, this
 /// assumes that the unoptimized execution does not cross a tape boundary.
 pub fn optimize_bf(program: &BfProgram) -> BfProgram {
-    BfProgram::new(optimize_instructions(program.instructions()))
+    let folded = optimize_instructions(program.instructions());
+    let zero = if std::env::var("BFC_EVAL_BF_ZERO").as_deref() == Ok("0") {
+        folded
+    } else {
+        super::zero::optimize(&folded)
+    };
+    BfProgram::new(optimize_instructions(&zero))
 }
 
 /// Optimize BF IR and report static size changes.
@@ -57,8 +63,14 @@ pub fn optimize_bf_with_stats(program: &BfProgram) -> (BfProgram, BfOptimization
 /// Optimize annotated BF while preserving provenance.  Merged operations from
 /// different sites are attributed to their lowest common ancestor.
 pub fn optimize_annotated_bf(program: &AnnotatedBfProgram) -> AnnotatedBfProgram {
+    let folded = optimize_annotated_instructions(program.instructions(), program.sites());
+    let zero = if std::env::var("BFC_EVAL_BF_ZERO").as_deref() == Ok("0") {
+        folded
+    } else {
+        super::zero::optimize(&folded)
+    };
     AnnotatedBfProgram::new(
-        optimize_annotated_instructions(program.instructions(), program.sites()),
+        optimize_annotated_instructions(&zero, program.sites()),
         program.sites().clone(),
     )
 }
@@ -364,11 +376,10 @@ mod tests {
 
         assert_eq!(
             optimize_bf(&program).into_instructions(),
-            vec![
-                canonical_clear(),
-                BfInstruction::Loop(vec![BfInstruction::Add(2)]),
-            ]
+            vec![canonical_clear()]
         );
+        let even = BfProgram::new(vec![BfInstruction::Loop(vec![BfInstruction::Add(2)])]);
+        assert_eq!(optimize_bf(&even), even);
     }
 
     #[test]

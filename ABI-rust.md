@@ -1616,6 +1616,22 @@ counterは6＋2方式で分解する。判定が確定した枝は残るbitsの�
 native時間との交換条件があるため、既存nibble flag内の選択とする。
 [実装・段階別評価](optimize_logs/RUST_BTREE_BOUNDS_EVALUATION_20261031.md)。
 
+### 既知zeroによるcleanup省略（2026-11-02）
+
+BF後段では、終了したloopの条件セルが0であることを使い、移動を挟む重複clear等を除く。
+初期tapeの値は仮定しない。動くloop後は座標をリセットし、loop内は全反復で不変なzeroだけを引き継ぐ。
+局所の書込み／guard解析には128ノードの上限を設ける。
+
+通常dynamic left frontierのReturnでは、original CIRを使ってfresh activationの初期zeroから
+may-be-nonzeroなlocalを解析し、0と証明したscalar／fieldだけdata cleanupから除く。
+引数はunknown、合流はdirty集合の和、Loopはback edge込みの固定点とする。
+scalar全体、256cell以下のlocal aggregateの全field、大きいaggregateの静的参照fieldを追跡する。
+未追跡fieldやABI scratch、head／resume PC等には従来の規則を使う。
+返値copyの省略時は省略前のbody prefixから証明し、そのbodyが後段でも一致する場合だけ使う。
+private portal関数・fixed／region／uniform・実験用borrowed bindingは対象外。
+これまでのzero allocation不変条件を保ち、frameの大きさと返値規約は変えない。
+[検証と実測](optimize_logs/RUST_KNOWN_ZERO_CLEAR_EVALUATION_20261102.md)。
+
 global poolのslice範囲検査もbank→page→slotの順で短絡する。上位で大小が確定したら
 下位の比較は行わず、上位が一致した場合だけ次のbyteを調べる。常時validの部分木と
 zeroとの比較は生成時に簡略化する。この順序変更はnibble OFFにも適用する。
