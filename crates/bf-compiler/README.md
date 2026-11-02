@@ -301,6 +301,8 @@ python3 -B scripts/dump-continuation-bf.py \
 IDは論理continuation／入口IDであり、内部PCの符号化値とは異なる場合がある。
 source位置は代表位置なので、inlineされた命令では関数名と別関数のsource行が対応することもある。
 連結sourceを元ファイルへ戻す場合は`--source-map`でbyte範囲のmanifestを渡せる。
+同じ調査を繰り返すときは、リポジトリ用スキル
+[bf-continuation-listing](../../.agents/skills/bf-continuation-listing/SKILL.md)に再生成手順とsource準備helperがある。
 
 ## 名前の近い処理
 
