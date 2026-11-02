@@ -421,10 +421,11 @@ impl<'a> AbiEmitter<'a> {
                         e.move_to(0);
                     }
                     e.bit_pc_packet_zero = true;
-                    e.with_profile_site(
+                    e.with_profile_attributes(
                         "abi",
                         format!("abi.dispatch.case.{}", entry.id().get()),
                         "bit dispatch case",
+                        entry.profile_attributes(e.program),
                         |e| e.emit_dispatch_entry_body(entry),
                     )?;
                 } else {

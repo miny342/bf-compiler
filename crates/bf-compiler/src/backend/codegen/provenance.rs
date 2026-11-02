@@ -160,17 +160,45 @@ impl<'a> AbiEmitter<'a> {
         } else {
             let function = continuation.function().index();
             let continuation_id = continuation.id().get();
+            let name = self
+                .program
+                .function(continuation.function())
+                .and_then(|f| f.name())
+                .unwrap_or("<generated>")
+                .to_owned();
+            let attributes = BTreeMap::from([
+                ("function_id".into(), function.to_string()),
+                ("function_name".into(), name),
+                ("continuation_id".into(), continuation_id.to_string()),
+            ]);
             self.with_source_span(continuation.primary_source(), |emitter| {
                 emitter.with_profile_site(
                     "function",
                     format!("function.{function}"),
                     format!("function {function}"),
                     |emitter| {
-                        emitter.with_profile_site(
+                        emitter.with_profile_attributes(
                             "continuation",
                             format!("function.{function}.continuation.{continuation_id}"),
                             format!("continuation {continuation_id}"),
-                            emit,
+                            attributes,
+                            |emitter| {
+                                // Continuation-only maps also need a source
+                                // anchor; instruction/source granularity is
+                                // unnecessary for a per-continuation listing.
+                                let site = emitter.current_profile_site();
+                                emitter.sites.set_source(
+                                    site,
+                                    emitter.current_source.map(|s| {
+                                        bf_profiling::ProfileSourceSpan {
+                                            file_id: s.file_id,
+                                            start_byte: s.start_byte,
+                                            end_byte: s.end_byte,
+                                        }
+                                    }),
+                                );
+                                emit(emitter)
+                            },
                         )
                     },
                 )

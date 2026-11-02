@@ -1197,7 +1197,7 @@ impl<'a> AbiEmitter<'a> {
     ) -> Self {
         let dispatch_encoding = DispatchEncoding::new(program, portal);
         let mut sites = ProfileSiteTable::with_root("BFC artifact");
-        if matches!(granularity, ProfileGranularity::Source) {
+        if !matches!(granularity, ProfileGranularity::Abi) {
             sites.set_source_files(
                 program
                     .source_files()

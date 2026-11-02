@@ -281,6 +281,27 @@ nibble／直接比較／Anchor bankは従来どおり明示有効化。
 [初版の構成](../../optimize_logs/RUST_ARRAY_PORTAL_CALL_EVALUATION_20261013.md)と
 [frame削減時点の比較](../../optimize_logs/RUST_LEGACY_PORTAL_COMPACT_EVALUATION_20261013.md)は過去の評価として残す。
 
+## Continuationごとの実BFを読む
+
+continuation profileには関数名・function ID・continuation ID・代表source spanを含める。
+dispatch caseにも入口種別と、既知なら生成関数名を記録する。共有portal等の本文をdispatcherと区別するためである。
+次の出力はCIR表示ではなく、最適化後の実BFを切り出したものとなる。
+
+```sh
+target/release/bfc --profile-granularity continuation \
+  --profile-map-output tmp/program.map.json program.bfc > tmp/program.bf
+python3 -B scripts/dump-continuation-bf.py \
+  --bf tmp/program.bf --map tmp/program.map.json --output-dir tmp/program-listing
+```
+
+`tmp/program-listing/README.md`から関数名・ID・元ファイルと行を検索できる。
+各ページのRaw BFリンクは8命令だけの実コードで、カウント付きBFも併記する。
+入力は`--compressed-bf`を付けずに生成する。region emission等で離れた断片は別ファイルとし、
+元のBF内のbyte範囲を記録する。断片だけを連結して実行する形式ではない。
+IDは論理continuation／入口IDであり、内部PCの符号化値とは異なる場合がある。
+source位置は代表位置なので、inlineされた命令では関数名と別関数のsource行が対応することもある。
+連結sourceを元ファイルへ戻す場合は`--source-map`でbyte範囲のmanifestを渡せる。
+
 ## 名前の近い処理
 
 - `cir/structure.rs`: Continuation IRを書き換え、局所的な分岐・ループを構造化する。

@@ -13,6 +13,36 @@ pub(super) enum DispatchEntry<'a> {
 }
 
 impl DispatchEntry<'_> {
+    pub(super) fn profile_attributes(
+        self,
+        program: &ContinuationProgram,
+    ) -> BTreeMap<String, String> {
+        let kind = match self {
+            Self::Continuation(_) => "continuation",
+            Self::PortalAccessor(_) => "portal_accessor",
+            Self::PortalResume(_) => "portal_resume",
+            Self::GlobalPortalRouter(_) => "global_portal_router",
+            Self::FixedPortalReturn(_) => "fixed_portal_return",
+            Self::StaticResume(_) => "static_resume",
+        };
+        let mut attributes = BTreeMap::from([
+            ("continuation_id".into(), self.id().get().to_string()),
+            ("entry_kind".into(), kind.into()),
+        ]);
+        if let Self::Continuation(c) = self {
+            attributes.insert("function_id".into(), c.function().index().to_string());
+            attributes.insert(
+                "function_name".into(),
+                program
+                    .function(c.function())
+                    .and_then(|f| f.name())
+                    .unwrap_or("<generated>")
+                    .to_owned(),
+            );
+        }
+        attributes
+    }
+
     pub(super) fn id(self) -> ContinuationId {
         match self {
             Self::Continuation(continuation) => continuation.id(),
@@ -477,10 +507,11 @@ impl<'a> AbiEmitter<'a> {
             },
             &mut |e, level| {
                 let entry = entries[usize::from(level)];
-                e.with_profile_site(
+                e.with_profile_attributes(
                     "abi",
                     format!("abi.dispatch.case.{}", entry.id().get()),
                     format!("dispatch case {}", entry.id().get()),
+                    entry.profile_attributes(e.program),
                     |e| e.emit_countdown_case(entry),
                 )
             },

@@ -23,6 +23,55 @@ fn continuation_id(value: u16) -> ContinuationId {
 }
 
 #[test]
+fn continuation_maps_include_function_names_and_source_anchors_without_source_leaves() {
+    let source = "cell helper(cell x) { return x + 1; } void main() { output(helper(input())); }";
+    let program = source_without_inline(source);
+    let artifact =
+        compile_continuations_with_profile(&program, ProfileGranularity::Continuation).unwrap();
+    artifact
+        .map
+        .validate_for_source(artifact.source.as_bytes())
+        .unwrap();
+    assert!(!artifact.map.files.is_empty());
+    let continuations: Vec<_> = artifact
+        .map
+        .sites
+        .iter()
+        .filter(|s| s.kind == "continuation")
+        .collect();
+    assert!(!continuations.is_empty());
+    assert!(continuations.iter().any(|s| {
+        s.attributes
+            .get("function_name")
+            .is_some_and(|n| n == "helper")
+    }));
+    for site in continuations {
+        assert!(site.attributes.contains_key("function_id"));
+        assert!(site.attributes.contains_key("continuation_id"));
+        if let Some(span) = &site.source {
+            assert_eq!(span.file_id, 0);
+            assert!(span.start_byte < span.end_byte && span.end_byte <= source.len() as u64);
+        }
+    }
+    assert!(
+        !artifact
+            .map
+            .sites
+            .iter()
+            .any(|s| s.kind == "source" || s.kind == "frame_instruction")
+    );
+    assert!(
+        artifact
+            .map
+            .sites
+            .iter()
+            .filter(|s| s.stable_key.starts_with("abi.dispatch.case."))
+            .all(|s| s.attributes.contains_key("entry_kind")
+                && s.attributes.contains_key("continuation_id"))
+    );
+}
+
+#[test]
 fn profile_artifact_preserves_brainfuck_and_separates_abi_phases() {
     let program = source_without_inline(
         "cell[2][256] values; cell index; void helper() { while (input() != 0) { values[0][index] = 1; } } \
