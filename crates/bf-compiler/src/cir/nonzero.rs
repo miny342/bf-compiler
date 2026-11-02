@@ -161,7 +161,101 @@ fn body(
         output.push((rewritten, source(i)));
         i += 1;
     }
+    direct_loop_guards(output, changed)
+}
+
+/// A repeated preserving predicate can test its source directly. Restore the
+/// source before user code and on exit, and retain the boolean guard's visible
+/// values; ordinary dead-store cleanup can remove those stores when unused.
+fn direct_loop_guards(
+    input: Vec<(I, Option<SourceSpan>)>,
+    changed: &mut bool,
+) -> Vec<(I, Option<SourceSpan>)> {
+    let mut output = Vec::with_capacity(input.len());
+    let mut nodes = input.into_iter().peekable();
+    while let Some((instruction, source)) = nodes.next() {
+        if let I::Nonzero {
+            src,
+            dst,
+            adjustment,
+            true_value: 1,
+            false_value: 0,
+        } = instruction
+            && src != dst
+            && matches!(
+                (src, dst),
+                (crate::Address::Frame(_), crate::Address::Frame(_))
+            )
+            && let Some((I::Loop { condition, body }, _)) = nodes.peek()
+            && *condition == dst
+            && body.last() == Some(&instruction)
+        {
+            let mut inner = Vec::with_capacity(body.len() + 2);
+            if adjustment != 0 {
+                output.push((
+                    I::AddConst {
+                        dst: src,
+                        value: adjustment,
+                    },
+                    source,
+                ));
+                inner.push(I::AddConst {
+                    dst: src,
+                    value: adjustment.wrapping_neg(),
+                });
+            }
+            if reads_guard(&body[..body.len() - 1], dst) {
+                inner.push(I::Set { dst, value: 1 });
+            }
+            inner.extend_from_slice(&body[..body.len() - 1]);
+            if adjustment != 0 {
+                inner.push(I::AddConst {
+                    dst: src,
+                    value: adjustment,
+                });
+            }
+            let (_, loop_source) = nodes.next().expect("matched loop");
+            output.push((
+                I::Loop {
+                    condition: src,
+                    body: inner,
+                },
+                loop_source,
+            ));
+            if adjustment != 0 {
+                output.push((
+                    I::AddConst {
+                        dst: src,
+                        value: adjustment.wrapping_neg(),
+                    },
+                    source,
+                ));
+            }
+            output.push((I::Set { dst, value: 0 }, source));
+            *changed = true;
+        } else {
+            output.push((instruction, source));
+        }
+    }
     output
+}
+
+fn reads_guard(body: &[I], guard: crate::Address) -> bool {
+    body.iter().any(|instruction| {
+        let mut read = false;
+        crate::cir::effects::instruction(instruction, |effect| {
+            if matches!(effect, crate::cir::effects::Effect::Read(crate::ValueOperand::Cell(a)) if a == guard) {
+                read = true;
+            }
+        });
+        read || match instruction {
+            I::Loop { body, .. } => reads_guard(body, guard),
+            I::Branch { then_body, else_body, .. } => {
+                reads_guard(then_body, guard) || reads_guard(else_body, guard)
+            }
+            _ => false,
+        }
+    })
 }
 
 pub(crate) fn recognize_nodes(nodes: Vec<Continuation>) -> Vec<Continuation> {
@@ -268,6 +362,111 @@ mod tests {
             },
         ]
     }
+
+    #[test]
+    fn direct_loop_predicates_preserve_original_source_and_visible_boolean_values() {
+        for adjustment in [0u8, 1, 128, 246, 255] {
+            let test = I::Nonzero {
+                src: slot(0),
+                dst: slot(1),
+                adjustment,
+                true_value: 1,
+                false_value: 0,
+            };
+            let p = program(vec![
+                I::Input { dst: slot(0) },
+                test.clone(),
+                I::Loop {
+                    condition: slot(1),
+                    body: vec![
+                        I::Output { src: slot(0) },
+                        I::Output { src: slot(1) },
+                        I::AddConst {
+                            dst: slot(1),
+                            value: 13,
+                        },
+                        I::Input { dst: slot(0) },
+                        test,
+                    ],
+                },
+                I::Output { src: slot(0) },
+                I::Output { src: slot(1) },
+            ]);
+            let optimized = recognize(&p).into_owned();
+            assert!(
+                !optimized.continuations()[0]
+                    .body()
+                    .iter()
+                    .any(|i| matches!(i, I::Nonzero { .. }))
+            );
+            let sources: Vec<_> = options()
+                .into_iter()
+                .map(|o| {
+                    let bf = optimize_annotated_bf(
+                        &lower_continuations_with_profile_and_codegen_options(
+                            &optimized,
+                            ProfileGranularity::Abi,
+                            o,
+                        )
+                        .unwrap(),
+                    );
+                    let mut source = Vec::new();
+                    bf.into_plain()
+                        .write_compressed_source(&mut source)
+                        .unwrap();
+                    source
+                })
+                .collect();
+            for value in 0..=255u8 {
+                let input = [
+                    value,
+                    value.wrapping_add(1),
+                    value.wrapping_add(2),
+                    adjustment.wrapping_neg(),
+                ];
+                let expected = vm(&p, &input);
+                assert_eq!(vm(&optimized, &input), expected);
+                for source in &sources {
+                    assert_eq!(bf_interpreter::run(source, &input).unwrap(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_loop_predicates_require_the_same_repeated_local_test() {
+        let test = I::Nonzero {
+            src: slot(0),
+            dst: slot(1),
+            adjustment: 246,
+            true_value: 1,
+            false_value: 0,
+        };
+        for (src, dst, t, f, bias) in [
+            (slot(0), slot(0), 1, 0, 246),
+            (Address::Global(GlobalId::new(0)), slot(1), 1, 0, 246),
+            (slot(0), slot(1), 17, 0, 246),
+            (slot(0), slot(1), 0, 1, 246),
+            (slot(0), slot(1), 1, 0, 245),
+        ] {
+            let tail = I::Nonzero {
+                src,
+                dst,
+                adjustment: bias,
+                true_value: t,
+                false_value: f,
+            };
+            let p = program(vec![
+                test.clone(),
+                I::Loop {
+                    condition: slot(1),
+                    body: vec![tail],
+                },
+            ]);
+            assert_eq!(recognize(&p).as_ref(), &p);
+        }
+    }
+
     #[test]
     fn explicit_nonzero_preserves_snapshots_wrapping_and_aliases_in_vm_and_bf() {
         for (src, alias) in [

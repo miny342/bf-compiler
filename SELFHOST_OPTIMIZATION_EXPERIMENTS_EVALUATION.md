@@ -775,3 +775,5 @@ CLIでも新旧比較とRemoteTransferの3 fixture×4設定を実行し、出力
 2026-11-02: Rust BFのloop入口zeroをback edgeの再確立／一回限りのguard消費まで追跡し、fresh tapeのprogram初期化clearも限定省略。小さい入力のclear12→7か所／圧縮BF192→172 bytes、自己入力は通常native op−0.3695%／RLE向け550.13→549.98億（−0.02748%）。frame・Scan歩数・Transfer反復不変、711 tests・clippy/fmt、stage2一致、既定採用、selfhost未変更。評価: optimize_logs/RUST_LOOP_ZERO_CLEARS_EVALUATION_20261102.md。
 
 2026-11-02: Rust BF後段でtransfer loopを維持した既知byte追跡とbalanced loop終了後のscratch zero保持を採用。自己入力RLE向け549.975→549.933億（−0.007742%）／clear−0.518%、通常native op−0.154%／展開BF−0.250%。動的Transfer反復・Scan歩数・frame不変、加算列への置換はnative op増のため保存のみ。715 tests・clippy/fmt・全出力一致、selfhost未変更。評価: optimize_logs/RUST_BF_TRANSFER_FACTS_EVALUATION_20261102.md。
+
+2026-11-03: Rustで入口・末尾の同じNonzeroによる構造化whileを元のlocal scalar＋biasで直接制御し、body入口と出口で元値を復元。条件用copy／Boolean化を省き、Boolean guardが読まれる場合の値も維持。小例の圧縮BF172→89 bytes／RLE−66.30%、自己入力は通常・RLE向けとも生成BFと全実行指標不変。717 tests・clippy/fmt、既定採用、selfhost未変更。評価: optimize_logs/RUST_DIRECT_WHILE_GUARD_EVALUATION_20261103.md。

@@ -1633,6 +1633,16 @@ balanced loop内で0へ戻ったscratchも、zero回実行の経路で0だった
 入口が既知nonzeroなら終了反復でのzeroだけでよい。証明は引き続き128ノード以内とする。
 [定数transfer置換との比較・自己入力評価](optimize_logs/RUST_BF_TRANSFER_FACTS_EVALUATION_20261102.md)。
 
+### 構造化whileの条件用copy省略（2026-11-03）
+
+local scalarの同じ`Nonzero(src, adjustment)`がLoop直前とbody末尾にあり、
+true=1／false=0の同じguardへ書く場合、`src + adjustment`を直接Loopのguardにする。
+bodyの先頭とLoopの出口でsrcのbiasを戻すため、bodyや後続がsrcを読んでも元の値となる。
+元のBoolean guardをbodyが読む場合は入口で1を設定し、出口は常に0へ戻す。
+srcとguardのalias、globalやfield、反転判定、不一致の再判定は変換しない。
+既存Nonzero正規化の一部であり、ABI配置・dispatcher・公開wire形式は変えない。
+[小さい入力と自己入力の比較](optimize_logs/RUST_DIRECT_WHILE_GUARD_EVALUATION_20261103.md)。
+
 通常dynamic left frontierのReturnでは、original CIRを使ってfresh activationの初期zeroから
 may-be-nonzeroなlocalを解析し、0と証明したscalar／fieldだけdata cleanupから除く。
 引数はunknown、合流はdirty集合の和、Loopはback edge込みの固定点とする。

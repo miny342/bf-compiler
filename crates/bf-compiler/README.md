@@ -70,6 +70,11 @@ balanced loopの終了後も、各反復の末尾で再確立され、zero回実
 入口が既知nonzeroならzero回の可能性はない。これにより転送用scratchの後続clearを省ける。
 `BFC_EVAL_BF_ZERO=0`で比較用に無効化できる。
 
+`cir/nonzero.rs`は、local scalarの同じ`Nonzero(x + k)`が構造化Loopの直前とbody末尾にある場合、
+`x + k`自体をguardにする。body入口とloop出口でxの値を戻し、条件用copyとBoolean化を省く。
+bodyが元のBoolean guardを読む場合は1を設定し、出口では0を保証する。追加slotや寿命解析は不要。
+呼出し／portalをまたぐCFGや反転判定は対象外。
+
 通常のdynamic left frontierでは[known_zero.rs](src/backend/codegen/known_zero.rs) が
 「fresh frameの引数以外は0」を出発点に、CIRの書込み・合流・back edgeを追跡する。
 Return時も0と証明できるscalar／静的fieldはcleanupを省く。コピーを省略して直接返す場合は
