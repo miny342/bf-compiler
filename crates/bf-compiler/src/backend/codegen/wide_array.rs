@@ -1,6 +1,9 @@
 //! Global-only 24-bit portal prototype. One helper per region/operation/width
 //! shares bank/page/slot selection; ordinary calls retain their own return PC.
 //! The inline helper returns to its caller context before dispatch unwinds.
+//! BFC_EVAL_WIDE_PAYLOAD_SLIDE=1 replaces 2..=8-cell payload unrolling with
+//! moving loops. It shrinks generated BF at a small execution-counter cost;
+//! header geometry and the default unrolled path are unchanged.
 use super::*;
 
 const LOW: isize = 51;
@@ -1034,6 +1037,36 @@ impl AbiEmitter<'_> {
     }
 
     fn wide_payload(&mut self, a: Accessor, slot: usize) -> Result<(), AbiCodegenError> {
+        if self.wide_payload_slide && (2..=8).contains(&a.width) {
+            // Slot selection has consumed all BITS. Borrow them as moving
+            // one-shot markers, with BIT_ZERO as the final zero sentinel.
+            // Physical payloads may have page/chunk headers between cells:
+            // only slide across runs whose two cursors advance together.
+            let read = a.operation == Operation::Load;
+            let data = DATA + if read { a.width as isize } else { 0 };
+            let mut field = 0;
+            while field < a.width {
+                let offset =
+                    aggregate_element_physical_offset(slot + field, self.config.global_storage())?;
+                let mut end = field + 1;
+                while end < a.width
+                    && aggregate_element_physical_offset(slot + end, self.config.global_storage())?
+                        == offset + end - field
+                {
+                    end += 1;
+                }
+                self.array_slide_segment(
+                    BITS + field as isize,
+                    data + field as isize,
+                    offset as isize + self.config.wide_portal_bias(),
+                    end - field,
+                    read,
+                );
+                field = end;
+            }
+            self.move_to(0);
+            return Ok(());
+        }
         for i in 0..a.width {
             let target = aggregate_element_physical_offset(slot + i, self.config.global_storage())?
                 as isize
@@ -1061,3 +1094,7 @@ impl AbiEmitter<'_> {
 #[cfg(test)]
 #[path = "tests/wide_return_constants.rs"]
 mod return_constant_tests;
+
+#[cfg(test)]
+#[path = "tests/wide_payload_slide.rs"]
+mod slide_tests;

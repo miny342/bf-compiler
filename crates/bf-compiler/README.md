@@ -271,6 +271,11 @@ page/payloadの消費型btreeへ渡す。globalはpage内256cellを連続配置�
 対応するnibble/static経路では要求packetとaggregate返却の長距離移動列もslideで共有する。
 `BFC_EVAL_ARRAY_PACKET_SLIDE=0`でpacket搬送だけ従来形に戻せる。
 
+left stackの共有global poolを使うwide accessorでは、選択先のpayloadは既定でfield別に展開する。
+`BFC_EVAL_WIDE_PAYLOAD_SLIDE=1`は2〜8cellのload/storeをmoving loopへ置き換えるサイズ評価用の試作。
+消費済みslot bitをmarkerとして借り、page境界で分割するため、header／stackの追加予約はない。
+展開BFを減らす一方でloop制御分の実行命令が増える。1cellと9cell以上、local配列の経路は変更しない。
+
 nibble／直接比較／Anchor bankは従来どおり明示有効化。
 `BFC_EVAL_GLOBAL_RECORD_ALIGNMENT=power2`の2冪stride試作も既定化していない。
 同条件のcompiler自己入力（三option＋power2）では従来portal比で

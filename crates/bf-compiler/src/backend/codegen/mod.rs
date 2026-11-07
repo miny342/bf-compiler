@@ -1163,6 +1163,8 @@ struct AbiEmitter<'a> {
     region_loops: Vec<(ContinuationId, Location)>,
     direct_regions: DirectRegionState,
     nibble_transfer: bool,
+    /// Opt-in size experiment; moving payload loops add runtime guards.
+    wide_payload_slide: bool,
     anchor_levels: Vec<AnchorLevel>,
     /// Proven only at a consumed bit dispatch leaf. Any PC write invalidates
     /// this fact conservatively, including writes in captured alternate paths.
@@ -1240,6 +1242,7 @@ impl<'a> AbiEmitter<'a> {
             region_loops: Vec::new(),
             direct_regions: DirectRegionState::default(),
             nibble_transfer: false,
+            wide_payload_slide: std::env::var("BFC_EVAL_WIDE_PAYLOAD_SLIDE").as_deref() == Ok("1"),
             anchor_levels: anchor_levels(match std::env::var("BFC_EVAL_ANCHOR_RADIX").as_deref() {
                 Ok("2") => 2,
                 Ok("4") => 4,

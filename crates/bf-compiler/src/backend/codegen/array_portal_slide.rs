@@ -97,7 +97,7 @@ impl AbiEmitter<'_> {
         )
     }
 
-    fn array_slide_segment(
+    pub(in crate::backend::codegen) fn array_slide_segment(
         &mut self,
         marker: isize,
         data: isize,
