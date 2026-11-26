@@ -73,7 +73,7 @@ impl<'a> AbiEmitter<'a> {
                 e.move_to(0);
                 e.emit_context_to_global(root, 0);
                 e.fixed_context = None;
-                e.frontier_origin = true;
+                e.navigation_origin = NavigationOrigin::Frontier;
                 let saved = e.dedicated_saved_head();
                 e.set_bit_code_raw(saved, return_to);
                 if let Some(mode) = constants[2]
@@ -99,7 +99,7 @@ impl<'a> AbiEmitter<'a> {
         _a: Accessor,
     ) -> Result<(), AbiCodegenError> {
         self.fixed_context = None;
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.with_profile_site(
             "abi",
             "abi.portal.scalar.enter",
@@ -170,7 +170,7 @@ impl<'a> AbiEmitter<'a> {
         };
         let caller_base = self.fixed.and_then(|p| p.contexts.get(&r.caller)).copied();
         self.fixed_context = None;
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.with_profile_site(
             "abi",
             "abi.portal.scalar.dedicated.resume",

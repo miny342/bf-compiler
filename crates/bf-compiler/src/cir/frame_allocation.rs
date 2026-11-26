@@ -436,21 +436,17 @@ fn clique(graph: &mut [Slots], slots: &Slots) {
 fn color(graph: &[Slots], classes: &[Option<usize>], preferred: &[Vec<usize>]) -> Vec<usize> {
     let mut order: Vec<_> = (0..graph.len()).collect();
     order.sort_by_key(|&slot| (std::cmp::Reverse(graph[slot].len()), slot));
-    let mut mapping = vec![usize::MAX; graph.len()];
+    let mut mapping = vec![None; graph.len()];
     let mut color_classes = Vec::new();
     for slot in order {
         let used: Slots = graph[slot]
             .iter()
-            .map(|&neighbor| mapping[neighbor])
+            .filter_map(|&neighbor| mapping[neighbor])
             .collect();
-        mapping[slot] = preferred[slot]
+        let color = preferred[slot]
             .iter()
-            .map(|&neighbor| mapping[neighbor])
-            .find(|&color| {
-                color != usize::MAX
-                    && color_classes[color] == classes[slot]
-                    && !used.contains(&color)
-            })
+            .filter_map(|&neighbor| mapping[neighbor])
+            .find(|&color| color_classes[color] == classes[slot] && !used.contains(&color))
             .or_else(|| {
                 color_classes
                     .iter()
@@ -462,7 +458,12 @@ fn color(graph: &[Slots], classes: &[Option<usize>], preferred: &[Vec<usize>]) -
                 color_classes.push(classes[slot]);
                 color_classes.len() - 1
             });
+        mapping[slot] = Some(color);
     }
+    let mut mapping: Vec<_> = mapping
+        .into_iter()
+        .map(|color| color.expect("every slot was colored"))
+        .collect();
     let mut scalar_colors = HashMap::new();
     for (slot, class) in classes.iter().enumerate() {
         if class.is_none() {

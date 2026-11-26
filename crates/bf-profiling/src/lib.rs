@@ -553,15 +553,7 @@ pub fn base32_decode(input: &str) -> Result<Vec<u8>, EmbeddedProfileError> {
     let mut output = Vec::new();
     let mut buffer = 0_u32;
     let mut bits = 0_u8;
-    let mut padded = false;
-    for byte in input.bytes() {
-        if byte == b'=' {
-            padded = true;
-            continue;
-        }
-        if padded {
-            return Err(EmbeddedProfileError::InvalidBase32);
-        }
+    for &byte in &input.as_bytes()[..data_characters] {
         let value = match byte {
             b'A'..=b'Z' => byte - b'A',
             b'2'..=b'7' => byte - b'2' + 26,

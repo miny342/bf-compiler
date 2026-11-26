@@ -310,7 +310,7 @@ mod tests {
     use super::*;
 
     fn machine() -> Machine<'static> {
-        Machine::new(b"", false, None, None, None, None)
+        Machine::new(b"", false, None, None, None)
     }
 
     fn compare(body: &[u8], tape: &[u8], origin: usize, expect_fast: bool) {

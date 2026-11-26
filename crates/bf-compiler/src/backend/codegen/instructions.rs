@@ -744,7 +744,7 @@ impl<'a> AbiEmitter<'a> {
         }
         let restore =
             Location::Relative(self.function_scratch_offset(function, AbiField::Restore)?);
-        let mut restore_ready = false;
+        let mut restore_to_clear = Some(restore);
         for index in 0..cells {
             let source = Address::ArrayElement { array: src, index };
             let src = self.array_element_location(src, index, function)?;
@@ -752,9 +752,8 @@ impl<'a> AbiEmitter<'a> {
             if self.lifetime.dead(instruction, source) {
                 self.move_location(src, dst);
             } else {
-                if !restore_ready {
-                    self.clear_location(restore);
-                    restore_ready = true;
+                if let Some(cell) = restore_to_clear.take() {
+                    self.clear_location(cell);
                 }
                 self.copy_locations_with_zeroed_restore(src, dst, restore);
             }

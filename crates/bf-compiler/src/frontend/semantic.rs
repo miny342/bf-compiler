@@ -38,19 +38,18 @@ struct RegisteredGlobal {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResolutionState {
+enum ResolutionState<T> {
     Unvisited,
     Visiting,
-    Done,
+    Done(T),
 }
 
 struct SemanticBuilder<'a> {
     program: &'a ast::AstProgram,
     names: HashMap<String, TopSymbol>,
     types: TypeTable,
-    nominal_states: Vec<ResolutionState>,
-    constants: Vec<Option<u8>>,
-    constant_states: Vec<ResolutionState>,
+    nominal_states: Vec<ResolutionState<()>>,
+    constants: Vec<ResolutionState<u8>>,
     functions: Vec<Option<RegisteredFunction>>,
     globals: Vec<Option<RegisteredGlobal>>,
     array_types: HashMap<(TypeId, usize), TypeId>,
@@ -62,9 +61,8 @@ impl<'a> SemanticBuilder<'a> {
             program,
             names: HashMap::new(),
             types: TypeTable::new(),
-            nominal_states: vec![ResolutionState::Done, ResolutionState::Done],
+            nominal_states: vec![ResolutionState::Done(()), ResolutionState::Done(())],
             constants: Vec::new(),
-            constant_states: Vec::new(),
             functions: Vec::new(),
             globals: Vec::new(),
             array_types: HashMap::new(),
@@ -92,8 +90,7 @@ impl<'a> SemanticBuilder<'a> {
                 }
                 ast::TopLevelItem::Constant(definition) => {
                     let index = builder.constants.len();
-                    builder.constants.push(None);
-                    builder.constant_states.push(ResolutionState::Unvisited);
+                    builder.constants.push(ResolutionState::Unvisited);
                     (&definition.name, TopSymbol::Constant(index))
                 }
                 ast::TopLevelItem::Macro(definition) => (&definition.name, TopSymbol::Macro),
@@ -119,9 +116,9 @@ impl<'a> SemanticBuilder<'a> {
     }
 
     fn build(mut self) -> Result<HirProgram, FrontendError> {
-        for index in 0..self.constants.len() {
-            self.resolve_constant(index)?;
-        }
+        let constants = (0..self.constants.len())
+            .map(|index| self.resolve_constant(index))
+            .collect::<Result<Vec<_>, _>>()?;
         for index in 2..self.nominal_states.len() {
             self.resolve_nominal(TypeId::new(index))?;
         }
@@ -171,7 +168,7 @@ impl<'a> SemanticBuilder<'a> {
         let context = FileContext {
             names: &self.names,
             types: &self.types,
-            constants: &self.constants,
+            constants: &constants,
             functions: &functions,
             globals: &globals,
             array_types: &self.array_types,
@@ -258,8 +255,8 @@ impl<'a> SemanticBuilder<'a> {
     }
 
     fn resolve_constant(&mut self, index: usize) -> Result<u8, FrontendError> {
-        match self.constant_states[index] {
-            ResolutionState::Done => return Ok(self.constants[index].unwrap()),
+        match self.constants[index] {
+            ResolutionState::Done(value) => return Ok(value),
             ResolutionState::Visiting => {
                 let definition = self.constant_definition(index);
                 return Err(FrontendError::at(
@@ -269,11 +266,10 @@ impl<'a> SemanticBuilder<'a> {
             }
             ResolutionState::Unvisited => {}
         }
-        self.constant_states[index] = ResolutionState::Visiting;
+        self.constants[index] = ResolutionState::Visiting;
         let definition = self.constant_definition(index).clone();
         let value = self.evaluate_constant_expression(&definition.initializer)?;
-        self.constants[index] = Some(value);
-        self.constant_states[index] = ResolutionState::Done;
+        self.constants[index] = ResolutionState::Done(value);
         Ok(value)
     }
 
@@ -682,7 +678,7 @@ impl<'a> SemanticBuilder<'a> {
 
     fn resolve_nominal(&mut self, ty: TypeId) -> Result<(), FrontendError> {
         match self.nominal_states[ty.index()] {
-            ResolutionState::Done => return Ok(()),
+            ResolutionState::Done(()) => return Ok(()),
             ResolutionState::Visiting => {
                 return Err(FrontendError::at(
                     self.nominal_offset(ty),
@@ -782,7 +778,7 @@ impl<'a> SemanticBuilder<'a> {
                 self.types.get_mut(ty).cells = cells;
             }
         }
-        self.nominal_states[ty.index()] = ResolutionState::Done;
+        self.nominal_states[ty.index()] = ResolutionState::Done(());
         Ok(())
     }
 
@@ -873,7 +869,7 @@ impl<'a> SemanticBuilder<'a> {
             kind: TypeKind::Array { element, length },
             cells,
         });
-        self.nominal_states.push(ResolutionState::Done);
+        self.nominal_states.push(ResolutionState::Done(()));
         self.array_types.insert((element, length), id);
         Ok(id)
     }
@@ -1094,7 +1090,7 @@ enum NominalOwned {
 struct FileContext<'a> {
     names: &'a HashMap<String, TopSymbol>,
     types: &'a TypeTable,
-    constants: &'a [Option<u8>],
+    constants: &'a [u8],
     functions: &'a [RegisteredFunction],
     globals: &'a [RegisteredGlobal],
     array_types: &'a HashMap<(TypeId, usize), TypeId>,
@@ -1506,7 +1502,7 @@ impl<'a> FunctionAnalyzer<'a> {
                                 "array length name must refer to a const cell",
                             ));
                         };
-                        usize::from(self.context.constants[index].unwrap())
+                        usize::from(self.context.constants[index])
                     }
                 };
                 self.context
@@ -1913,7 +1909,7 @@ impl<'a> FunctionAnalyzer<'a> {
                 })
             }
             Some(TopSymbol::Constant(index)) => Ok(HirExpression {
-                kind: HirExpressionKind::Literal(self.context.constants[index].unwrap()),
+                kind: HirExpressionKind::Literal(self.context.constants[index]),
                 ty: TypeId::CELL,
                 offset: name.offset,
             }),

@@ -378,28 +378,47 @@ struct PackedAggregateLayout {
     truth_guards: bool,
 }
 
-/// The trailing zero of an adjacent bank can also be the next bank's leading
-/// zero. Values and flags remain private; allocation heads are never shared.
-fn reserve_compare_bank(
-    next: &mut usize,
-    data_cells: usize,
-    trailing_zero: bool,
-) -> Result<usize, FrameLayoutError> {
-    debug_assert!(!trailing_zero || *next > 0);
-    let candidate = *next - usize::from(trailing_zero);
-    let start = if candidate % data_cells + 4 <= data_cells {
-        candidate
-    } else {
-        let within = *next % data_cells;
-        next.checked_add(if within + 4 > data_cells {
-            data_cells - within
+#[derive(Clone, Copy, Default)]
+enum BankTail {
+    #[default]
+    Private,
+    ImmutableZero,
+}
+
+#[derive(Clone, Copy, Default)]
+struct BankCursor {
+    next: usize,
+    tail: BankTail,
+}
+
+impl BankCursor {
+    fn scalar(&mut self) -> Result<usize, FrameLayoutError> {
+        let slot = self.next;
+        self.next = slot.checked_add(1).ok_or(FrameLayoutError::SizeOverflow)?;
+        self.tail = BankTail::Private;
+        Ok(slot)
+    }
+
+    /// Only consecutive banks can share an immutable boundary zero.
+    fn compare_bank(&mut self, data_cells: usize, share: bool) -> Result<usize, FrameLayoutError> {
+        let reuse = share && matches!(self.tail, BankTail::ImmutableZero);
+        let candidate = self.next - usize::from(reuse);
+        let start = if candidate % data_cells + 4 <= data_cells {
+            candidate
         } else {
-            0
-        })
-        .ok_or(FrameLayoutError::SizeOverflow)?
-    };
-    *next = start.checked_add(4).ok_or(FrameLayoutError::SizeOverflow)?;
-    Ok(start + 1)
+            let within = self.next % data_cells;
+            self.next
+                .checked_add(if within + 4 > data_cells {
+                    data_cells - within
+                } else {
+                    0
+                })
+                .ok_or(FrameLayoutError::SizeOverflow)?
+        };
+        self.next = start.checked_add(4).ok_or(FrameLayoutError::SizeOverflow)?;
+        self.tail = BankTail::ImmutableZero;
+        Ok(start + 1)
+    }
 }
 
 impl FrameLayout {
@@ -729,22 +748,15 @@ impl FrameLayout {
             return Ok(());
         }
         let mut offsets = Vec::with_capacity(self.value_cells);
-        let mut next = 0usize;
-        let mut trailing_zero = false;
+        let mut cursor = BankCursor::default();
         for slot in 0..self.value_cells {
-            if slots.contains(&slot) {
-                offsets.push(reserve_compare_bank(
-                    &mut next,
-                    self.config.chunk_cells(),
-                    self.config.frontier() && trailing_zero,
-                )?);
-                trailing_zero = true;
+            offsets.push(if slots.contains(&slot) {
+                cursor.compare_bank(self.config.chunk_cells(), self.config.frontier())?
             } else {
-                offsets.push(next);
-                next = next.checked_add(1).ok_or(FrameLayoutError::SizeOverflow)?;
-                trailing_zero = false;
-            }
+                cursor.scalar()?
+            });
         }
+        let next = cursor.next;
         let new_chunks = checked_chunks(next, self.config)?;
         let old_chunks = self.value_chunks + self.outbox_chunks;
         let local_chunks = self.local_chunk_count(next)?;
@@ -785,41 +797,37 @@ impl FrameLayout {
         // Preserve the existing scalar placement, then use remaining resume
         // padding for [zero,value,flag,zero] comparison banks, sharing only
         // immutable boundary zeros. No bank crosses an allocation head.
-        let mut resume_next = usize::from(bits) + 1 + slots.len();
+        let mut resume = BankCursor {
+            next: usize::from(bits) + 1 + slots.len(),
+            // The reserved PC zero is immutable until a scalar follows it.
+            tail: if slots.is_empty() {
+                BankTail::ImmutableZero
+            } else {
+                BankTail::Private
+            },
+        };
         let resume_end = chunks * self.config.chunk_cells();
-        let mut trailing_zero = slots.is_empty(); // The reserved PC zero is immutable too.
         for &slot in self.compare_slots.iter().rev() {
-            let mut trial_end = resume_next;
-            let value =
-                reserve_compare_bank(&mut trial_end, self.config.chunk_cells(), trailing_zero)?;
-            if trial_end > resume_end {
+            let mut trial = resume;
+            let value = trial.compare_bank(self.config.chunk_cells(), true)?;
+            if trial.next > resume_end {
                 break;
             }
             slots.insert(slot, value);
-            resume_next = trial_end;
-            trailing_zero = true;
+            resume = trial;
         }
         let mut offsets = Vec::with_capacity(self.value_cells);
-        let mut next = 0;
-        let mut trailing_zero = false;
+        let mut cursor = BankCursor::default();
         for slot in 0..self.value_cells {
-            if slots.contains_key(&slot) {
-                offsets.push(0);
-                continue;
-            }
-            if self.compare_slots.contains(&slot) {
-                offsets.push(reserve_compare_bank(
-                    &mut next,
-                    self.config.chunk_cells(),
-                    trailing_zero,
-                )?);
-                trailing_zero = true;
+            offsets.push(if slots.contains_key(&slot) {
+                0
+            } else if self.compare_slots.contains(&slot) {
+                cursor.compare_bank(self.config.chunk_cells(), true)?
             } else {
-                offsets.push(next);
-                next += 1;
-                trailing_zero = false;
-            }
+                cursor.scalar()?
+            });
         }
+        let next = cursor.next;
         let old = self.value_chunks + self.outbox_chunks;
         let local_chunks = self.local_chunk_count(next)?;
         self.frame_chunks = self.frame_chunks - old + local_chunks;
@@ -2135,14 +2143,14 @@ mod tests {
         }
         // A data/flag cell never substitutes for a zero, and an allocation
         // head breaks sharing even when banks are adjacent logically.
-        let mut next = 0;
-        let first = reserve_compare_bank(&mut next, 16, false).unwrap();
+        let mut cursor = BankCursor::default();
+        let first = cursor.compare_bank(16, true).unwrap();
         assert_eq!(first, 1);
-        next += 1; // Mutable ordinary scalar after the bank.
-        let separated = reserve_compare_bank(&mut next, 16, false).unwrap();
+        cursor.scalar().unwrap();
+        let separated = cursor.compare_bank(16, true).unwrap();
         assert_eq!(separated, 6);
-        next = 16;
-        let across_head = reserve_compare_bank(&mut next, 16, true).unwrap();
+        cursor.next = 16;
+        let across_head = cursor.compare_bank(16, true).unwrap();
         assert_eq!(across_head, 17);
     }
 

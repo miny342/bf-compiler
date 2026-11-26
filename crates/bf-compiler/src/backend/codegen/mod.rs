@@ -1122,6 +1122,34 @@ enum Location {
     Global(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavigationOrigin {
+    Frontier,
+    ContextHead,
+}
+
+impl NavigationOrigin {
+    fn for_config(config: AbiConfig) -> Self {
+        if config.frontier() {
+            Self::Frontier
+        } else {
+            Self::ContextHead
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PcPacket {
+    KnownZero,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UniformLanding {
+    Body,
+    Packet,
+}
+
 struct AbiEmitter<'a> {
     program: &'a ContinuationProgram,
     lifetime: lifetime::Plan<'a>,
@@ -1168,11 +1196,11 @@ struct AbiEmitter<'a> {
     anchor_levels: Vec<AnchorLevel>,
     /// Proven only at a consumed bit dispatch leaf. Any PC write invalidates
     /// this fact conservatively, including writes in captured alternate paths.
-    bit_pc_packet_zero: bool,
+    pc_packet: PcPacket,
     /// The allocated context head doubles as the dispatch-loop guard.
     head_active: bool,
     /// Ordinary frontier versus the separate temporary portal header.
-    frontier_origin: bool,
+    navigation_origin: NavigationOrigin,
     /// A bound bit accessor knows the size of its selected payload region.
     bit_portal_cells: Option<usize>,
     /// A shared bit accessor executes above two temporary chunks while its
@@ -1185,7 +1213,7 @@ struct AbiEmitter<'a> {
     inplace_compare: bool,
     current_source: Option<SourceSpan>,
     uniform_body: bool,
-    uniform_exit_packet: bool,
+    uniform_landing: UniformLanding,
 }
 
 impl<'a> AbiEmitter<'a> {
@@ -1250,11 +1278,11 @@ impl<'a> AbiEmitter<'a> {
                 _ if config.bit_pc() => 4,
                 _ => 16,
             }),
-            bit_pc_packet_zero: false,
+            pc_packet: PcPacket::Unknown,
             head_active: config.bit_pc()
                 && (config.frontier()
                     || std::env::var("BFC_EVAL_HEAD_ACTIVE").as_deref() != Ok("0")),
-            frontier_origin: config.frontier(),
+            navigation_origin: NavigationOrigin::for_config(config),
             bit_portal_cells: None,
             bit_route_bias: 0,
             // Retain offset digits only when request transport already splits
@@ -1274,7 +1302,7 @@ impl<'a> AbiEmitter<'a> {
             inplace_compare: false,
             current_source: None,
             uniform_body: false,
-            uniform_exit_packet: false,
+            uniform_landing: UniformLanding::Body,
         }
     }
 }

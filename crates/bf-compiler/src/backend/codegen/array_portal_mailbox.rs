@@ -78,7 +78,7 @@ impl AbiEmitter<'_> {
                 e.move_to(0);
                 e.emit_context_to_global(base, 0);
                 e.fixed_context = None;
-                e.frontier_origin = true;
+                e.navigation_origin = NavigationOrigin::Frontier;
                 // Resume bits and parameter padding occupy disjoint lanes.
                 // No mailbox frame head is marked: only the disposable entry
                 // packet is live while the global dispatcher selects it.
@@ -109,7 +109,7 @@ impl AbiEmitter<'_> {
         let base = self.fixed.unwrap().contexts[&a.function];
         let frame = self.layout(a.function)?.frame.clone();
         self.fixed_context = None;
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.with_profile_site(
             "abi",
             "abi.portal.scalar.mailbox.return",
@@ -133,7 +133,7 @@ impl AbiEmitter<'_> {
                 }
                 e.move_to(0);
                 e.adjust(1);
-                e.bit_pc_packet_zero = false;
+                e.pc_packet = PcPacket::Unknown;
                 Ok(())
             },
         )

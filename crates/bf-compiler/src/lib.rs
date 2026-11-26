@@ -8,6 +8,7 @@ mod bf;
 mod cell;
 mod cir;
 mod frontend;
+mod graph_visit;
 
 pub use backend::codegen::{
     AbiCodegenError, AbiCodegenOptions, CompiledProfileArtifact, ProfileGranularity,

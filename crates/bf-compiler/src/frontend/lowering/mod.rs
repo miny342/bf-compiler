@@ -337,6 +337,12 @@ enum ValueLocation {
     },
 }
 
+#[derive(Clone, Copy)]
+enum GlobalTapeState {
+    InitiallyZero,
+    MayHaveWrites,
+}
+
 struct FunctionLowerer<'a, 'ids> {
     program: &'a HirProgram,
     source: &'a HirFunction,
@@ -458,15 +464,15 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
         // default globals can use that initial state directly. After that
         // point an earlier initializer may have written a later global, so its
         // declaration must restore the default zero before evaluating it.
-        let mut initializer_seen = false;
+        let mut tape = GlobalTapeState::InitiallyZero;
         for global in &self.program.globals {
             let previous_source = self.current_source;
             self.current_source = self.source_span_at(global.offset);
-            let result = self.lower_global_initializer(global, initializer_seen);
+            let result = self.lower_global_initializer(global, tape);
             self.current_source = previous_source;
             result?;
             if global.initializer.is_some() {
-                initializer_seen = true;
+                tape = GlobalTapeState::MayHaveWrites;
             }
         }
         Ok(())
@@ -475,12 +481,12 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
     fn lower_global_initializer(
         &mut self,
         global: &hir::HirGlobal,
-        initializer_seen: bool,
+        tape: GlobalTapeState,
     ) -> Result<(), ContinuationLoweringError> {
         let id = ContinuationGlobalId::new(global.id.index());
         if self.program.types.is_scalar(global.ty) {
             let destination = Address::Global(id);
-            if initializer_seen {
+            if let GlobalTapeState::MayHaveWrites = tape {
                 self.emit(FrameInstruction::Set {
                     dst: destination,
                     value: 0,
@@ -497,7 +503,7 @@ impl<'a, 'ids> FunctionLowerer<'a, 'ids> {
                 offset: 0,
                 cells,
             };
-            if initializer_seen {
+            if let GlobalTapeState::MayHaveWrites = tape {
                 self.clear_aggregate(destination);
             }
             if let Some(initializer) = &global.initializer {

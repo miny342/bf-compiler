@@ -80,9 +80,16 @@ pub fn run_at(source: &[u8], offset: usize, rle: bool) -> Result<Run, RleError> 
     })
 }
 
+#[derive(Clone, Copy)]
+enum Cursor {
+    InvalidHeader,
+    Reading(usize),
+    Finished,
+}
+
 pub struct Runs<'a> {
     source: &'a [u8],
-    position: usize,
+    cursor: Cursor,
     rle: bool,
     total: usize,
     coalesce_plain: bool,
@@ -98,10 +105,16 @@ impl<'a> Runs<'a> {
     }
 
     pub fn new(source: &'a [u8]) -> Self {
+        let rle = compressed(source);
+        let cursor = if !rle && source.starts_with(b"@BFCRLE") {
+            Cursor::InvalidHeader
+        } else {
+            Cursor::Reading(0)
+        };
         Self {
             source,
-            position: 0,
-            rle: compressed(source),
+            cursor,
+            rle,
             total: 0,
             coalesce_plain: false,
         }
@@ -111,14 +124,17 @@ impl Iterator for Runs<'_> {
     type Item = Result<Run, RleError>;
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.position == 0 && self.source.starts_with(b"@BFCRLE") && !self.rle {
-            self.position = self.source.len();
-            return Some(Err(RleError(0)));
-        }
-        while self.position < self.source.len() {
-            let offset = self.position;
+        let mut offset = match self.cursor {
+            Cursor::InvalidHeader => {
+                self.cursor = Cursor::Finished;
+                return Some(Err(RleError(0)));
+            }
+            Cursor::Finished => return None,
+            Cursor::Reading(offset) => offset,
+        };
+        while offset < self.source.len() {
             if !super::is_bf_instruction(self.source[offset]) {
-                self.position += 1;
+                offset += 1;
                 continue;
             }
             if let Ok(mut run) = run_at(self.source, offset, self.rle) {
@@ -131,19 +147,20 @@ impl Iterator for Runs<'_> {
                     run.count = end - run.offset;
                     run.end = end;
                 }
-                self.position = run.end;
                 if let Some(total) = self
                     .total
                     .checked_add(run.count)
                     .filter(|n| *n <= isize::MAX as usize)
                 {
+                    self.cursor = Cursor::Reading(run.end);
                     self.total = total;
                     return Some(Ok(run));
                 }
             }
-            self.position = self.source.len();
+            self.cursor = Cursor::Finished;
             return Some(Err(RleError(offset)));
         }
+        self.cursor = Cursor::Finished;
         None
     }
 }
@@ -241,6 +258,16 @@ mod tests {
                         .all(|byte| *byte == run.byte)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_invalid_header_or_count_reports_one_error_then_stays_finished() {
+        for (source, offset) in [(b"@BFCRLE3;+".as_slice(), 0), (b"@BFCRLE2;+0.", 9)] {
+            let mut runs = Runs::new(source);
+            assert_eq!(runs.next().unwrap().unwrap_err(), RleError(offset));
+            assert!(runs.next().is_none());
+            assert!(runs.next().is_none());
         }
     }
 

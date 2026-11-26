@@ -61,7 +61,7 @@ impl AbiEmitter<'_> {
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
             .copied();
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.with_profile_site(
             "abi",
             "abi.portal.scalar.resume",
@@ -90,7 +90,7 @@ impl AbiEmitter<'_> {
             return Ok(());
         }
         self.fixed_context = None;
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.emit_consuming_case(LOCAL_PENDING, |e| {
             e.set(TEMP, 1);
             e.emit_consuming_countdown(

@@ -119,7 +119,7 @@ impl AbiEmitter<'_> {
             let stride = self.config.stack_stride();
             let bits =
                 (usize::BITS - group.accessors.len().saturating_sub(1).leading_zeros()).max(1);
-            self.bit_pc_packet_zero = false;
+            self.pc_packet = PcPacket::Unknown;
             for bit in 0..bits {
                 if rank & (1 << bit) != 0 {
                     self.move_to(stride + 1 + bit as isize);
@@ -147,7 +147,7 @@ impl AbiEmitter<'_> {
         }
         self.fixed_context = None;
         if self.shared_bit_portal_groups()?.is_empty() {
-            self.frontier_origin = true;
+            self.navigation_origin = NavigationOrigin::Frontier;
             return Ok(());
         }
         let stride = self.config.stack_stride();
@@ -158,14 +158,14 @@ impl AbiEmitter<'_> {
             // above its header. Ordinary packets have no pending flag.
             e.move_to(-stride);
             e.position = 0;
-            e.frontier_origin = false;
+            e.navigation_origin = NavigationOrigin::ContextHead;
             e.emit_shared_bit_portals_inner()?;
             e.move_to(2 * stride);
             Ok(())
         })?;
         self.emit_loop(body);
         self.move_to(0);
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         Ok(())
     }
 

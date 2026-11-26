@@ -706,7 +706,7 @@ impl AbiEmitter<'_> {
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
             .copied();
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         if a.owner.is_some() {
             return self.array_local_enter(a);
         }
@@ -803,7 +803,7 @@ impl AbiEmitter<'_> {
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
             .copied();
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.with_profile_site(
             "abi",
             "abi.portal.scalar.resume",
@@ -902,7 +902,7 @@ impl AbiEmitter<'_> {
         // All global accessors use the same compile-time-selected input format;
         // locals have their own transient kernel below. No runtime format switch.
         self.fixed_context = None;
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.move_to(PENDING);
         let body = self.capture(|e| {
             e.adjust(255);

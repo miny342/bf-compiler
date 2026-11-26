@@ -145,8 +145,8 @@ impl AbiEmitter<'_> {
                 e.emit_loop(body);
                 e.move_to(0);
                 e.fixed_context = None;
-                e.frontier_origin = true;
-                e.bit_pc_packet_zero = false;
+                e.navigation_origin = NavigationOrigin::Frontier;
+                e.pc_packet = PcPacket::Unknown;
                 Ok(())
             },
         )
@@ -219,8 +219,8 @@ impl AbiEmitter<'_> {
         self.push_move(-landing);
         self.position = 0;
         self.fixed_context = None;
-        self.frontier_origin = true;
-        self.bit_pc_packet_zero = false;
+        self.navigation_origin = NavigationOrigin::Frontier;
+        self.pc_packet = PcPacket::Unknown;
         Ok(())
     }
 }

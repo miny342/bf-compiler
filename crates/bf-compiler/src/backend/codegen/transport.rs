@@ -116,7 +116,7 @@ impl<'a> AbiEmitter<'a> {
         if self.config.uniform_frames() {
             return 1;
         }
-        if self.config.frontier() && self.frontier_origin {
+        if self.config.frontier() && self.navigation_origin == NavigationOrigin::Frontier {
             0
         } else {
             self.config.context_chunks()

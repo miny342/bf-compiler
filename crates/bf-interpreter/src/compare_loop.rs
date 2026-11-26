@@ -189,7 +189,7 @@ mod tests {
         let fast = parse_optimized(&source, None).unwrap();
         for left in 0_u8..=255 {
             for right in 0_u8..=255 {
-                let mut machine = Machine::new(b"", false, None, None, None, None);
+                let mut machine = Machine::new(b"", false, None, None, None);
                 machine.tape[..4].copy_from_slice(&[left, 1, 0, right]);
                 machine.execute_block(&parsed, parsed.root).unwrap();
                 assert_eq!(
@@ -226,7 +226,7 @@ mod tests {
                 if (cell == 1 && value == 1) || (cell == 2 && value == 0) {
                     continue;
                 }
-                let mut m = Machine::new(b"", false, None, None, None, None);
+                let mut m = Machine::new(b"", false, None, None, None);
                 m.tape[..4].copy_from_slice(&[5, 1, 0, 8]);
                 m.tape[cell] = value;
                 let before = m.tape.clone();
@@ -314,7 +314,7 @@ mod tests {
         };
         for scratch in 1..=255 {
             for cell in [2, 3] {
-                let mut machine = Machine::new(b"", false, None, None, None, None);
+                let mut machine = Machine::new(b"", false, None, None, None);
                 machine.tape[..4].copy_from_slice(&[5, 8, 0, 0]);
                 machine.tape[cell] = scratch;
                 let before = machine.tape.clone();
@@ -490,8 +490,8 @@ mod tests {
                 mode: ProfileMode::Counters,
             };
             for (left, right) in [(0, 255), (255, 0), (255, 255), (7, 19), (19, 7)] {
-                let mut fast = Machine::new(b"", false, Some(&options), None, None, None);
-                let mut slow = Machine::new(b"", false, Some(&options), None, None, None);
+                let mut fast = Machine::new(b"", false, Some(&options), None, None);
+                let mut slow = Machine::new(b"", false, Some(&options), None, None);
                 let cells = if source == SLIDE {
                     [left, 1, 0, right]
                 } else {

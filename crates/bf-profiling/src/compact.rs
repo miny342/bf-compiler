@@ -11,6 +11,31 @@ use super::*;
 
 pub(super) const HEADER: &[u8] = b"@BFCDBG2;";
 
+#[derive(Clone, Copy)]
+enum MarkerContext {
+    Root,
+    Dispatcher(ProfileSiteId),
+    Body(u32),
+    Child { parent: u32, site: ProfileSiteId },
+}
+
+impl MarkerContext {
+    fn continuation(self) -> Option<u32> {
+        match self {
+            Self::Root | Self::Dispatcher(_) => None,
+            Self::Body(id) | Self::Child { parent: id, .. } => Some(id),
+        }
+    }
+
+    fn site(self) -> ProfileSiteId {
+        match self {
+            Self::Root => ProfileSiteId(0),
+            Self::Dispatcher(site) | Self::Child { site, .. } => site,
+            Self::Body(id) => ProfileSiteId(id),
+        }
+    }
+}
+
 fn hex_id(bytes: &[u8]) -> Result<u16, EmbeddedProfileError> {
     if bytes.len() != 4 || !bytes.iter().all(u8::is_ascii_hexdigit) {
         return Err(EmbeddedProfileError::MalformedMarker);
@@ -102,8 +127,7 @@ pub(super) fn decode(source: &[u8], header: usize) -> Result<ProfileMap, Embedde
     }
     let mut continuations = HashMap::new();
     let mut categories = HashMap::new();
-    let mut context = None;
-    let mut active = ProfileSiteId(0);
+    let mut context = MarkerContext::Root;
     let mut bit_dispatch = None;
     let mut ordinal = 0_u64;
     let mut ranges: Vec<ProfileRange> = Vec::new();
@@ -146,20 +170,20 @@ pub(super) fn decode(source: &[u8], header: usize) -> Result<ProfileMap, Embedde
                     continuations.insert(continuation, id);
                     id
                 };
-                context = Some(id);
-                active = ProfileSiteId(id);
+                context = MarkerContext::Body(id);
             } else if record == b"P0" {
-                active = ProfileSiteId(context.unwrap_or(0));
+                context = context
+                    .continuation()
+                    .map_or(MarkerContext::Root, MarkerContext::Body);
             } else if record == b"P1" {
-                context = None;
-                active = ProfileSiteId(1);
+                context = MarkerContext::Dispatcher(ProfileSiteId(1));
             } else if record == b"P5" {
-                context = None;
-                active = *bit_dispatch.get_or_insert_with(|| {
+                let dispatch = *bit_dispatch.get_or_insert_with(|| {
                     let id = sites.len() as u32;
                     sites.push(site(id, Some(0), "abi", "abi.dispatch.bits", "dispatcher"));
                     ProfileSiteId(id)
                 });
+                context = MarkerContext::Dispatcher(dispatch);
             } else {
                 let (category, key) = match record {
                     b"P2" => (2, "abi.frame.compare"),
@@ -167,19 +191,23 @@ pub(super) fn decode(source: &[u8], header: usize) -> Result<ProfileMap, Embedde
                     b"P4" => (4, "abi.return"),
                     _ => return Err(EmbeddedProfileError::MalformedMarker),
                 };
-                let parent = context.ok_or(EmbeddedProfileError::MalformedMarker)?;
-                active =
+                let parent = context
+                    .continuation()
+                    .ok_or(EmbeddedProfileError::MalformedMarker)?;
+                let site =
                     ProfileSiteId(*categories.entry((parent, category)).or_insert_with(|| {
                         let id = sites.len() as u32;
                         sites.push(site(id, Some(parent), "abi", key, key));
                         id
                     }));
+                context = MarkerContext::Child { parent, site };
             }
             cursor = end + 1;
         } else if is_bf_instruction(source[cursor]) {
             let run = rle::run_at(source, cursor, rle::compressed(source))
                 .map_err(|_| EmbeddedProfileError::MalformedMarker)?;
             let next = ordinal + run.count as u64;
+            let active = context.site();
             if let Some(last) = ranges.last_mut()
                 && last.site == active
             {

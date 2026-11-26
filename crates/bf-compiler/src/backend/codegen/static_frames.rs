@@ -686,7 +686,7 @@ impl<'a> AbiEmitter<'a> {
                         },
                     );
                 }
-                self.bit_pc_packet_zero = false;
+                self.pc_packet = PcPacket::Unknown;
                 if self.config.frontier() {
                     self.move_to(0);
                     self.adjust(1);

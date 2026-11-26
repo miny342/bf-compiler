@@ -288,7 +288,7 @@ impl AbiEmitter<'_> {
         let body = self.capture(|emitter| {
             emitter.adjust(255);
             emitter.move_to(0);
-            emitter.frontier_origin = emitter.config.frontier();
+            emitter.navigation_origin = NavigationOrigin::for_config(emitter.config);
             let terminal = emitter.program.continuation(terminals[level]).unwrap();
             emitter.with_continuation_site(terminal, |emitter| {
                 emitter.with_source_span(terminal.terminator_source(), |emitter| {
@@ -300,14 +300,16 @@ impl AbiEmitter<'_> {
                 // Its packet must not be mistaken for old region guards.
                 // Rebase onto its packet head so our guards lie in the next
                 // free chunk, then unwind before the shared tail moves back.
-                let shift = if emitter.config.frontier() && !emitter.frontier_origin {
+                let shift = if emitter.config.frontier()
+                    && emitter.navigation_origin == NavigationOrigin::ContextHead
+                {
                     2
                 } else {
                     1
                 };
                 emitter.move_to(shift * emitter.config.stack_stride());
                 emitter.position = 0;
-                emitter.frontier_origin = emitter.config.frontier();
+                emitter.navigation_origin = NavigationOrigin::for_config(emitter.config);
             }
             // Packet guards now close on free zero tape. Legacy fixed guards
             // close on destination ABI fields: calls initialize those fields,

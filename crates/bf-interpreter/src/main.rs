@@ -273,8 +273,7 @@ fn parse_arguments(
     let mut profile_map_path = None;
     let mut accept_embedded_profile = false;
     let mut profile_mode = None;
-    let mut sample_interval = Duration::from_millis(1);
-    let mut sample_interval_set = false;
+    let mut sample_interval = None;
     let mut profile_output = None;
     let mut profile_format = ProfileFormat::Text;
     let mut progress_interval = None;
@@ -316,7 +315,7 @@ fn parse_arguments(
             profile_mode = Some(match value.to_str() {
                 Some("counters") => ProfileMode::Counters,
                 Some("sample") => ProfileMode::Sample {
-                    interval: sample_interval,
+                    interval: sample_interval.unwrap_or(Duration::from_millis(1)),
                 },
                 Some("exact") => ProfileMode::Exact,
                 _ => {
@@ -328,8 +327,7 @@ fn parse_arguments(
             });
         } else if argument == "--profile-sample-interval" {
             let value = required_value(executable, "--profile-sample-interval", arguments.next())?;
-            sample_interval = parse_duration(&value)?;
-            sample_interval_set = true;
+            sample_interval = Some(parse_duration(&value)?);
         } else if argument == "--profile-output" {
             let value = required_value(executable, "--profile-output", arguments.next())?;
             if value == "-" {
@@ -366,7 +364,7 @@ fn parse_arguments(
     if profile_map_path.is_none()
         && !accept_embedded_profile
         && (profile_mode.is_some()
-            || sample_interval_set
+            || sample_interval.is_some()
             || profile_output.is_some()
             || profile_format != ProfileFormat::Text)
     {
@@ -374,10 +372,10 @@ fn parse_arguments(
     }
     if matches!(profile_mode, Some(ProfileMode::Sample { .. })) {
         profile_mode = Some(ProfileMode::Sample {
-            interval: sample_interval,
+            interval: sample_interval.unwrap_or(Duration::from_millis(1)),
         });
     }
-    if sample_interval_set && !matches!(profile_mode, Some(ProfileMode::Sample { .. })) {
+    if sample_interval.is_some() && !matches!(profile_mode, Some(ProfileMode::Sample { .. })) {
         return Err("--profile-sample-interval requires --profile-mode sample".into());
     }
     if !progress_enabled && progress_interval.is_some() {

@@ -38,7 +38,7 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn set_bit_code_location(&mut self, head: Location, id: ContinuationId) {
-        self.bit_pc_packet_zero = false;
+        self.pc_packet = PcPacket::Unknown;
         let code = self.dispatch_encoding.encode(id);
         for bit in 0..self.dispatch_encoding.bit_width {
             let cell = self.bit_location_offset(head, 1 + usize::from(bit));
@@ -53,7 +53,7 @@ impl<'a> AbiEmitter<'a> {
     /// A consumed packet or an unused activation is zero; only set bits need
     /// writes. Keep support for a static origin without visiting it per bit.
     pub(super) fn set_bit_code_to_zero(&mut self, head: Location, id: ContinuationId) {
-        self.bit_pc_packet_zero = false;
+        self.pc_packet = PcPacket::Unknown;
         let code = self.dispatch_encoding.encode(id);
         // A constant packet needs only one global visit. Once at its head,
         // write all one bits locally before restoring the caller context.
@@ -77,7 +77,7 @@ impl<'a> AbiEmitter<'a> {
     }
 
     pub(super) fn set_bit_code_raw(&mut self, head: isize, id: ContinuationId) {
-        self.bit_pc_packet_zero = false;
+        self.pc_packet = PcPacket::Unknown;
         let code = self.dispatch_encoding.encode(id);
         for bit in 0..self.dispatch_encoding.bit_width {
             if code & (1_u16 << bit) != 0 {
@@ -133,7 +133,7 @@ impl<'a> AbiEmitter<'a> {
             self.adjust(1);
         }
         self.migrate_context(portal_head);
-        self.frontier_origin = false;
+        self.navigation_origin = NavigationOrigin::ContextHead;
         self.set_bit_code_raw(stride, site.accessor);
         if self.config.frontier() {
             self.move_to(stride);
@@ -276,7 +276,7 @@ impl<'a> AbiEmitter<'a> {
             self.clear(-stride);
         }
         self.migrate_context(-self.bit_portal_context_delta());
-        self.frontier_origin = self.config.frontier();
+        self.navigation_origin = NavigationOrigin::for_config(self.config);
         Ok(())
     }
 
@@ -416,11 +416,15 @@ impl<'a> AbiEmitter<'a> {
                         let portal = matches!(entry, DispatchEntry::PortalAccessor(_));
                         e.move_to(if portal { -2 * stride } else { -stride });
                         e.position = 0;
-                        e.frontier_origin = !portal;
+                        e.navigation_origin = if portal {
+                            NavigationOrigin::ContextHead
+                        } else {
+                            NavigationOrigin::Frontier
+                        };
                     } else {
                         e.move_to(0);
                     }
-                    e.bit_pc_packet_zero = true;
+                    e.pc_packet = PcPacket::KnownZero;
                     e.with_profile_attributes(
                         "abi",
                         format!("abi.dispatch.case.{}", entry.id().get()),
@@ -442,7 +446,7 @@ impl<'a> AbiEmitter<'a> {
                 let landing = if e.config.frontier() {
                     if entry.is_none() {
                         stride
-                    } else if e.frontier_origin {
+                    } else if e.navigation_origin == NavigationOrigin::Frontier {
                         2 * stride
                     } else {
                         3 * stride

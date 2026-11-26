@@ -104,16 +104,16 @@ impl AbiEmitter<'_> {
                         e.move_to(-e.config.stack_stride());
                         e.position = 0;
                         e.uniform_body = true;
-                        e.uniform_exit_packet = false;
-                        e.bit_pc_packet_zero = true;
-                        e.frontier_origin = true;
+                        e.uniform_landing = UniformLanding::Body;
+                        e.pc_packet = PcPacket::KnownZero;
+                        e.navigation_origin = NavigationOrigin::Frontier;
                         e.with_profile_site(
                             "abi",
                             format!("abi.dispatch.case.{}", entry.id().get()),
                             "uniform dispatch case",
                             |e| e.emit_dispatch_entry_body(entry),
                         )?;
-                        if !e.uniform_exit_packet {
+                        if e.uniform_landing == UniformLanding::Body {
                             e.move_to(e.config.stack_stride());
                         } else {
                             e.move_to(0);

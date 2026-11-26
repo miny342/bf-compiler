@@ -318,6 +318,7 @@ enum Op {
     Decrement,
     Output,
     Input,
+    UnmatchedOpening,
     JumpIfZero(usize),
     JumpIfNonZero(usize),
 }
@@ -338,7 +339,11 @@ impl Op {
             Self::Left => Some(RleOp::Left),
             Self::Increment => Some(RleOp::Increment),
             Self::Decrement => Some(RleOp::Decrement),
-            Self::Output | Self::Input | Self::JumpIfZero(_) | Self::JumpIfNonZero(_) => None,
+            Self::UnmatchedOpening
+            | Self::Output
+            | Self::Input
+            | Self::JumpIfZero(_)
+            | Self::JumpIfNonZero(_) => None,
         }
     }
 }
@@ -514,7 +519,7 @@ fn parse(source: &[u8]) -> Result<Vec<Instruction>, Error> {
             b',' => Op::Input,
             b'[' => {
                 openings.push(instructions.len());
-                Op::JumpIfZero(usize::MAX)
+                Op::UnmatchedOpening
             }
             b']' => {
                 let Some(opening_index) = openings.pop() else {
@@ -587,6 +592,7 @@ enum CompactRleInstruction {
     },
     Input,
     Output,
+    UnmatchedOpening,
     Open {
         target: u32,
     },
@@ -599,14 +605,25 @@ enum CompactRleInstruction {
 // opening/closing counts and its per-native-operation progress poll cadence.
 fn compact_rle(instructions: &[FastInstruction], root: BodyRange) -> Vec<CompactRleInstruction> {
     let mut steps = Vec::new();
-    let mut pending: Vec<(usize, usize, Option<usize>)> = vec![(
-        root.start as usize,
-        root.start as usize + root.len as usize,
-        None,
-    )];
-    while let Some((cursor, end, opening)) = pending.last_mut() {
-        if *cursor == *end {
-            let opening = *opening;
+    struct BlockCursor {
+        instructions: std::ops::Range<usize>,
+        opening: Option<usize>,
+    }
+
+    impl BlockCursor {
+        fn new(body: BodyRange, opening: Option<usize>) -> Self {
+            let start = body.start as usize;
+            Self {
+                instructions: start..start + body.len as usize,
+                opening,
+            }
+        }
+    }
+
+    let mut pending = vec![BlockCursor::new(root, None)];
+    while let Some(block) = pending.last_mut() {
+        let Some(index) = block.instructions.next() else {
+            let opening = block.opening;
             pending.pop();
             if let Some(opening) = opening {
                 steps.push(CompactRleInstruction::Close {
@@ -622,9 +639,7 @@ fn compact_rle(instructions: &[FastInstruction], root: BodyRange) -> Vec<Compact
                 };
             }
             continue;
-        }
-        let index = *cursor;
-        *cursor += 1;
+        };
         let step = match &instructions[index] {
             FastInstruction::Move {
                 amount,
@@ -650,12 +665,8 @@ fn compact_rle(instructions: &[FastInstruction], root: BodyRange) -> Vec<Compact
                 optimization: None,
                 ..
             } => {
-                pending.push((
-                    body.start as usize,
-                    body.start as usize + body.len as usize,
-                    Some(steps.len()),
-                ));
-                CompactRleInstruction::Open { target: 0 }
+                pending.push(BlockCursor::new(*body, Some(steps.len())));
+                CompactRleInstruction::UnmatchedOpening
             }
             _ => unreachable!("compact RLE cannot contain optimized operations"),
         };
@@ -1000,61 +1011,66 @@ impl SourceOffsets {
 }
 
 #[derive(Default)]
-struct InstructionBuffer {
-    first: Option<FastInstruction>,
-    rest: Vec<FastInstruction>,
+enum InstructionBuffer {
+    #[default]
+    Empty,
+    One(FastInstruction),
+    Many(Vec<FastInstruction>),
 }
 
 impl InstructionBuffer {
     fn len(&self) -> usize {
-        self.first.is_some() as usize + self.rest.len()
+        self.as_slice().len()
     }
 
     fn as_slice(&self) -> &[FastInstruction] {
-        if self.rest.is_empty() {
-            self.first.as_slice()
-        } else {
-            &self.rest
+        match self {
+            Self::Empty => &[],
+            Self::One(first) => std::slice::from_ref(first),
+            Self::Many(body) => body,
         }
     }
 
     fn last_mut(&mut self) -> Option<&mut FastInstruction> {
-        if let Some(last) = self.rest.last_mut() {
-            Some(last)
-        } else {
-            self.first.as_mut()
+        match self {
+            Self::Empty => None,
+            Self::One(first) => Some(first),
+            Self::Many(body) => body.last_mut(),
         }
     }
 
     fn push(&mut self, instruction: FastInstruction) {
-        if self.rest.is_empty() {
-            if self.first.is_none() {
-                self.first = Some(instruction);
-                return;
+        match self {
+            Self::Empty => *self = Self::One(instruction),
+            Self::One(_) => {
+                let Self::One(first) = std::mem::take(self) else {
+                    unreachable!()
+                };
+                *self = Self::Many(vec![first, instruction]);
             }
-            let first = self.first.take().unwrap();
-            self.rest.push(first);
+            Self::Many(body) => body.push(instruction),
         }
-        self.rest.push(instruction);
     }
 
     fn append_to(self, arena: &mut Vec<FastInstruction>) {
-        if self.rest.is_empty() {
-            if let Some(first) = self.first {
-                arena.push(first);
-            }
-        } else {
-            arena.extend(self.rest);
+        match self {
+            Self::Empty => {}
+            Self::One(first) => arena.push(first),
+            Self::Many(body) => arena.extend(body),
         }
     }
 }
 
+struct LoopOpening {
+    offset: usize,
+    site: ResolvedProfileSite,
+    ordinal: u64,
+}
+
+#[derive(Default)]
 struct FastBlock {
     instructions: InstructionBuffer,
     last_rle: Option<RleOp>,
-    opening_offset: Option<usize>,
-    opening_site: Option<ResolvedProfileSite>,
-    opening_ordinal: u64,
 }
 
 impl FastBlock {
@@ -1073,30 +1089,6 @@ impl FastBlock {
             starts_rle: self.last_rle != Some(op),
         });
         self.last_rle = Some(op);
-    }
-
-    fn root() -> Self {
-        Self {
-            instructions: InstructionBuffer::default(),
-            last_rle: None,
-            opening_offset: None,
-            opening_site: None,
-            opening_ordinal: 0,
-        }
-    }
-
-    fn nested(
-        opening_offset: usize,
-        opening_site: ResolvedProfileSite,
-        opening_ordinal: u64,
-    ) -> Self {
-        Self {
-            instructions: InstructionBuffer::default(),
-            last_rle: None,
-            opening_offset: Some(opening_offset),
-            opening_site: Some(opening_site),
-            opening_ordinal,
-        }
     }
 
     fn push_move(
@@ -1231,7 +1223,8 @@ fn parse_optimized_with_options(
     profile_map: Option<&ProfileMap>,
     enabled: Optimizations,
 ) -> Result<FastProgram, Error> {
-    let mut blocks = vec![FastBlock::root()];
+    let mut root = FastBlock::default();
+    let mut loops = Vec::<(LoopOpening, FastBlock)>::new();
     let mut arena = Vec::with_capacity(source.len().saturating_div(3).min(1 << 20));
     let mut optimizations = Vec::new();
     let mut ordinal = 0_u64;
@@ -1262,7 +1255,7 @@ fn parse_optimized_with_options(
             };
             ordinal += count as u64;
             remaining -= count;
-            let current = blocks.last_mut().unwrap();
+            let current = loops.last_mut().map_or(&mut root, |(_, body)| body);
             if !enabled.rle {
                 let op = match byte {
                     b'>' => Some(RleOp::Right),
@@ -1299,20 +1292,26 @@ fn parse_optimized_with_options(
                 b',' => current.push_non_rle(FastInstruction::Input { site }),
                 b'[' => {
                     current.last_rle = None;
-                    blocks.push(FastBlock::nested(source_offset, site, ordinal - 1));
+                    loops.push((
+                        LoopOpening {
+                            offset: source_offset,
+                            site,
+                            ordinal: ordinal - 1,
+                        },
+                        FastBlock::default(),
+                    ));
                 }
                 b']' => {
-                    if blocks.len() == 1 {
+                    let Some((opening, block)) = loops.pop() else {
                         return Err(Error::UnmatchedClosingBracket {
                             offset: source_offset,
                         });
-                    }
-                    let block = blocks.pop().unwrap();
+                    };
                     let body = block.instructions;
                     // Keep the nested comparison's counters at their original
                     // sites when the idiom spans more than one profile range.
                     let single_range = profile_map
-                        .is_none_or(|map| map.ranges[range_index].start <= block.opening_ordinal);
+                        .is_none_or(|map| map.ranges[range_index].start <= opening.ordinal);
                     let body_instructions = body.as_slice();
                     let optimization = if enabled.compare
                         && single_range
@@ -1327,7 +1326,7 @@ fn parse_optimized_with_options(
                     } else {
                         recognize_fast_loop(body_instructions, enabled, &optimizations)
                     };
-                    let mut loop_site = block.opening_site.unwrap();
+                    let mut loop_site = opening.site;
                     let mut mixed = false;
                     if optimization.is_some() {
                         merge_provenance(&mut loop_site, &mut mixed, site, false, profile_map);
@@ -1359,20 +1358,22 @@ fn parse_optimized_with_options(
                     } else {
                         instruction
                     };
-                    blocks.last_mut().unwrap().push_non_rle(instruction);
+                    loops
+                        .last_mut()
+                        .map_or(&mut root, |(_, body)| body)
+                        .push_non_rle(instruction);
                 }
                 _ => {}
             }
         }
     }
 
-    if blocks.len() != 1 {
+    if let Some((opening, _)) = loops.first() {
         return Err(Error::UnmatchedOpeningBracket {
-            offset: blocks[1].opening_offset.unwrap(),
+            offset: opening.offset,
         });
     }
-    let root = blocks.pop().unwrap().instructions;
-    let root_range = append_fast_block(&mut arena, root, source.len());
+    let root_range = append_fast_block(&mut arena, root.instructions, source.len());
     let compact_rle = (profile_map.is_none()
         && enabled.rle
         && !enabled.clear
@@ -1586,7 +1587,6 @@ const INACTIVE_PROFILE_SITE: u32 = u32::MAX;
 struct ProfileCollector {
     sites: Vec<SiteProfile>,
     mode: ProfileMode,
-    exact: bool,
 }
 
 impl ProfileCollector {
@@ -1606,7 +1606,6 @@ impl ProfileCollector {
         Self {
             sites,
             mode: options.mode,
-            exact: options.mode == ProfileMode::Exact,
         }
     }
 
@@ -1620,7 +1619,7 @@ struct SamplingSession {
     stop: Arc<AtomicBool>,
     samples: Arc<Vec<AtomicU64>>,
     interval: Duration,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: thread::JoinHandle<()>,
 }
 
 impl SamplingSession {
@@ -1652,28 +1651,22 @@ impl SamplingSession {
             stop,
             samples,
             interval,
-            handle: Some(handle),
+            handle,
         })
     }
 
-    fn finish(mut self) -> (Vec<u64>, Duration) {
+    fn finish(self) -> (Vec<u64>, Duration) {
         self.current_site
             .store(INACTIVE_PROFILE_SITE, Ordering::Release);
         self.stop.store(true, Ordering::Release);
-        if let Some(handle) = self.handle.take() {
-            handle.thread().unpark();
-            let _ = handle.join();
-        }
+        self.handle.thread().unpark();
+        let _ = self.handle.join();
         let samples = self
             .samples
             .iter()
             .map(|sample| sample.load(Ordering::Relaxed))
             .collect();
         (samples, self.interval)
-    }
-
-    fn shared_samples(&self) -> Arc<Vec<AtomicU64>> {
-        Arc::clone(&self.samples)
     }
 }
 
@@ -1694,8 +1687,7 @@ struct Machine<'a> {
     executed_rle_instructions: u64,
     grow_tape: bool,
     profile: Option<ProfileCollector>,
-    sampled_site: Option<Arc<AtomicU32>>,
-    sampled_counts: Option<Arc<Vec<AtomicU64>>>,
+    sampling: Option<SamplingSession>,
     published_sample_site: u32,
     clock_reads: u64,
     profile_block_executions: u64,
@@ -1711,8 +1703,7 @@ impl<'a> Machine<'a> {
         input: &'a [u8],
         grow_tape: bool,
         profile_options: Option<&ProfileOptions>,
-        sampled_site: Option<Arc<AtomicU32>>,
-        sampled_counts: Option<Arc<Vec<AtomicU64>>>,
+        sampling: Option<SamplingSession>,
         progress: Option<&ProgressOptions>,
     ) -> Self {
         let progress_started = Instant::now();
@@ -1728,8 +1719,7 @@ impl<'a> Machine<'a> {
             optimization: OptimizationRunStats::default(),
             grow_tape,
             profile: profile_options.map(ProfileCollector::new),
-            sampled_site,
-            sampled_counts,
+            sampling,
             published_sample_site: INACTIVE_PROFILE_SITE,
             clock_reads: 0,
             profile_block_executions: 0,
@@ -1767,8 +1757,8 @@ impl<'a> Machine<'a> {
     fn publish_sample_site(&mut self, site: ResolvedProfileSite) {
         let slot = site.clean().slot;
         if self.published_sample_site != slot {
-            if let Some(sampled_site) = &self.sampled_site {
-                sampled_site.store(slot, Ordering::Release);
+            if let Some(sampling) = &self.sampling {
+                sampling.current_site.store(slot, Ordering::Release);
             }
             self.published_sample_site = slot;
         }
@@ -1839,9 +1829,9 @@ impl<'a> Machine<'a> {
                         site: site.site,
                         counters: site.counters,
                         samples: self
-                            .sampled_counts
+                            .sampling
                             .as_ref()
-                            .and_then(|samples| samples.get(slot))
+                            .and_then(|sampling| sampling.samples.get(slot))
                             .map_or(0, |samples| samples.load(Ordering::Relaxed)),
                     })
                     .filter(|site| site.counters.fast_operations != 0 || site.samples != 0)
@@ -2029,6 +2019,9 @@ impl<'a> Machine<'a> {
                     rle += 1;
                     self.output.push(self.tape[self.pointer]);
                 }
+                CompactRleInstruction::UnmatchedOpening => {
+                    unreachable!("every loop body was closed")
+                }
                 CompactRleInstruction::Open { target } => {
                     raw += 1;
                     rle += 1;
@@ -2065,10 +2058,14 @@ impl<'a> Machine<'a> {
         let site = *site;
         let mut source_offsets = SourceOffsets::default();
         source_offsets.push_repeated(*source_offset, 1);
-        let exact = PROFILE && self.profile.as_ref().is_some_and(|profile| profile.exact);
+        let exact = PROFILE
+            && self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.mode == ProfileMode::Exact);
         for index in 0..*count {
             self.observe_progress(site)?;
-            if SAMPLE || (PROFILE && self.sampled_site.is_some()) {
+            if SAMPLE || (PROFILE && self.sampling.is_some()) {
                 self.publish_sample_site(site);
             }
             self.optimization.executed_native_operations += 1;
@@ -2125,14 +2122,21 @@ impl<'a> Machine<'a> {
         site: ResolvedProfileSite,
         chain: &CountdownChain,
     ) -> Result<Duration, Error> {
-        let mut remaining = chain.levels.len();
-        let mut reentry = false;
+        enum CountdownEntry {
+            First,
+            Resume { remaining: usize },
+        }
+        let mut entry = CountdownEntry::First;
         let mut nested_time = Duration::ZERO;
         loop {
             self.observe_progress(site)?;
             if SAMPLE {
                 self.publish_sample_site(site);
             }
+            let (remaining, already_open) = match entry {
+                CountdownEntry::First => (chain.levels.len(), 0),
+                CountdownEntry::Resume { remaining } => (remaining, 1),
+            };
             let entered = usize::from(self.tape[self.pointer]).min(remaining);
             let skipped = remaining - entered;
             let decrement_raw = chain.levels[remaining - 1].decrement_prefix
@@ -2141,7 +2145,7 @@ impl<'a> Machine<'a> {
                 } else {
                     chain.levels[skipped - 1].decrement_prefix
                 };
-            let opens = entered as u64 + u64::from(skipped != 0) - u64::from(reentry);
+            let opens = entered as u64 + u64::from(skipped != 0) - already_open;
             self.countdown_counts::<PROFILE>(site, decrement_raw + opens, entered as u64 + opens);
             self.optimization.rle_operations += entered as u64;
             if PROFILE && let Some(profile) = &mut self.profile {
@@ -2172,8 +2176,9 @@ impl<'a> Machine<'a> {
                 }
                 self.countdown_counts::<PROFILE>(site, 1, 1);
                 if self.tape[self.pointer] != 0 {
-                    remaining = level + 1;
-                    reentry = true;
+                    entry = CountdownEntry::Resume {
+                        remaining: level + 1,
+                    };
                     break;
                 }
                 level += 1;
@@ -2199,7 +2204,11 @@ impl<'a> Machine<'a> {
         program: &FastProgram,
         body: BodyRange,
     ) -> Result<Duration, Error> {
-        let exact = PROFILE && self.profile.as_ref().is_some_and(|profile| profile.exact);
+        let exact = PROFILE
+            && self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.mode == ProfileMode::Exact);
         let started = exact.then(|| {
             self.clock_reads += 1;
             Instant::now()
@@ -2369,14 +2378,17 @@ impl<'a> Machine<'a> {
             }
             let site = instruction.site();
             self.observe_progress(site)?;
-            if self.sampled_site.is_some() {
+            if self.sampling.is_some() {
                 self.publish_sample_site(site);
             }
             if instruction.mixed_provenance() {
                 self.mixed_provenance_native_operations += 1;
             }
             self.optimization.executed_native_operations += 1;
-            let exact = self.profile.as_ref().is_some_and(|profile| profile.exact);
+            let exact = self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.mode == ProfileMode::Exact);
             let started = exact.then(Instant::now);
             if exact {
                 self.clock_reads += 1;
@@ -2625,7 +2637,10 @@ impl<'a> Machine<'a> {
         self.add_counts(site, 1, 1);
         let mut nested_time = Duration::ZERO;
         let mut iterations = 0_u64;
-        let exact = self.profile.as_ref().is_some_and(|profile| profile.exact);
+        let exact = self
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.mode == ProfileMode::Exact);
         while self.tape[self.pointer] != 0 {
             iterations += 1;
             let body_started = exact.then(|| {
@@ -2733,18 +2748,7 @@ fn execute(
 ) -> Result<RunResult, Error> {
     let site_slots = profile_options.map_or(0, |options| options.map.sites.len());
     let sampling = SamplingSession::start(profile_options, site_slots);
-    let sampled_site = sampling
-        .as_ref()
-        .map(|session| Arc::clone(&session.current_site));
-    let sampled_counts = sampling.as_ref().map(SamplingSession::shared_samples);
-    let mut machine = Machine::new(
-        input,
-        grow_tape,
-        profile_options,
-        sampled_site,
-        sampled_counts,
-        progress,
-    );
+    let mut machine = Machine::new(input, grow_tape, profile_options, sampling, progress);
     let execution = if let Some(steps) = &program.compact_rle
         && machine.profile.is_none()
     {
@@ -2752,10 +2756,7 @@ fn execute(
     } else {
         machine.execute_block(program, program.root)
     };
-    if let Some(sampled_site) = &machine.sampled_site {
-        sampled_site.store(INACTIVE_PROFILE_SITE, Ordering::Release);
-    }
-    let sample_result = sampling.map(SamplingSession::finish);
+    let sample_result = machine.sampling.take().map(SamplingSession::finish);
     execution?;
 
     let profile = machine.profile.take().map(|mut collector| {
@@ -2856,6 +2857,7 @@ fn execute_reference(instructions: &[Instruction], input: &[u8]) -> Result<RunRe
                 input_position = input_position.saturating_add(1);
                 program_counter += 1;
             }
+            Op::UnmatchedOpening => unreachable!("parser rejects unmatched openings"),
             Op::JumpIfZero(target) => {
                 program_counter = if tape[pointer] == 0 {
                     target

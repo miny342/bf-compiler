@@ -4,6 +4,7 @@ use crate::frontend::hir::{
     ArrayIndex, FunctionId, HirExpression, HirExpressionKind, HirProgram, HirStatement,
     HirStatementKind, Projection,
 };
+use crate::graph_visit::{Visit, VisitState};
 
 pub(crate) struct ReachableFunctions {
     reachable: Vec<bool>,
@@ -144,33 +145,38 @@ pub(crate) fn visit_statement_calls(statement: &HirStatement, visit: &mut impl F
 
 /// Check explicit placement requests even for otherwise unreachable functions.
 pub(crate) fn validate_fixed(program: &HirProgram) -> Result<(), String> {
-    let mut states = vec![0u8; program.functions.len()];
+    let mut states = vec![VisitState::Unvisited; program.functions.len()];
     for root in program.functions.iter().filter(|f| f.fixed) {
-        let mut pending = vec![(root.id, false)];
-        while let Some((id, expanded)) = pending.pop() {
-            if expanded {
-                states[id.index()] = 2;
-                continue;
-            }
+        let mut pending = vec![Visit::Enter(root.id)];
+        while let Some(event) = pending.pop() {
+            let id = match event {
+                Visit::Enter(id) => id,
+                Visit::Leave(id) => {
+                    states[id.index()] = VisitState::Finished;
+                    continue;
+                }
+            };
             match states[id.index()] {
-                1 => {
+                VisitState::Visiting => {
                     return Err(format!(
                         "fixed function graph reaches recursion at {}",
                         program.functions[id.index()].name
                     ));
                 }
-                2 => continue,
-                _ => {}
+                VisitState::Finished => continue,
+                VisitState::Unvisited => {}
             }
-            states[id.index()] = 1;
-            pending.push((id, true));
+            states[id.index()] = VisitState::Visiting;
+            pending.push(Visit::Leave(id));
             visit_statement_calls(&program.functions[id.index()].body, &mut |callee| {
-                pending.push((callee, false))
+                pending.push(Visit::Enter(callee))
             });
             if id == program.entry {
                 for global in &program.globals {
                     if let Some(value) = &global.initializer {
-                        visit_expression_calls(value, &mut |callee| pending.push((callee, false)));
+                        visit_expression_calls(value, &mut |callee| {
+                            pending.push(Visit::Enter(callee))
+                        });
                     }
                 }
             }

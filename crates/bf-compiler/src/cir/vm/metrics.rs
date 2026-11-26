@@ -270,9 +270,14 @@ pub(super) struct PortalRequestKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PreviousPortalRequest {
-    phase: usize,
     region: PortalRegion,
     offset: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActivePhase {
+    id: usize,
+    previous_portal: Option<PreviousPortalRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -302,8 +307,7 @@ pub(super) struct PhaseMetrics {
     terminal_counts: HashMap<(usize, ContinuationId, ContinuationTerminatorKind), u64>,
     portal_requests: HashMap<PortalRequestKey, PortalRequestAggregate>,
     portal_phases: Vec<PortalPhaseAggregate>,
-    previous_portal: Option<PreviousPortalRequest>,
-    last_phase: Option<usize>,
+    active_phase: Option<ActivePhase>,
 }
 
 impl PhaseMetrics {
@@ -362,8 +366,7 @@ impl PhaseMetrics {
             terminal_counts: HashMap::new(),
             portal_requests: HashMap::new(),
             portal_phases,
-            previous_portal: None,
-            last_phase: None,
+            active_phase: None,
         })
     }
 
@@ -371,11 +374,22 @@ impl PhaseMetrics {
         self.function_phases.get(&function).copied()
     }
 
-    pub(super) fn record_continuation(&mut self, phase: usize, continuation: ContinuationId) {
-        if self.last_phase != Some(phase) {
-            self.previous_portal = None;
-            self.last_phase = Some(phase);
+    fn enter_phase(&mut self, id: usize) -> &mut ActivePhase {
+        let active = self.active_phase.get_or_insert(ActivePhase {
+            id,
+            previous_portal: None,
+        });
+        if active.id != id {
+            *active = ActivePhase {
+                id,
+                previous_portal: None,
+            };
         }
+        active
+    }
+
+    pub(super) fn record_continuation(&mut self, phase: usize, continuation: ContinuationId) {
+        self.enter_phase(phase);
         *self
             .continuation_counts
             .entry((phase, continuation))
@@ -406,11 +420,13 @@ impl PhaseMetrics {
         aggregate.requests += 1;
         *aggregate.offset_histogram.entry(offset).or_default() += 1;
 
+        let previous = self
+            .enter_phase(phase)
+            .previous_portal
+            .replace(PreviousPortalRequest { region, offset });
         let phase_aggregate = &mut self.portal_phases[phase];
         phase_aggregate.requests += 1;
-        if let Some(previous) = self.previous_portal
-            && previous.phase == phase
-        {
+        if let Some(previous) = previous {
             phase_aggregate.adjacent_pairs += 1;
             if previous.region == region {
                 phase_aggregate.adjacent_same_region += 1;
@@ -435,11 +451,6 @@ impl PhaseMetrics {
                     .or_default() += 1;
             }
         }
-        self.previous_portal = Some(PreviousPortalRequest {
-            phase,
-            region,
-            offset,
-        });
     }
 
     fn to_json(&self, program: &ContinuationProgram) -> serde_json::Value {

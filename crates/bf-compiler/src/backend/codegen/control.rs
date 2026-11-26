@@ -304,7 +304,7 @@ impl<'a> AbiEmitter<'a> {
                 emitter.move_to(0);
                 emitter.output.extend(direct.body);
                 emitter.position = direct.position;
-                emitter.frontier_origin = direct.frontier_origin;
+                emitter.navigation_origin = direct.navigation_origin;
             }
             Ok(())
         })
@@ -505,7 +505,7 @@ impl<'a> AbiEmitter<'a> {
                 emitter.move_to(0);
                 emitter.output.extend(direct.body);
                 emitter.position = direct.position;
-                emitter.frontier_origin = direct.frontier_origin;
+                emitter.navigation_origin = direct.navigation_origin;
             } else {
                 emitter.set_known_return_pc(callee)?;
             }
@@ -548,7 +548,7 @@ impl<'a> AbiEmitter<'a> {
                     ValueType::Array(cells) | ValueType::Aggregate { cells } => cells,
                     _ => unreachable!("validated aggregate return type"),
                 };
-                let mut restore_ready = false;
+                let mut restore_to_clear = Some(restore);
                 for index in 0..cells {
                     let src = self.value_operand_element_location(operand, index, callee)?;
                     let retained = self
@@ -562,9 +562,8 @@ impl<'a> AbiEmitter<'a> {
                     if matches!(src, Location::Relative(_)) {
                         self.move_location(src, dst);
                     } else {
-                        if !restore_ready {
-                            self.clear_location(restore);
-                            restore_ready = true;
+                        if let Some(cell) = restore_to_clear.take() {
+                            self.clear_location(cell);
                         }
                         self.copy_locations_with_zeroed_restore(src, dst, restore);
                     }
@@ -631,7 +630,7 @@ impl<'a> AbiEmitter<'a> {
                 }
             }
             self.move_to(0);
-            self.uniform_exit_packet = true;
+            self.uniform_landing = UniformLanding::Packet;
             return Ok(());
         }
 
@@ -708,7 +707,7 @@ impl<'a> AbiEmitter<'a> {
             let head = self.config.stack_stride();
             // Scratch is drained before publishing the first PC. A Branch
             // first writes its else PC and then overwrites it on the true arm.
-            if self.bit_pc_packet_zero {
+            if self.pc_packet == PcPacket::KnownZero {
                 self.set_bit_code_to_zero(Location::Relative(head), id);
                 self.move_to(head);
                 self.adjust(1);
@@ -720,13 +719,13 @@ impl<'a> AbiEmitter<'a> {
             return Ok(());
         }
         if self.config.bit_pc() {
-            let packet_zero = self.bit_pc_packet_zero;
+            let packet_zero = self.pc_packet == PcPacket::KnownZero;
             let head = if self.config.frontier() {
                 0
             } else {
                 self.config.stride() as isize
             };
-            if self.bit_pc_packet_zero {
+            if self.pc_packet == PcPacket::KnownZero {
                 self.set_bit_code_raw(head, id);
                 self.move_to(0);
             } else {

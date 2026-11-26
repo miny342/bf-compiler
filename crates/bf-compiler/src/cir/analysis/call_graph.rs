@@ -1,5 +1,6 @@
 //! Shared call-graph analysis for inlining and frame placement.
 
+use crate::graph_visit::{Visit, VisitState};
 use crate::{ContinuationProgram, FunctionId};
 use std::collections::{HashMap, HashSet};
 
@@ -27,33 +28,36 @@ pub(crate) fn requested_fixed_functions(
         return Ok(HashSet::new());
     }
     let edges = call_edges(program);
-    let mut states = HashMap::<FunctionId, u8>::new();
+    let mut states = HashMap::<FunctionId, VisitState>::new();
     for root in roots {
-        let mut pending = vec![(root, false)];
-        while let Some((id, expanded)) = pending.pop() {
-            if expanded {
-                states.insert(id, 2);
-                continue;
-            }
-            match states.get(&id) {
-                Some(1) => {
+        let mut pending = vec![Visit::Enter(root)];
+        while let Some(event) = pending.pop() {
+            let id = match event {
+                Visit::Enter(id) => id,
+                Visit::Leave(id) => {
+                    states.insert(id, VisitState::Finished);
+                    continue;
+                }
+            };
+            match states.get(&id).copied().unwrap_or_default() {
+                VisitState::Visiting => {
                     return Err(format!(
                         "fixed function graph reaches recursion at function {}",
                         id.index()
                     ));
                 }
-                Some(2) => continue,
-                _ => {}
+                VisitState::Finished => continue,
+                VisitState::Unvisited => {}
             }
-            states.insert(id, 1);
-            pending.push((id, true));
+            states.insert(id, VisitState::Visiting);
+            pending.push(Visit::Leave(id));
             pending.extend(
                 edges
                     .get(&id)
                     .into_iter()
                     .flatten()
                     .rev()
-                    .map(|&callee| (callee, false)),
+                    .map(|&callee| Visit::Enter(callee)),
             );
         }
     }
@@ -153,21 +157,25 @@ pub(crate) fn callee_ranks(program: &ContinuationProgram) -> HashMap<FunctionId,
     let mut visited = HashSet::new();
     let mut rank = HashMap::new();
     for f in program.functions() {
-        let mut pending = vec![(f.id(), false)];
-        while let Some((id, expanded)) = pending.pop() {
-            if expanded {
-                let next = rank.len();
-                rank.insert(id, next);
-            } else if visited.insert(id) {
-                pending.push((id, true));
-                pending.extend(
-                    edges
-                        .get(&id)
-                        .into_iter()
-                        .flatten()
-                        .rev()
-                        .map(|&callee| (callee, false)),
-                );
+        let mut pending = vec![Visit::Enter(f.id())];
+        while let Some(event) = pending.pop() {
+            match event {
+                Visit::Leave(id) => {
+                    let next = rank.len();
+                    rank.insert(id, next);
+                }
+                Visit::Enter(id) if visited.insert(id) => {
+                    pending.push(Visit::Leave(id));
+                    pending.extend(
+                        edges
+                            .get(&id)
+                            .into_iter()
+                            .flatten()
+                            .rev()
+                            .map(|&callee| Visit::Enter(callee)),
+                    );
+                }
+                Visit::Enter(_) => {}
             }
         }
     }

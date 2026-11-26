@@ -461,7 +461,7 @@ impl AbiEmitter<'_> {
             .fixed
             .and_then(|p| p.contexts.get(&a.function))
             .copied();
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.uniform_body = self.config.uniform_frames();
         let root = self.static_layout.aggregate_base_head(a.region)?
             - self.config.wide_portal_bias() as usize;
@@ -552,7 +552,7 @@ impl AbiEmitter<'_> {
         }
         self.emit_context_to_global(root, self.navigation_context_chunks());
         self.fixed_context = None;
-        self.frontier_origin = true;
+        self.navigation_origin = NavigationOrigin::Frontier;
         self.uniform_body = false;
         if self.wide_array.is_some_and(|p| p.scan_banks) {
             // Pool lowering validated the original slice before adding base.
